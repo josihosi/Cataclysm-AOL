@@ -54,6 +54,28 @@ Keep these placeholders exactly as written if they appear in a file:
 If a prompt file is missing a required placeholder, the game falls back to the
 bundled default version instead of using the broken file.
 
+Radio conversations
+-------------------
+The radio/conversation.txt file is shared by travelers, bandits and cannibals.
+Their private role comes from radio/traveler.txt, radio/bandit.txt or
+radio/cannibal.txt. The game seeds missing files under config/llm_prompts/radio
+and reads edits on the next transmission.
+
+Keep the following slots in conversation.txt:
+- Call context: {{channel}}, {{known_caller}}, {{has_utterance}}, {{utterance}},
+  {{audible_address_line}}, {{shared_radio_history}}
+- Character: {{npc_name}}, {{profession}}, {{tone_line}},
+  {{example_expression_line}}, {{state}}, {{emotions}}, {{personality}}, {{opinion}}
+- Equipment: {{wielded}}, {{weapons}}, {{bandage_possible}}, {{inventory}}
+- World: {{season}}, {{weather}}, {{agreed_mission_and_outcome}}, {{radio_overmap}}
+- Instructions: {{private_radio_role}}
+
+The reply starts with audible speech. The optional private proposal format is
+|propose_meeting=KEY[;positive numeral ITEM ...]. Use one semicolon field per
+item and liters for water. A key alone means the caller brings nothing. The
+current radio chat displays the speech before the pipe. Proposal execution and
+saved meeting state come in a later step.
+
 Tips
 ----
 - You can change tone, wording, examples, and style freely.

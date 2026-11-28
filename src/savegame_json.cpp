@@ -4373,6 +4373,12 @@ void mission::deserialize( const JsonObject &jo )
     jo.read( "good_fac_id", good_fac_id );
     jo.read( "bad_fac_id", bad_fac_id );
     jo.read( "player_id", player_id );
+    radio_meeting_data.reset();
+    if( jo.has_object( "radio_meeting" ) ) {
+        radio_meeting::offer meeting;
+        meeting.deserialize( jo.get_object( "radio_meeting" ) );
+        set_radio_meeting( std::move( meeting ) );
+    }
 }
 
 void mission::serialize( JsonOut &json ) const
@@ -4409,6 +4415,9 @@ void mission::serialize( JsonOut &json ) const
     json.member( "step", step );
     json.member( "follow_up", follow_up );
     json.member( "player_id", player_id );
+    if( radio_meeting_data ) {
+        json.member( "radio_meeting", *radio_meeting_data );
+    }
 
     json.end_object();
 }

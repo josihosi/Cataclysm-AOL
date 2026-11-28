@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from runner import (
-    openvino_output_settings, ollama_final_text, ollama_generate_request, strip_think_tags,
+    openvino_generation_config, ollama_final_text, ollama_generate_request, strip_think_tags,
 )
 import json
 import os
@@ -105,22 +105,20 @@ def default_summarizer_prompt_template(strict: bool = False) -> str:
     )
 
 
-def load_pipeline(model_dir: str, device: str, max_prompt_len: int):
+def load_pipeline(model_dir: str, device: str):
     import openvino_genai as ov_genai
 
     try:
         return ov_genai.LLMPipeline(
             model_dir,
             device,
-            MAX_PROMPT_LEN=max_prompt_len,
             ENABLE_CPU_FALLBACK="NO",
         )
     except TypeError:
-        config = {"MAX_PROMPT_LEN": max_prompt_len}
         return ov_genai.LLMPipeline(
             model_dir,
             device,
-            config,
+            {},
             ENABLE_CPU_FALLBACK="NO",
         )
 
@@ -620,7 +618,7 @@ def prepare_backend(args: argparse.Namespace, backend: str):
             print(f"LLM summary dependency missing: {exc}. Aborting.")
             return None, 2
         try:
-            return load_pipeline(args.model_dir, args.device, args.max_prompt_len), 0
+            return load_pipeline(args.model_dir, args.device), 0
         except Exception as exc:
             print(f"Failed to load LLM pipeline: {exc}. Aborting.")
             return None, 2
@@ -644,18 +642,11 @@ def generate_summary_text(prompt: str, label: str, args: argparse.Namespace,
                 try:
                     result = pipe.generate(
                         active_prompt,
-                        **openvino_output_settings(),
-                        do_sample=True,
-                        temperature=args.temperature,
-                        top_p=args.top_p,
-                        repetition_penalty=args.repetition_penalty,
+                        openvino_generation_config(pipe, temperature=args.temperature, top_p=args.top_p,
+                                                   repetition_penalty=args.repetition_penalty),
                     )
                 except TypeError:
-                    result = pipe.generate(
-                        active_prompt,
-                        **openvino_output_settings(),
-                        do_sample=False,
-                    )
+                    result = pipe.generate(active_prompt, openvino_generation_config(pipe))
                 raw_text = "" if result is None else str(result)
             else:
                 response = ollama_generate(
@@ -923,12 +914,6 @@ def parse_args() -> argparse.Namespace:
         "--ollama-model",
         default=os.environ.get("LLM_SUMMARY_OLLAMA_MODEL", "mistral"),
         help="Local Ollama model name.",
-    )
-    parser.add_argument(
-        "--max-prompt-len",
-        type=int,
-        default=4096,
-        help="Maximum prompt length for the pipeline.",
     )
     parser.add_argument(
         "--max-tokens",

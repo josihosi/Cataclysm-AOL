@@ -28,7 +28,6 @@ from runner import strip_think_tags
 PROMPT_DIRNAME = "llm_prompts"
 NPC_ACTION_PROMPT_FILENAME = "npc_action_prompt.txt"
 DEFAULT_TIMEOUT_SECONDS = 60.0
-DEFAULT_MAX_PROMPT_LEN = 4096
 ALLOWED_ACTIONS = [
     "wait_here",
     "hold_position",
@@ -891,7 +890,6 @@ def run_self_test() -> int:
 def build_runner_command(args: argparse.Namespace) -> List[str]:
     cmd = [args.python_path or sys.executable, args.runner_path]
     cmd.extend(["--backend", args.backend])
-    cmd.extend(["--max-prompt-len", str(args.max_prompt_len)])
     if args.log_file:
         cmd.extend(["--log-file", args.log_file])
     if args.backend == "openvino":
@@ -978,7 +976,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--api-model", default="")
     parser.add_argument("--api-key-env", default="")
     parser.add_argument("--max-tokens", type=int, help=argparse.SUPPRESS)  # Retired; ignored.
-    parser.add_argument("--max-prompt-len", type=int, default=DEFAULT_MAX_PROMPT_LEN)
     parser.add_argument("--temperature", type=float, default=0.6)
     parser.add_argument("--top-p", type=float, default=0.9)
     parser.add_argument("--repetition-penalty", type=float, default=1.0)

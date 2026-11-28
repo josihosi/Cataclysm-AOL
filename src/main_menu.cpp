@@ -43,7 +43,7 @@
 #include "help.h"
 #include "imgui_demo.h"
 #include "localized_comparator.h"
-#include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "mapbuffer.h"
 #include "mapsharing.h"
 #include "mod_manager.h"
@@ -679,6 +679,9 @@ bool main_menu::opening_screen()
     ctxt.register_action( "PAGE_DOWN" );
     ctxt.register_action( "CONFIRM" );
     ctxt.register_action( "QUIT" );
+    ctxt.register_action( "LLM_SETTINGS" );
+    ctxt.register_action( "LLM_RETRY" );
+    ctxt.register_action( "LLM_DISMISS" );
 
     // for mouse selection
     ctxt.register_action( "SELECT" );
@@ -708,10 +711,35 @@ bool main_menu::opening_screen()
     }
 
     background_pane background;
+    llm_intent::runner_check_status llm_status;
+    bool llm_status_dismissed = false;
 
     ui_adaptor ui;
     ui.on_redraw( [&]( const ui_adaptor & ) {
         print_menu( w_open, sel1, menu_offset, sel_line );
+        using llm_intent::runner_check_state;
+        if( llm_status_dismissed || llm_status.state == runner_check_state::unchecked ) {
+            return;
+        }
+        const int width = getmaxx( w_open );
+        const int bottom = getmaxy( w_open ) - 1;
+        const bool failed = llm_status.state == runner_check_state::failed;
+        const std::string label = failed ? _( "LLM runner unavailable" ) :
+                                  llm_status.state == runner_check_state::checking ?
+                                  _( "Checking LLM runner…" ) : _( "LLM runner ready" );
+        mvwhline( w_open, point( 0, bottom - 1 ), c_white, ' ', width );
+        trim_and_print( w_open, point( 1, bottom - 1 ), width - 2,
+                        failed ? c_light_red : c_light_green, label );
+        if( failed ) {
+            const std::string actions = string_format( _( "%1$s LLM settings   %2$s Retry   %3$s Dismiss" ),
+                                        ctxt.get_desc( "LLM_SETTINGS", 1 ), ctxt.get_desc( "LLM_RETRY", 1 ),
+                                        ctxt.get_desc( "LLM_DISMISS", 1 ) );
+            trim_and_print( w_open, point( 1, bottom - 1 ), width - 2, c_light_red,
+                            string_format( "%s. %s", label, llm_status.detail ) );
+            mvwhline( w_open, point( 0, bottom ), c_white, ' ', width );
+            trim_and_print( w_open, point( 1, bottom ), width - 2, c_white, actions );
+        }
+        wnoutrefresh( w_open );
     } );
     ui.on_screen_resize( [this]( ui_adaptor & ui ) {
         init_windows();
@@ -763,7 +791,11 @@ bool main_menu::opening_screen()
     // poll.  ERROR transport wakes, timeouts and redraws leave it current.
     std::string semantic_action;
     std::optional<semantic_surface_scope> semantic_scope;
+    if( !start ) {
+        llm_intent::check_runner();
+    }
     while( !start ) {
+        llm_status = llm_intent::current_runner_status();
         const int previous_sel1 = sel1;
         const int previous_sel2 = sel2;
         const int previous_sel_line = sel_line;
@@ -813,7 +845,8 @@ bool main_menu::opening_screen()
             action = std::exchange( semantic_action, std::string() );
             sInput = ctxt.get_raw_input();
         } else {
-            action = ctxt.handle_input();
+            action = llm_status.state == llm_intent::runner_check_state::checking ?
+                     ctxt.handle_input( 100 ) : ctxt.handle_input();
             sInput = ctxt.get_raw_input();
             // A semantic transport wake is consumed by input_context while
             // it waits.  Its callback writes semantic_action after the
@@ -825,6 +858,24 @@ bool main_menu::opening_screen()
                 semantic_scope.reset();
                 action = std::exchange( semantic_action, std::string() );
             }
+        }
+
+        if( action == "LLM_SETTINGS" ) {
+            semantic_scope.reset();
+            open_llm_settings();
+            init_strings();
+            llm_status_dismissed = false;
+            llm_intent::check_runner();
+            continue;
+        }
+        if( action == "LLM_RETRY" ) {
+            llm_status_dismissed = false;
+            llm_intent::check_runner( true );
+            continue;
+        }
+        if( action == "LLM_DISMISS" ) {
+            llm_status_dismissed = true;
+            continue;
         }
 
         // A semantic callback already selected the native action for this
@@ -1049,6 +1100,8 @@ bool main_menu::opening_screen()
                         get_options().show( false );
                         // The language may have changed- gracefully handle this.
                         init_strings();
+                        llm_status_dismissed = false;
+                        llm_intent::check_runner();
                     } else if( sel2 == 1 ) { /// Keybindings
                         input_context ctxt_default = get_default_mode_input_context();
                         ctxt_default.display_menu();
@@ -1269,7 +1322,6 @@ bool main_menu::load_game( std::string const &worldname, save_t const &savegame 
     }
 
     if( g->load( selected_save ) ) {
-        llm_intent::prewarm();
         cleanup.cancel();
         return true;
     }

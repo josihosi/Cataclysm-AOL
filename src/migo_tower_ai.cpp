@@ -878,6 +878,10 @@ void site_state::serialize( JsonOut &json ) const
     json.member( "anchor", anchor );
     json.member( "last_sense_turn", last_sense_turn );
     json.member( "signal", signal );
+    if( radio_signal ) {
+        json.member( "radio_signal", radio_signal );
+        json.member( "radio_response_pending", radio_response_pending );
+    }
     json.member( "recognized_enemies", recognized_enemies );
     json.member( "decision_members", decision.members );
     json.member( "decision_reason", decision.reason );
@@ -907,6 +911,8 @@ void site_state::deserialize( const JsonObject &json )
     json.read( "anchor", anchor );
     json.read( "last_sense_turn", last_sense_turn );
     json.read( "signal", signal );
+    json.read( "radio_signal", radio_signal );
+    json.read( "radio_response_pending", radio_response_pending );
     json.read( "recognized_enemies", recognized_enemies );
     json.read( "decision_members", decision.members );
     json.read( "decision_reason", decision.reason );

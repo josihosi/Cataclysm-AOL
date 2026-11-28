@@ -80,12 +80,6 @@ def parse_args() -> argparse.Namespace:
         help=argparse.SUPPRESS,  # Retired option accepted only for old launchers.
     )
     parser.add_argument(
-        "--max-prompt-len",
-        type=int,
-        default=20000,
-        help="Maximum prompt length for the pipeline.",
-    )
-    parser.add_argument(
         "--force-npu",
         action="store_true",
         help="Fail if NPU is not available.",
@@ -178,40 +172,53 @@ def log_line(log_fp: Optional[TextIO], message: str) -> None:
     log_fp.flush()
 
 
-def load_pipeline(model_dir: str, device: str, cache_dir: str, max_prompt_len: int):
+def load_pipeline(model_dir: str, device: str, cache_dir: str, *,
+                  npu_prompt_capacity: Optional[int] = None):
     import openvino_genai as ov_genai
 
+    config = {}
     if cache_dir:
         os.makedirs(cache_dir, exist_ok=True)
-    is_cpu = device.upper() == "CPU"
-    use_cpu_fallback = not is_cpu
-    enable_cpu_fallback = "NO" if use_cpu_fallback else None
+        config["CACHE_DIR"] = cache_dir
+    if (os.path.isfile(os.path.join(model_dir, "openvino_language_model.xml"))
+            and os.path.isfile(os.path.join(model_dir, "openvino_text_embeddings_model.xml"))):
+        if device.upper() == "NPU":
+            properties: Dict[str, Any] = {"ENABLE_CPU_FALLBACK": "NO"}
+            if cache_dir:
+                properties["CACHE_DIR"] = cache_dir
+            if npu_prompt_capacity is not None:
+                properties["MAX_PROMPT_LEN"] = npu_prompt_capacity
+            config["DEVICE_PROPERTIES"] = {"NPU": properties}
+        pipe = ov_genai.VLMPipeline(model_dir, device, **config)
+        template = os.path.join(model_dir, "chat_template.jinja")
+        if os.path.isfile(template):
+            with open(template, encoding="utf-8") as file:
+                pipe.get_tokenizer().set_chat_template(file.read())
+        return pipe
+    if device.upper() != "CPU":
+        config["ENABLE_CPU_FALLBACK"] = "NO"
+    if npu_prompt_capacity is not None:
+        # This sizes the NPU pipeline's context allocation.
+        config["MAX_PROMPT_LEN"] = npu_prompt_capacity
+    if not config:
+        return ov_genai.LLMPipeline(model_dir, device)
     try:
-        kwargs = {}
-        if not is_cpu:
-            kwargs["MAX_PROMPT_LEN"] = max_prompt_len
-        if cache_dir:
-            kwargs["CACHE_DIR"] = cache_dir
-        if enable_cpu_fallback:
-            kwargs["ENABLE_CPU_FALLBACK"] = enable_cpu_fallback
-        if kwargs:
-            return ov_genai.LLMPipeline(model_dir, device, **kwargs)
-        return ov_genai.LLMPipeline(model_dir, device)
+        return ov_genai.LLMPipeline(model_dir, device, **config)
     except TypeError:
-        config = {}
-        if not is_cpu:
-            config["MAX_PROMPT_LEN"] = max_prompt_len
-        if cache_dir:
-            config["CACHE_DIR"] = cache_dir
-        if enable_cpu_fallback:
-            config["ENABLE_CPU_FALLBACK"] = enable_cpu_fallback
-        if config:
-            return ov_genai.LLMPipeline(
-                model_dir,
-                device,
-                config,
-            )
-        return ov_genai.LLMPipeline(model_dir, device)
+        return ov_genai.LLMPipeline(model_dir, device, config)
+
+
+def npu_prompt_capacity_from_error(error: str) -> Optional[int]:
+    match = re.search(r"(?:Stateful LLM pipeline on NPU may only process prompts or hold chat history"
+                      r"|VLM pipeline on NPU may only process input embeddings)"
+                      r" up to (\d+) tokens\.\s*(\d+) is passed\.", error)
+    if not match:
+        return None
+    capacity, required = map(int, match.groups())
+    if required <= capacity:
+        return None
+    # Reuse each compiled allocation across several successive chat turns.
+    return 1 << (required - 1).bit_length()
 
 
 def build_tokenizer(model_dir: str):
@@ -233,6 +240,8 @@ def count_tokens(tokenizer, text: str) -> Tuple[int, str]:
         token_ids = tokenizer.encode(text)
         if isinstance(token_ids, dict) and "input_ids" in token_ids:
             token_ids = token_ids["input_ids"]
+        else:
+            token_ids = getattr(token_ids, "input_ids", token_ids)
         try:
             count = int(token_ids.size)
         except Exception:
@@ -297,12 +306,40 @@ def write_response(payload: Dict[str, Any], *, log_fp=None) -> None:
     request_event(log_fp, "llm_response_emitted", payload)
 
 
-def openvino_output_settings() -> Dict[str, int]:
-    # Reset model generation_config.json ceilings to the SDK's SIZE_MAX sentinels.
-    # MAX_PROMPT_LEN remains a separate pipeline/input-capacity setting.
+def openvino_generation_config(pipe, *, temperature: Optional[float] = None,
+                               top_p: Optional[float] = None,
+                               repetition_penalty: Optional[float] = None):
     from openvino_genai import GenerationConfig
     defaults = GenerationConfig()
-    return {"max_new_tokens": defaults.max_new_tokens, "max_length": defaults.max_length}
+    config = pipe.get_generation_config()
+    # The typed SDK properties accept its unsigned sentinels. The generate()
+    # keyword converter treats Python integers as signed and rejects them.
+    config.max_new_tokens = defaults.max_new_tokens
+    config.max_length = defaults.max_length
+    config.do_sample = temperature is not None or top_p is not None
+    if temperature is not None:
+        config.temperature = float(temperature)
+    if top_p is not None:
+        config.top_p = float(top_p)
+    if repetition_penalty is not None:
+        config.repetition_penalty = float(repetition_penalty)
+    return config
+
+
+def generate_openvino_text(pipe, prompt: str, config):
+    import openvino_genai as ov_genai
+
+    if isinstance(pipe, getattr(ov_genai, "VLMPipeline", ())):
+        inputs = prompt
+        if prompt.startswith("Situation\nchannel: "):
+            context, separator, instructions = prompt.rstrip().rpartition("\n<System>\n")
+            if separator and instructions.endswith("</System>"):
+                inputs = ov_genai.ChatHistory()
+                inputs.append({"role": "system", "content": instructions.removesuffix("</System>").strip()})
+                inputs.append({"role": "user", "content": context.rstrip()})
+        result = pipe.generate(inputs, images=[], generation_config=config)
+        return result.texts[0] if result.texts else ""
+    return pipe.generate(prompt, config)
 
 
 def _response_field(value: Any, name: str, default: Any = None) -> Any:
@@ -384,26 +421,13 @@ def handle_request(
     prompt_tokens, token_count_method = count_tokens(tokenizer, prompt)
     start_time = time.perf_counter()
     try:
-        do_sample = temperature is not None or top_p is not None
-        gen_kwargs = {
-            **openvino_output_settings(),
-            "do_sample": do_sample,
-        }
-        if temperature is not None:
-            gen_kwargs["temperature"] = float(temperature)
-        if top_p is not None:
-            gen_kwargs["top_p"] = float(top_p)
-        if repetition_penalty is not None:
-            gen_kwargs["repetition_penalty"] = float(repetition_penalty)
+        config = openvino_generation_config(pipe, temperature=temperature, top_p=top_p,
+                                             repetition_penalty=repetition_penalty)
         try:
-            result = pipe.generate(prompt, **gen_kwargs)
+            result = generate_openvino_text(pipe, prompt, config)
         except TypeError as exc:
             log_line(log_fp, f"generate params unsupported, retrying without sampling args: {exc}")
-            result = pipe.generate(
-                prompt,
-                **openvino_output_settings(),
-                do_sample=False,
-            )
+            result = generate_openvino_text(pipe, prompt, openvino_generation_config(pipe))
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
         text = "" if result is None else strip_think_tags(str(result))
         text = sanitize_text(text)
@@ -470,7 +494,7 @@ def run_openvino_self_test(args: argparse.Namespace, log_fp: Optional[TextIO]) -
     device = select_device(args.device, log_fp)
     try:
         log_line(log_fp, "self-test: loading OpenVINO pipeline")
-        pipe = load_pipeline(args.model_dir, device, cache_dir, args.max_prompt_len)
+        pipe = load_pipeline(args.model_dir, device, cache_dir)
         tokenizer = build_tokenizer(args.model_dir)
         request = {
             "request_id": "self_test",
@@ -649,7 +673,10 @@ def main() -> int:
         return 1
     if args.self_test:
         return run_openvino_self_test(args, log_fp)
+    return run_openvino_mode(args, log_fp)
 
+
+def run_openvino_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
     start_time = time.perf_counter()
     if args.force_npu:
         try:
@@ -665,7 +692,7 @@ def main() -> int:
         build_start = time.perf_counter()
         cache_dir = args.cache_dir or os.path.join(args.model_dir, ".ov_cache")
         device = select_device(args.device, log_fp)
-        pipe = load_pipeline(args.model_dir, device, cache_dir, args.max_prompt_len)
+        pipe = load_pipeline(args.model_dir, device, cache_dir)
         build_time_ms = (time.perf_counter() - build_start) * 1000.0
         total_load_time_ms = (time.perf_counter() - start_time) * 1000.0
         log_line(log_fp, f"pipeline loaded (build {build_time_ms:.1f} ms, total {total_load_time_ms:.1f} ms)")
@@ -697,6 +724,17 @@ def main() -> int:
             total_load_time_ms,
             log_fp,
         )
+        if device == "NPU" and not response.get("ok"):
+            capacity = npu_prompt_capacity_from_error(response.get("error", ""))
+            if capacity is not None:
+                log_line(log_fp, f"allocating NPU context for {capacity} prompt tokens")
+                try:
+                    pipe = load_pipeline(args.model_dir, device, cache_dir, npu_prompt_capacity=capacity)
+                except Exception as exc:
+                    response["error"] = f"OpenVINO could not allocate more NPU context: {exc}"
+                else:
+                    response = handle_request(pipe, tokenizer, request, build_time_ms,
+                                              total_load_time_ms, log_fp)
         if not response.get("ok"):
             log_line(log_fp, f"request failed: {response.get('error', '')}")
         else:

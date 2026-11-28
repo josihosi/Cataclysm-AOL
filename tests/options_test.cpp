@@ -154,7 +154,7 @@ TEST_CASE( "old_llm_sampling_options_do_not_return_when_loading_saved_configurat
     CHECK_FALSE( opts.has_option( "LLM_INTENT_TEMPERATURE" ) );
     CHECK_FALSE( opts.has_option( "LLM_INTENT_TOP_P" ) );
     CHECK( opts.get_option( "LLM_INTENT_API_MODEL" ).getValue() == "gpt-6-luna" );
-    CHECK( opts.get_option( "LLM_INTENT_MAX_PROMPT_LEN" ).value_as<int>() == 4096 );
+    CHECK_FALSE( opts.has_option( "LLM_INTENT_MAX_PROMPT_LEN" ) );
     std::ostringstream saved;
     JsonOut writer( saved );
     opts.serialize( writer );

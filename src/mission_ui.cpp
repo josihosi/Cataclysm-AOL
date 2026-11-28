@@ -381,7 +381,7 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
     mission *miss = missions[selected_mission];
     ImGui::TextWrapped( _( "Mission: %s" ), miss->name().c_str() );
     npc *mission_giver = nullptr;
-    if( miss->get_npc_id().is_valid() ) {
+    if( !miss->get_radio_meeting() && miss->get_npc_id().is_valid() ) {
         mission_giver = g->find_npc( miss->get_npc_id() );
         if( mission_giver ) {
             draw_label_with_value( _( "Given by:" ), mission_giver->disp_name() );
@@ -400,7 +400,9 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
     // Whenever the user changes which mission they're looking at, this will update to parse the description *once* and keep displaying that parsed version
     // until the mission changes again. The raw_description string is stored for as long as the program is running.
     // This hinges on the 'static' keyword influencing storage duration. See https://en.cppreference.com/w/cpp/language/storage_duration.html etc
-    if( raw_description != miss->get_description() ) {
+    if( miss->get_radio_meeting() ) {
+        ImGui::TextWrapped( "%s", miss->get_description().c_str() );
+    } else if( raw_description != miss->get_description() ) {
         raw_description = miss->get_description();
         parsed_description = raw_description;
         // Handles(example)  <reward_count:item>   in description
@@ -416,7 +418,9 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
         // parse_tags() modifies the argument string directly, no return value.
         parse_tags( parsed_description, get_player_character(), other_talker );
     }
-    cataimgui::draw_colored_text( parsed_description, c_unset, table_column_width * 1.15 );
+    if( !miss->get_radio_meeting() ) {
+        cataimgui::draw_colored_text( parsed_description, c_unset, table_column_width * 1.15 );
+    }
     if( miss->has_deadline() ) {
         const time_point deadline = miss->get_deadline();
         if( selected_tab == mission_ui_tab_enum::ACTIVE ) {

@@ -48,6 +48,7 @@ class receiver_observation
 // is independent of every human scout/report/dispatch prerequisite.
 receiver_result receive_signals( const std::vector<live_bandit_signal_observation> &samples,
                                  int now_turn, receiver_observation *observation = nullptr );
+void receive_radio( const tripoint_abs_omt &anchor, const tripoint_abs_omt &source, int now_turn );
 // Revalidate the received evidence and exact current bodies before committing
 // all selected population leases. A decision estimate alone cannot dispatch.
 bool begin_response( const std::string &site_id, int now_turn );

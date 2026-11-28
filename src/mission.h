@@ -17,6 +17,7 @@
 #include "enums.h"
 #include "npc_favor.h"
 #include "point.h"
+#include "radio_meeting.h"
 #include "translation.h"
 #include "type_id.h"
 
@@ -323,6 +324,7 @@ class mission
         mission_type_id follow_up;
         // The id of the player that has accepted this mission.
         character_id player_id;
+        std::optional<radio_meeting::offer> radio_meeting_data;
     public:
 
         std::string name() const;
@@ -336,6 +338,8 @@ class mission
         bool has_deadline() const;
         time_point get_deadline() const;
         std::string get_description() const;
+        const std::optional<radio_meeting::offer> &get_radio_meeting() const;
+        void set_radio_meeting( radio_meeting::offer offer );
         dimension_id get_dimension() const;
         bool has_target() const;
         const tripoint_abs_omt &get_target() const;

@@ -67,6 +67,7 @@
 #include "bionics.h"
 #include "cached_options.h"
 #include "calendar.h"
+#include "radio_contacts.h"
 #ifdef TILES
 #include "cata_imgui.h"
 #endif
@@ -18214,6 +18215,14 @@ live_bandit_elevated_recovery_orders recover_live_bandit_local_elevated_watches(
 }
 
 } // namespace
+
+bool radio_contacts::materialize_camp_speaker( const std::string &site_id )
+{
+    bandit_live_world::world_state &state = overmap_buffer.global_state.bandit_live_world;
+    bandit_live_world::site_record *site = state.find_site( site_id );
+    return site && live_bandit_materialize_abstract_members( state, *site, 1,
+            "camp radio speaker" ) == 1;
+}
 
 void set_home_admission_body_timing_for_test( home_admission_body_timing *timing )
 {

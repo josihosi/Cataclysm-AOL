@@ -76,6 +76,7 @@
 #include "path_info.h"
 #include "overmapbuffer.h"
 #include "point.h"
+#include "radio_ui.h"
 #include "regional_settings.h"
 #include "rng.h"
 #include "sdltiles.h" // IWYU pragma: keep
@@ -1129,12 +1130,21 @@ void overmap_sidebar::draw_tile_info()
 void overmap_sidebar::draw_settings_info()
 {
     print_hint( "TOGGLE_FAST_SCROLL", uistate.overmap_fast_scroll ? c_pink : c_magenta );
-    print_hint( "TOGGLE_FAST_TRAVEL", uistate.overmap_fast_travel ? c_pink : c_magenta );
+    if( ictxt.is_registered_action( "TOGGLE_FAST_TRAVEL" ) ) {
+        print_hint( "TOGGLE_FAST_TRAVEL", uistate.overmap_fast_travel ? c_pink : c_magenta );
+    }
 }
 
 void overmap_sidebar::draw_quick_reference()
 {
     draw_sidebar_text( _( "Use movement keys to pan." ), c_magenta );
+    if( !ictxt.is_registered_action( "CHOOSE_DESTINATION" ) ) {
+        print_hint( "LEVEL_UP" );
+        print_hint( "LEVEL_DOWN" );
+        print_hint( "CENTER" );
+        print_hint( "QUIT" );
+        return;
+    }
     draw_sidebar_text( string_format( _( "Press %s to preview efficient route." ),
                                       ictxt.get_desc( "CHOOSE_DESTINATION" ) ), c_magenta );
     draw_sidebar_text( string_format( _( "Press %s to preview direct route." ),
@@ -3462,7 +3472,7 @@ static bool try_travel_to_destination( avatar &player_character, const tripoint_
     return false;
 }
 
-static tripoint_abs_omt display()
+static tripoint_abs_omt display( bool browse_only = false )
 {
     // HACK: Remove saved land use code uistate for people who might have accidentally turned it on previously, before it was debug-only
     // Remove after 0.J.
@@ -3519,7 +3529,6 @@ static tripoint_abs_omt display()
     // Configure input context for navigating the map.
     ictxt.register_action( "ANY_INPUT" );
     ictxt.register_directions();
-    ictxt.register_action( "CONFIRM" );
     ictxt.register_action( "LEVEL_UP" );
     ictxt.register_action( "LEVEL_DOWN" );
     ictxt.register_action( "zoom_in" );
@@ -3527,20 +3536,23 @@ static tripoint_abs_omt display()
     ictxt.register_action( "HELP_KEYBINDINGS" );
     ictxt.register_action( "MOUSE_MOVE" );
     ictxt.register_action( "SELECT" );
-    ictxt.register_action( "CHOOSE_DESTINATION" );
-    ictxt.register_action( "CHOOSE_DESTINATION_DIRECT" );
-    ictxt.register_action( "CENTER_ON_DESTINATION" );
-    ictxt.register_action( "GO_TO_DESTINATION" );
-
-    // Actions whose keys we want to display.
-    ictxt.register_action( "look" );
     ictxt.register_action( "CENTER" );
-    ictxt.register_action( "CREATE_NOTE" );
-    ictxt.register_action( "DELETE_NOTE" );
-    ictxt.register_action( "MARK_DANGER" );
-    ictxt.register_action( "SEARCH" );
-    ictxt.register_action( "LIST_NOTES" );
-    ictxt.register_action( "CREATE_POINT_OF_INTEREST" );
+    if( !browse_only ) {
+        ictxt.register_action( "CONFIRM" );
+        ictxt.register_action( "CHOOSE_DESTINATION" );
+        ictxt.register_action( "CHOOSE_DESTINATION_DIRECT" );
+        ictxt.register_action( "CENTER_ON_DESTINATION" );
+        ictxt.register_action( "GO_TO_DESTINATION" );
+        ictxt.register_action( "look" );
+        ictxt.register_action( "CREATE_NOTE" );
+        ictxt.register_action( "DELETE_NOTE" );
+        ictxt.register_action( "MARK_DANGER" );
+        ictxt.register_action( "SEARCH" );
+        ictxt.register_action( "LIST_NOTES" );
+        ictxt.register_action( "CREATE_POINT_OF_INTEREST" );
+        ictxt.register_action( "TOGGLE_FAST_TRAVEL" );
+        ictxt.register_action( "MISSIONS" );
+    }
     ictxt.register_action( "TOGGLE_MAP_NOTES" );
     ictxt.register_action( "TOGGLE_BLINKING" );
     ictxt.register_action( "TOGGLE_OVERLAYS" );
@@ -3552,11 +3564,8 @@ static tripoint_abs_omt display()
     ictxt.register_action( "TOGGLE_FAST_SCROLL" );
     ictxt.register_action( "TOGGLE_OVERMAP_WEATHER" );
     ictxt.register_action( "TOGGLE_FOREST_TRAILS" );
-    ictxt.register_action( "TOGGLE_FAST_TRAVEL" );
     ictxt.register_action( "COLLAPSE_OVERMAP_SIDEBAR_HEADERS" );
     ictxt.register_action( "EXPAND_OVERMAP_SIDEBAR_HEADERS" );
-    ictxt.register_action( "TOGGLE_FAST_TRAVEL" );
-    ictxt.register_action( "MISSIONS" );
     if( data.ecology_enabled ) {
         ictxt.register_action( "ECOLOGY_FILTER" );
         ictxt.register_action( "ECOLOGY_FACTION_FILTER" );
@@ -3620,17 +3629,22 @@ static tripoint_abs_omt display()
         }
         return payload;
     };
-    const auto semantic_actions = [&curs, &cursor_stable_id, &data]() {
+    const auto semantic_actions = [&curs, &cursor_stable_id, &data, browse_only]() {
         std::vector<semantic_action_descriptor> actions = {
             { "overmap.move_cursor", "north", "Move cursor north", true },
             { "overmap.move_cursor", "south", "Move cursor south", true },
             { "overmap.move_cursor", "west", "Move cursor west", true },
             { "overmap.move_cursor", "east", "Move cursor east", true },
             { "overmap.change_level", "up", "Move cursor up a level", true },
-            { "overmap.change_level", "down", "Move cursor down a level", true },
-            { "overmap.add_note", cursor_stable_id(), "Add note", true },
-            { "overmap.close", "", "Close overmap", true }
+            { "overmap.change_level", "down", "Move cursor down a level", true }
         };
+        if( !browse_only ) {
+            actions.push_back( { "overmap.add_note", cursor_stable_id(), "Add note", true } );
+        }
+        actions.push_back( { "overmap.close", "", "Close overmap", true } );
+        if( browse_only ) {
+            return actions;
+        }
         if( data.ecology_enabled ) {
             actions.emplace_back( semantic_action_descriptor{ "overmap.ecology_filter", "", "Cycle ecology type filter", true } );
             actions.emplace_back( semantic_action_descriptor{ "overmap.ecology_faction", "", "Cycle ecology faction filter", true } );
@@ -3656,7 +3670,7 @@ static tripoint_abs_omt display()
     if( semantic_manager != nullptr ) {
         semantic_scope.emplace( *semantic_manager, "overmap", "Overmap", semantic_payload(),
                                 semantic_actions(), [&semantic_native_action,
-        &cursor_stable_id, &data]( const semantic_action_request & request ) {
+        &cursor_stable_id, &data, browse_only]( const semantic_action_request & request ) {
             const std::string stable_id = request.stable_id.value_or( "" );
             if( request.action_id == "overmap.move_cursor" ) {
                 if( stable_id == "north" ) {
@@ -3695,7 +3709,7 @@ static tripoint_abs_omt display()
             } else if( data.ecology_enabled && stable_id.empty() &&
                        request.action_id == "overmap.ecology_follow" ) {
                 semantic_native_action = "ECOLOGY_FOLLOW";
-            } else if( stable_id == cursor_stable_id() ) {
+            } else if( !browse_only && stable_id == cursor_stable_id() ) {
                 if( data.debug_editor && !request.parameters.empty() &&
                     ( request.action_id == "overmap.place_terrain" || request.action_id == "overmap.place_special" ) ) {
                     return semantic_action_dispatch_result{ false, "invalid_parameters", "" };
@@ -4354,6 +4368,13 @@ void ui::omap::display()
     g->overmap_data.origin_pos = get_player_character().pos_abs_omt();
     g->overmap_data.debug_editor = debug_mode; // always display debug editor if game is in debug mode
     overmap_ui::display();
+}
+
+void radio_ui::browse_overmap()
+{
+    g->overmap_data = overmap_ui::overmap_draw_data_t();
+    g->overmap_data.origin_pos = get_player_character().pos_abs_omt();
+    overmap_ui::display( true );
 }
 
 void ui::omap::look_around_map( tripoint_abs_ms starting_pos )

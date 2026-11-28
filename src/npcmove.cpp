@@ -77,6 +77,7 @@
 #include "iuse_actor.h"
 #include "line.h"
 #include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "lru_cache.h"
 #include "magic.h"
 #include "map.h"
@@ -3422,7 +3423,7 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                    target_name, ai_cache.danger, *confident_range_cache );
 
     llm_intent_state &state = llm_intent_state_for( *this );
-    if( get_option<bool>( "LLM_INTENT_ENABLE" ) &&
+    if( llm_intent::enabled() &&
         ( state.response_pending || state.look_around_request_pending ) ) {
         execute_action( npc_pause );
         return;
@@ -3432,13 +3433,13 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                                !has_effect( effect_npc_fire_bad ) &&
                                !has_effect( effect_npc_flee_player );
     if( state.giving ) {
-        if( !get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+        if( !llm_intent::enabled() ) {
             cancel_llm_give( "give.disabled" );
         } else if( apply_llm_give( llm_item_safe ) ) {
             return;
         }
     }
-    if( get_option<bool>( "LLM_INTENT_ENABLE" ) && !fetching_item &&
+    if( llm_intent::enabled() && !fetching_item &&
         !state.look_around_targets.empty() ) {
         llm_intent::log_event( string_format(
                                    "look_around consumer npc=\"%s\" id=%d primary=%s secondary=%s pending=%s queued=%d safe=%s",
@@ -3585,7 +3586,7 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         execute_action( npc_pause );
         return true;
     };
-    if( get_option<bool>( "LLM_INTENT_ENABLE" ) &&
+    if( llm_intent::enabled() &&
         state.active != llm_intent_action::none &&
         state.last_applied_turn != calendar::turn ) {
         if( !is_player_ally() ) {
@@ -3618,7 +3619,7 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             }
         }
     }
-    if( get_option<bool>( "LLM_INTENT_ENABLE" ) && attempt_llm_forced_attack() ) {
+    if( llm_intent::enabled() && attempt_llm_forced_attack() ) {
         trace_hostile_decision_for_harness( "llm_forced_attack", "direct_llm_attack" );
         return;
     }
@@ -8578,6 +8579,11 @@ void npc::reach_omt_destination()
     }
     map &here = get_map();
     if( is_travelling() ) {
+        const bool radio_arrival = std::any_of( chatbin.missions_assigned.begin(),
+        chatbin.missions_assigned.end(), [&]( const ::mission *quest ) {
+            return quest && quest->in_progress() && quest->get_radio_meeting() &&
+                   quest->get_radio_meeting()->waiting_tile == goal;
+        } );
         guard_pos = pos_abs();
         goal = no_goal_point;
         if( is_player_ally() ) {
@@ -8600,7 +8606,7 @@ void npc::reach_omt_destination()
             // build up their base, then go out on looting missions, then return to
             // base afterwards.
             set_mission( NPC_MISSION_GUARD );
-            if( !needs.empty() && needs[0] == need_safety ) {
+            if( !radio_arrival && !needs.empty() && needs[0] == need_safety ) {
                 // we found our base.
                 base_location = pos_abs_omt();
             }

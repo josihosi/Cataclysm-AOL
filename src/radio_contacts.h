@@ -1,0 +1,68 @@
+#pragma once
+#ifndef CATA_SRC_RADIO_CONTACTS_H
+#define CATA_SRC_RADIO_CONTACTS_H
+
+#include <array>
+#include <bitset>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "character_id.h"
+#include "coordinates.h"
+
+class npc;
+
+namespace radio_contacts
+{
+inline constexpr int channel_count = 40;
+inline constexpr int radio_range_omt = 40;
+
+enum class human_role { traveler, bandit, cannibal };
+
+struct human_contact {
+    human_role role;
+    character_id traveler;
+    std::string site_id;
+};
+
+struct scan_result {
+    std::bitset<channel_count> voices;
+    std::array<std::vector<tripoint_abs_omt>, channel_count> migo_receivers;
+    std::array<std::vector<human_contact>, channel_count> humans;
+};
+
+void assign_traveler_channel( npc &who );
+void assign_nearby_traveler_channels( const tripoint_abs_omt &center );
+scan_result scan_nearby( const tripoint_abs_omt &center );
+bool materialize_camp_speaker( const std::string &site_id );
+npc *find_speaker( const human_contact &contact, const tripoint_abs_omt &center, int channel,
+                   character_id current_speaker = {} );
+struct sketch_place {
+    point_abs_omt position;
+    std::string name;
+};
+
+struct overmap_sketch {
+    std::string text;
+    std::vector<sketch_place> towns;
+    // The legend assigns A, B, ... in this order.
+    std::vector<sketch_place> landmarks;
+};
+
+overmap_sketch familiar_overmap( const tripoint_abs_omt &speaker );
+
+struct checked_reply {
+    std::string speech;
+    std::optional<point_abs_omt> meeting_tile;
+    std::string goods;
+    bool attempted_offer = false;
+    std::string caller_reference;
+};
+
+checked_reply check_meeting_reply( const overmap_sketch &sketch, std::string speech,
+                                   std::string_view private_suffix, const std::string &caller_message );
+} // namespace radio_contacts
+
+#endif // CATA_SRC_RADIO_CONTACTS_H

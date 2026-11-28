@@ -92,6 +92,7 @@
 #include "localized_comparator.h"
 #include "magic.h"
 #include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "magic_teleporter_list.h"
 #include "map.h"
 #include "map_iterator.h"
@@ -1909,7 +1910,7 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                 }
             }
 
-            const bool llm_or_debug = get_option<bool>( "LLM_INTENT_ENABLE" ) ||
+            const bool llm_or_debug = llm_intent::enabled() ||
                                       get_option<bool>( "DEBUG_LLM_INTENT_UI" ) ||
                                       get_option<bool>( "DEBUG_LLM_INTENT_LOG" );
             if( llm_or_debug ) {
@@ -1926,7 +1927,7 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                         hearers.clear();
                     }
                 }
-                if( get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+                if( llm_intent::enabled() ) {
                     struct camp_hearer_group {
                         tripoint_abs_omt camp_omt;
                         basecamp *camp = nullptr;

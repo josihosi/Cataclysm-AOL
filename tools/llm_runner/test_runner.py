@@ -8,6 +8,7 @@ import hashlib
 import http.server
 import os
 import subprocess
+import tempfile
 import threading
 import json
 from types import SimpleNamespace
@@ -21,6 +22,72 @@ import runner
 
 
 class RunnerFinalResponseTest(unittest.TestCase):
+    def test_openvino_split_model_uses_the_text_only_vlm_generate_route(self):
+        config = object()
+
+        class SplitPipeline:
+            def __init__(self, model_dir, device, **properties):
+                self.properties = properties
+
+            def get_tokenizer(self):
+                return SimpleNamespace(set_chat_template=lambda template: setattr(self, "template", template))
+
+            def generate(self, prompt, *, images, generation_config):
+                self.request = (prompt, images, generation_config)
+                return SimpleNamespace(texts=["On the radio."])
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(sys.modules, {"openvino_genai": SimpleNamespace(VLMPipeline=SplitPipeline,
+                                                                         ChatHistory=list)}):
+            for name in ("openvino_language_model.xml", "openvino_text_embeddings_model.xml"):
+                (Path(directory) / name).touch()
+            (Path(directory) / "chat_template.jinja").write_text("model chat template", encoding="utf-8")
+            pipe = runner.load_pipeline(directory, "NPU", "", npu_prompt_capacity=2048)
+            self.assertEqual(pipe.properties, {"DEVICE_PROPERTIES": {"NPU": {
+                "ENABLE_CPU_FALLBACK": "NO", "MAX_PROMPT_LEN": 2048,
+            }}})
+            self.assertEqual(pipe.template, "model chat template")
+            self.assertEqual(runner.generate_openvino_text(pipe, "Radio check.", config),
+                             "On the radio.")
+            self.assertEqual(pipe.request, ("Radio check.", [], config))
+            radio_prompt = "Situation\nchannel: 19\n\n<System>\nBe a survivor on the radio.\n</System>\n"
+            self.assertEqual(runner.generate_openvino_text(pipe, radio_prompt, config), "On the radio.")
+            self.assertEqual(pipe.request, ([
+                {"role": "system", "content": "Be a survivor on the radio."},
+                {"role": "user", "content": "Situation\nchannel: 19"},
+            ], [], config))
+            self.assertEqual(runner.npu_prompt_capacity_from_error(
+                "VLM pipeline on NPU may only process input embeddings up to 1024 tokens. "
+                "1153 is passed."), 2048)
+
+    def test_npu_replays_the_full_request_and_reuses_the_larger_context(self):
+        args = argparse.Namespace(model_dir="fixture-model", cache_dir="fixture-cache",
+                                  device="NPU", force_npu=True)
+        first = {"request_id": "first", "prompt": "Full conversation with earlier turns."}
+        second = {"request_id": "second", "prompt": "Another transmission."}
+        initial_pipe, larger_pipe = object(), object()
+        output = io.StringIO()
+        rejected = {"ok": False, "request_id": "first", "error":
+                    "Stateful LLM pipeline on NPU may only process prompts or hold chat history "
+                    "up to 1024 tokens. 1344 is passed."}
+        replies = [rejected, {"ok": True, "request_id": "first", "text": "First reply."},
+                   {"ok": True, "request_id": "second", "text": "Second reply."}]
+        with patch.object(runner, "ensure_npu_only"), \
+             patch.object(runner, "build_tokenizer", return_value=None), \
+             patch.object(runner, "load_pipeline", side_effect=[initial_pipe, larger_pipe]) as load, \
+             patch.object(runner, "handle_request", side_effect=replies) as generate, \
+             patch.object(sys, "stdin", io.StringIO("\n".join(map(json.dumps, (first, second))))), \
+             patch.object(sys, "stdout", output):
+            self.assertEqual(runner.run_openvino_mode(args, None), 0)
+
+        self.assertEqual(load.call_args_list, [
+            unittest.mock.call("fixture-model", "NPU", "fixture-cache"),
+            unittest.mock.call("fixture-model", "NPU", "fixture-cache", npu_prompt_capacity=2048),
+        ])
+        self.assertEqual([(call.args[0], call.args[2]) for call in generate.call_args_list],
+                         [(initial_pipe, first), (larger_pipe, first), (larger_pipe, second)])
+        self.assertEqual(list(map(json.loads, output.getvalue().splitlines())), replies[1:])
+
     def test_api_stdio_forwards_controls_and_refuses_empty_or_unsupported_content(self):
         captured = []
         replies = iter([
@@ -96,7 +163,8 @@ class RunnerFinalResponseTest(unittest.TestCase):
         output = io.StringIO()
         # Intercept the actual SDK client (recent OpenAI versions use httpx2).
         # Forbid network independently so a changed transport cannot escape the fixture.
-        with patch.object(client_type, "send", send), \
+        # Windows needs a loopback socket pair to construct the event loop itself.
+        with asyncio.Runner(), patch.object(client_type, "send", send), \
              patch.object(socket, "getaddrinfo", side_effect=AssertionError("network forbidden")), \
              patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")), \
              patch.object(socket.socket, "connect_ex", side_effect=AssertionError("network forbidden")), \
@@ -474,16 +542,21 @@ class RunnerFinalResponseTest(unittest.TestCase):
             (" ".join(["word"] * 300), " ".join(["word"] * 300)),
         ):
             with self.subTest(raw=raw):
-                pipe = SimpleNamespace(generate=unittest.mock.Mock(return_value=raw))
+                pipe = SimpleNamespace(
+                    generate=unittest.mock.Mock(return_value=raw),
+                    get_generation_config=lambda: SimpleNamespace(max_new_tokens=8, max_length=16, eos_token_id=42),
+                )
                 with patch.dict(sys.modules, {"openvino_genai": sdk}):
                     row = runner.handle_request(pipe, None, {"request_id": "local", "prompt": "unchanged", "max_tokens": 1},
                                                 build_time_ms=0, total_load_time_ms=0, log_fp=None)
                 self.assertEqual(row["text"], expected)
                 self.assertEqual(row["ok"], bool(expected))
-                kwargs = pipe.generate.call_args.kwargs
-                self.assertEqual(kwargs["max_new_tokens"], size_max)
-                self.assertEqual(kwargs["max_length"], size_max)
-                self.assertEqual(kwargs["temperature"], .6)
+                self.assertEqual(pipe.generate.call_args.kwargs, {})
+                config_used = pipe.generate.call_args.args[1]
+                self.assertEqual(config_used.max_new_tokens, size_max)
+                self.assertEqual(config_used.max_length, size_max)
+                self.assertEqual(config_used.temperature, .6)
+                self.assertEqual(config_used.eos_token_id, 42)
 
     def test_summary_backends_have_no_application_cap_or_reasoning_recovery(self):
         import background_summarizer as summary
@@ -497,7 +570,10 @@ class RunnerFinalResponseTest(unittest.TestCase):
                                   ("<think>PRIVATE_REASONING|attack=a", False)):
                 with self.subTest(backend=backend, valid=expected):
                     output = io.StringIO()
-                    pipe = SimpleNamespace(generate=unittest.mock.Mock(return_value=raw))
+                    pipe = SimpleNamespace(
+                        generate=unittest.mock.Mock(return_value=raw),
+                        get_generation_config=lambda: SimpleNamespace(max_new_tokens=8, max_length=16, eos_token_id=42),
+                    )
                     captured = []
                     def send(request, **kwargs):
                         captured.append(json.loads(request.data))
@@ -512,8 +588,9 @@ class RunnerFinalResponseTest(unittest.TestCase):
                     self.assertNotIn("PRIVATE_REASONING", output.getvalue())
                     if backend == "openvino":
                         for call in pipe.generate.call_args_list:
-                            self.assertEqual(call.kwargs["max_length"], size_max)
-                            self.assertEqual(call.kwargs["max_new_tokens"], size_max)
+                            self.assertEqual(call.kwargs, {})
+                            self.assertEqual(call.args[1].max_length, size_max)
+                            self.assertEqual(call.args[1].max_new_tokens, size_max)
                     else:
                         self.assertTrue(captured)
                         self.assertTrue(all(body["options"]["num_predict"] == -1 for body in captured))
@@ -523,12 +600,12 @@ class RunnerFinalResponseTest(unittest.TestCase):
         import npc_harness as harness
         import prompt_playground as playground
         args = argparse.Namespace(python_path="fixture-python", runner_path="fixture-runner",
-                                  backend="api", max_tokens=1, max_prompt_len=4096,
+                                  backend="api", max_tokens=1,
                                   log_file="", api_provider="openai", api_model="unchanged-model",
                                   api_key_env="", temperature=.6, top_p=.9, repetition_penalty=1.)
         for module, operation, request_id in (
             (harness, lambda: harness.run_runner_request(args, "unchanged", "snapshot", "wrapper"), "wrapper"),
-            (playground, lambda: playground.run_runner("fixture-python", "fixture-runner", "", "CPU", 4096,
+            (playground, lambda: playground.run_runner("fixture-python", "fixture-runner", "", "CPU",
                                                      False, "", "", "unchanged", "snapshot", 1,
                                                      True, "", "openai", "unchanged-model"), "playground_1"),
         ):

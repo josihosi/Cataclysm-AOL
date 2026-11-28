@@ -4,6 +4,7 @@
 #include <climits>
 #include <clocale>
 #include <iterator>
+#include <utility>
 #include <limits>
 #include <stdexcept>
 
@@ -18,6 +19,7 @@
 #include "filesystem.h"
 #include "game.h"
 #include "game_constants.h"
+#include "llm_runner_status.h"
 #include "generic_factory.h"
 #include "input_context.h"
 #include "input_popup.h"
@@ -2988,157 +2990,100 @@ void options_manager::add_options_debug()
        );
 }
 
+namespace
+{
+bool show_llm_page_on_open = false;
+const std::string llm_test_runner_row = "llm_test_runner";
+
+bool llm_option_visible( const std::string &name, const std::string &backend )
+{
+    if( name.rfind( "LLM_INTENT_API_", 0 ) == 0 ) {
+        return backend == "api";
+    }
+    if( name.rfind( "LLM_INTENT_OLLAMA_", 0 ) == 0 ) {
+        return backend == "ollama";
+    }
+    if( name == "LLM_INTENT_MODEL_DIR" || name == "LLM_INTENT_DEVICE" ) {
+        return backend == "openvino";
+    }
+    if( name == "LLM_INTENT_FORCE_NPU" ) {
+        return backend == "openvino" && ::get_option<std::string>( "LLM_INTENT_DEVICE" ) == "NPU";
+    }
+    return true;
+}
+} // namespace
+
+void open_llm_settings()
+{
+    show_llm_page_on_open = true;
+    get_options().show( false );
+}
+
 void options_manager::add_options_llm()
 {
-    const auto add_empty_line = [&]() {
-        this->add_empty_line( "llm" );
-    };
-#if defined(_WIN32)
-    const std::string default_llm_python =
-        "C:\\Users\\josef\\openvino_models\\openvino_env";
-    const std::string default_llm_model =
-        "C:\\Users\\josef\\openvino_models\\Phi-3.5-mini-instruct-int4-cw-ov";
-    const std::string default_llm_summary_model =
-        "C:\\Users\\josef\\openvino_models\\qwen3-8b-int4-cw-ov";
-#else
-    const std::string default_llm_python = "";
-    const std::string default_llm_model;
-    const std::string default_llm_summary_model;
-#endif
-    const std::string default_ollama_url = "http://127.0.0.1:11434";
-    const std::string default_ollama_model = "qwen2.5:3b";
-    const std::string default_summary_backend = "ollama";
-    const std::string default_summary_ollama_model = "mistral";
-
-    add( "DEBUG_LLM_INTENT_LOG", "llm", to_translation( "LLM runner debug logging" ),
-         to_translation( "Enable diagnostic prompt, response, dispatch and action-event logs for LLM interactions. Disabled by default; enable for a diagnostic run and turn off afterward." ),
-         false
-       );
-
-    add( "DEBUG_LLM_INTENT_UI", "llm", to_translation( "Debug LLM interactions" ),
-         to_translation( "When enabled, show in-game debug messages for LLM shouts and responses." ),
-         false
-       );
-
-    add_empty_line();
-
-    add( "LLM_INTENT_ENABLE", "llm", to_translation( "Enable LLM intent runner" ),
-         to_translation( "When enabled, shouting a sentence sends requests to the local LLM runner." ),
-         false
-       );
-
-    add( "LLM_INTENT_RANDOM_CALL", "llm", to_translation( "Random call (turns)" ),
-         to_translation( "0 disables it.  Above 0, allied NPCs occasionally trigger spontaneous LLM calls after roughly this many turns, with per-NPC random jitter." ),
-         0, 500, 0
-       );
-
-    add_empty_line();
-
-    add( "LLM_INTENT_BACKEND", "llm", to_translation( "LLM backend" ),
-    to_translation( "Choose how NPC LLM requests are handled." ), {
-        { "openvino", to_translation( "OpenVINO (advanced local)" ) },
+    add( "LLM_INTENT_BACKEND", "llm", to_translation( "Backend" ),
+    to_translation( "Choose where NPC dialogue is generated." ), {
         { "api", to_translation( "API via any-llm" ) },
-        { "ollama", to_translation( "Ollama (local, recommended)" ) }
-    },
-    "openvino"
-       );
-
-    add( "LLM_INTENT_OLLAMA_URL", "llm", to_translation( "Ollama URL" ),
-         to_translation( "Local Ollama server URL." ),
-         default_ollama_url, 4096
-       );
-
-    add( "LLM_INTENT_OLLAMA_MODEL", "llm", to_translation( "Ollama model name" ),
-         to_translation( "Model tag to use with Ollama." ),
-         default_ollama_model, 256
-       );
-
-    add( "LLM_INTENT_API_KEY_ENV", "llm", to_translation( "API key env var" ),
-         to_translation( "Environment variable name that stores the API key used by any-llm/OpenAI." ),
-         "CATA_API_KEY", 128
-       );
-
-    add( "LLM_INTENT_API_MODEL", "llm", to_translation( "API model name" ),
-         to_translation( "OpenAI model name to use through any-llm." ),
-         "gpt-4.1-mini", 128
-       );
-
-    add( "LLM_INTENT_PYTHON", "llm", to_translation( "Venv path" ),
-         to_translation( "Path to the Python virtual environment or directly to its Python executable." ),
-         default_llm_python, 4096
-       );
-
-    add( "LLM_INTENT_MODEL_DIR", "llm", to_translation( "OpenVINO model path" ),
-         to_translation( "Path to the OpenVINO model directory." ),
-         default_llm_model, 4096
-       );
-
-    add( "LLM_INTENT_DEVICE", "llm", to_translation( "OpenVINO device" ),
-    to_translation( "OpenVINO device for local inference. AUTO is the normal default." ), {
-        { "AUTO", to_translation( "AUTO" ) },
-        { "GPU", to_translation( "GPU" ) },
-        { "CPU", to_translation( "CPU" ) },
-        { "NPU", to_translation( "NPU" ) }
-    },
-    "AUTO"
-       );
-
-    add( "LLM_INTENT_MAX_PROMPT_LEN", "llm", to_translation( "Max prompt length (advanced)" ),
-         to_translation( "Upper bound for prompt length before the runner trims or refuses oversized input. Mostly useful for backend debugging." ),
-         256, 20000, 4096
-       );
-
-    add( "LLM_INTENT_TIMEOUT_MS", "llm", to_translation( "LLM runner timeout (ms)" ),
-         to_translation( "Maximum time to wait for an LLM response.  Set to 0 for no timeout." ),
-         0, 600000, 0
-       );
-
-    add( "LLM_INTENT_FORCE_NPU", "llm", to_translation( "Force NPU (advanced)" ),
-         to_translation( "If true, fail when NPU is not available instead of falling back." ),
-         false
-       );
-
-    add_empty_line();
-
-    add( "LLM_INTENT_REPETITION_PENALTY", "llm", translation(), translation(),
-         0.5f, 2.0f, 1.0f, 0.05f, COPT_ALWAYS_HIDE
-       );
-
-    add_empty_line();
-
-    add( "LLM_INTENT_USE_API", "llm", translation(), translation(),
-         false, COPT_ALWAYS_HIDE
-       );
-
-    add( "LLM_INTENT_API_PROVIDER", "llm", translation(), translation(),
-         "openai", 128, COPT_ALWAYS_HIDE
-       );
-
-    add_empty_line();
-
-    add( "LLM_SUMMARY_BACKEND", "llm", to_translation( "Summary backend" ),
-         to_translation( "Backend used for build-time background summaries.  Ollama is recommended for simple local summary generation." ),
-    {
         { "ollama", to_translation( "Ollama" ) },
-        { "openvino", to_translation( "OpenVINO" ) },
-    },
-    default_summary_backend
-       );
+        { "openvino", to_translation( "OpenVINO" ) }
+    }, "ollama" );
 
-    add( "LLM_SUMMARY_OLLAMA_URL", "llm", to_translation( "Summary Ollama URL" ),
-         to_translation( "Local Ollama server URL used for background summaries." ),
-         default_ollama_url, 4096
-       );
+    add_option_group( "llm", Group( llm_test_runner_row, to_translation( "Test runner" ),
+        to_translation( "Press Enter to save these options and send a short test request to the selected backend." ) ),
+    []( const std::string & ) {} );
 
-    add( "LLM_SUMMARY_OLLAMA_MODEL", "llm", to_translation( "Summary Ollama model" ),
-         to_translation( "Local Ollama model name used for background summaries." ),
-         default_summary_ollama_model, 4096
-       );
+    add( "LLM_INTENT_PYTHON", "llm", to_translation( "Python executable or venv" ),
+         to_translation( "All backends use Python. Enter the path to the Python executable or virtual environment with your backend dependencies. Leave blank to use Python from PATH." ),
+         "", 4096 );
 
-    add( "LLM_SUMMARY_MODEL_DIR", "llm", to_translation( "Summary model directory" ),
-         to_translation( "Path to the local OpenVINO model directory used for background summaries when Summary backend is OpenVINO." ),
-         default_llm_summary_model, 4096
-       );
+    add( "LLM_INTENT_API_PROVIDER", "llm", to_translation( "API provider" ),
+         to_translation( "Provider name recognized by any-llm, such as openai." ), "openai", 128 );
+    add( "LLM_INTENT_API_MODEL", "llm", to_translation( "API model" ),
+         to_translation( "Model ID from your API provider." ), "gpt-4.1-mini", 128 );
+    add( "LLM_INTENT_API_KEY_ENV", "llm", to_translation( "API key variable" ),
+         to_translation( "Name of the environment variable containing your API key. Enter the variable name here." ),
+         "CATA_API_KEY", 128 );
+
+    add( "LLM_INTENT_OLLAMA_URL", "llm", to_translation( "Ollama server URL" ),
+         to_translation( "Address of the running Ollama server. Use the default for a local server." ),
+         "http://127.0.0.1:11434", 4096 );
+    add( "LLM_INTENT_OLLAMA_MODEL", "llm", to_translation( "Ollama model tag" ),
+         to_translation( "Tag of a model already installed on your Ollama server." ), "qwen2.5:3b", 256 );
+
+    add( "LLM_INTENT_MODEL_DIR", "llm", to_translation( "OpenVINO model folder" ),
+         to_translation( "Folder containing your exported OpenVINO model and tokenizer files." ), "", 4096 );
+    add( "LLM_INTENT_DEVICE", "llm", to_translation( "OpenVINO device" ),
+    to_translation( "Choose the device that runs the model. AUTO lets OpenVINO choose." ), {
+        { "AUTO", to_translation( "AUTO" ) }, { "CPU", to_translation( "CPU" ) },
+        { "GPU", to_translation( "GPU" ) }, { "NPU", to_translation( "NPU" ) }
+    }, "AUTO" );
+    add( "LLM_INTENT_FORCE_NPU", "llm", to_translation( "Require NPU" ),
+         to_translation( "Fail if the model cannot run on the NPU." ), false );
+
+    this->add_empty_line( "llm" );
+    add( "DEBUG_LLM_INTENT_LOG", "llm", to_translation( "Write LLM logs" ),
+         to_translation( "Write prompts, replies and runner events to files in your game config folder. Review logs before sharing because they can include dialogue and text you entered." ),
+         false );
+    add( "DEBUG_LLM_INTENT_UI", "llm", to_translation( "Show LLM debug messages" ),
+         to_translation( "Show LLM diagnostics in the in-game message log." ), true );
+
+    add_option_group( "llm", Group( "llm_advanced", to_translation( "Advanced" ),
+    to_translation( "Optional settings shared by all backends." ) ), [&]( const std::string &page ) {
+        add( "LLM_INTENT_TIMEOUT_MS", page, to_translation( "Response timeout (ms)" ),
+             to_translation( "Time to wait for dialogue responses. Set 0 to wait without a timeout." ),
+             0, 600000, 0 );
+    } );
+
+    add_option_group( "llm", Group( "llm_experimental", to_translation( "Experimental" ),
+    to_translation( "Optional experimental NPC dialogue features." ) ), [&]( const std::string &page ) {
+        add( "LLM_INTENT_RANDOM_CALL", page, to_translation( "Random calls (turns)" ),
+             to_translation( "When greater than zero, allied NPCs can initiate dialogue after roughly this many turns." ),
+             0, 500, 0 );
+    } );
+    add( "LLM_INTENT_REPETITION_PENALTY", "llm", translation(), translation(),
+         0.5f, 2.0f, 1.0f, 0.05f, COPT_ALWAYS_HIDE );
+    // Existing unit fixtures can still turn off dialogue for isolated simulation tests.
+    add( "LLM_INTENT_ENABLE", "llm", translation(), translation(), true, COPT_ALWAYS_HIDE );
 }
 
 void options_manager::add_options_android()
@@ -3617,6 +3562,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
 
     options_container OPTIONS_OLD = OPTIONS;
     options_container WOPTIONS_OLD = ACTIVE_WORLD_OPTIONS;
+    std::optional<options_container> options_saved_by_test;
     if( world_generator->active_world == nullptr ) {
         ingame = false;
     }
@@ -3629,7 +3575,11 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
     vert_lines.insert( 4 );
     vert_lines.insert( 60 );
 
-    int iCurrentPage = world_options_only ? iWorldOptPage : 0;
+    const bool open_llm = std::exchange( show_llm_page_on_open, false );
+    const int llm_page = std::find_if( pages_.begin(), pages_.end(), []( const Page &page ) {
+        return page.id_ == "llm";
+    } ) - pages_.begin();
+    int iCurrentPage = world_options_only ? iWorldOptPage : open_llm ? llm_page : 0;
     int iCurrentLine = 0;
     int iStartPos = 0;
 
@@ -3639,6 +3589,13 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
         // Start collapsed
         groups_state.emplace( g.id_, false );
     }
+    const auto option_visible = [&]( const PageItem &it ) {
+        return groups_state[it.group] && !get_options().get_option( it.data ).is_hidden() &&
+               ( iCurrentPage != llm_page || llm_option_visible( it.data,
+                       OPTIONS.at( "LLM_INTENT_BACKEND" ).getValue() ) );
+    };
+    llm_intent::runner_check_status runner_status;
+    bool runner_save_failed = false;
 
     input_context ctxt( "OPTIONS" );
     ctxt.register_cardinal();
@@ -3733,6 +3690,9 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
 
         const Page &page = pages_[iCurrentPage];
         const std::vector<PageItem> &page_items = page.items_;
+        if( iCurrentPage == llm_page ) {
+            runner_status = llm_intent::current_runner_status();
+        }
 
         // Cache visible entries
         std::vector<int> visible_items;
@@ -3747,8 +3707,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 case ItemType::BlankLine:
                     return groups_state[it.group];
                 case ItemType::Option:
-                    return groups_state[it.group]
-                    && !get_options().get_option( it.data ).is_hidden();
+                    return option_visible( it );
                 default:
                     cata_fatal( "invalid ItemType" );
             }
@@ -3773,6 +3732,24 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                     return { string_col( name, c_white ), string_col() };
                 }
                 case ItemType::GroupHeader: {
+                    if( it.data == llm_test_runner_row ) {
+                        using llm_intent::runner_check_state;
+                        const auto state = runner_status.state;
+                        std::string value = _( "Press Enter" );
+                        nc_color color = c_light_gray;
+                        if( runner_save_failed || state == runner_check_state::failed ) {
+                            value = _( "Failed" );
+                            color = c_light_red;
+                        } else if( state == runner_check_state::ready ) {
+                            value = _( "Ready" );
+                            color = c_light_green;
+                        } else if( state == runner_check_state::checking ) {
+                            value = _( "Checking…" );
+                            color = c_yellow;
+                        }
+                        return { string_col( find_group( it.group ).name_.translated(), c_white ),
+                                 string_col( value, is_selected ? hilite( color ) : color ) };
+                    }
                     bool expanded = groups_state[it.group];
                     std::string name = expanded ? "- " : "+ ";
                     name += find_group( it.group ).name_.translated();
@@ -3889,6 +3866,13 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
 
         const PageItem &curr_item = page_items[iCurrentLine];
         std::string tooltip = curr_item.fmt_tooltip( curr_item.group, cOPTIONS );
+        if( curr_item.data == llm_test_runner_row ) {
+            if( runner_save_failed ) {
+                tooltip += "\n" + std::string( _( "Could not save the options. Check the game config folder." ) );
+            } else if( !runner_status.detail.empty() ) {
+                tooltip += "\n" + runner_status.detail;
+            }
+        }
         fold_and_print( w_options_tooltip, point::zero, iMinScreenWidth - 2, c_white, tooltip );
 
         if( ingame && iCurrentPage == iWorldOptPage ) {
@@ -3912,16 +3896,16 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 iCurrentPage == iWorldOptPage ?
                 ACTIVE_WORLD_OPTIONS : OPTIONS;
 
-        std::string action = ctxt.handle_input();
+        std::string action = iCurrentPage == llm_page &&
+                             runner_status.state == llm_intent::runner_check_state::checking ?
+                             ctxt.handle_input( 100 ) : ctxt.handle_input();
 
         if( world_options_only && ( action == "NEXT_TAB" || action == "PREV_TAB" || action == "QUIT" ) ) {
             return action;
         }
 
-        const PageItem &curr_item = page_items[iCurrentLine];
-
         const auto on_select_option = [&]() {
-            cOpt &current_opt = cOPTIONS[curr_item.data];
+            cOpt &current_opt = cOPTIONS[page_items[iCurrentLine].data];
 
 #if defined(LOCALIZE)
             if( current_opt.getName() == "USE_LANG" ) {
@@ -3973,8 +3957,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 case ItemType::GroupHeader:
                     return true;
                 case ItemType::Option:
-                    return groups_state[curr_item.group]
-                    && !get_options().get_option( curr_item.data ).is_hidden();
+                    return option_visible( curr_item );
                 default:
                     cata_fatal( "invalid ItemType" );
             }
@@ -4057,6 +4040,9 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                     iCurrentLine++;
                 }
             }
+            while( iCurrentLine > 0 && !is_selectable( iCurrentLine ) ) {
+                --iCurrentLine;
+            }
             recalc_startpos = true;
         } else if( action == "PAGE_UP" ) {
             if( iCurrentLine == 0 ) {
@@ -4068,6 +4054,9 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 while( iCurrentLine > 0 && !is_selectable( iCurrentLine ) ) {
                     iCurrentLine--;
                 }
+            }
+            while( iCurrentLine < recmax - 1 && !is_selectable( iCurrentLine ) ) {
+                ++iCurrentLine;
             }
             recalc_startpos = true;
         } else if( action == "NEXT_TAB" ) {
@@ -4089,12 +4078,23 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
             }
             sfx::play_variant_sound( "menu_move", "default", 100 );
         } else if( action == "RIGHT" || action == "LEFT" || action == "CONFIRM" ) {
+            const PageItem &curr_item = page_items[iCurrentLine];
             switch( curr_item.type ) {
                 case ItemType::Option: {
                     on_select_option();
                     break;
                 }
                 case ItemType::GroupHeader: {
+                    if( curr_item.data == llm_test_runner_row ) {
+                        if( action == "CONFIRM" ) {
+                            runner_save_failed = !save();
+                            if( !runner_save_failed ) {
+                                options_saved_by_test = OPTIONS;
+                                llm_intent::check_runner( true );
+                            }
+                        }
+                        break;
+                    }
                     bool &state = groups_state[curr_item.data];
                     state = !state;
                     recalc_startpos = true;
@@ -4154,13 +4154,18 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
     }
 
     if( options_changed ) {
-        if( query_yn( _( "Save changes?" ) ) ) {
+        const bool already_saved = options_saved_by_test && OPTIONS == *options_saved_by_test &&
+                                   !( ingame && world_options_changed );
+        if( already_saved || query_yn( _( "Save changes?" ) ) ) {
             static_popup popup;
             popup.message( "%s", _( "Please wait…\nApplying option changes…" ) );
             ui_manager::redraw();
             refresh_display();
 
-            save();
+            if( !already_saved ) {
+                save();
+            }
+            llm_intent::check_runner();
             if( ingame && world_options_changed ) {
                 world_generator->active_world->WORLD_OPTIONS = ACTIVE_WORLD_OPTIONS;
                 world_generator->active_world->save();
@@ -4174,7 +4179,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
             terminal_size_changed = false;
             used_tiles_changed = false;
             pixel_minimap_changed = false;
-            OPTIONS = OPTIONS_OLD;
+            OPTIONS = options_saved_by_test ? std::move( *options_saved_by_test ) : std::move( OPTIONS_OLD );
             if( ingame && world_options_changed ) {
                 ACTIVE_WORLD_OPTIONS = WOPTIONS_OLD;
             }
@@ -4220,7 +4225,7 @@ void options_manager::serialize( JsonOut &json ) const
 
     for( const Page &p : pages_ ) {
         for( const PageItem &it : p.items_ ) {
-            if( it.type != ItemType::Option ) {
+            if( it.type != ItemType::Option || it.data == "LLM_INTENT_ENABLE" ) {
                 continue;
             }
             const auto iter = options.find( it.data );
@@ -4244,6 +4249,8 @@ void options_manager::serialize( JsonOut &json ) const
 
 void options_manager::deserialize( const JsonArray &ja )
 {
+    bool explicit_backend = false;
+    bool legacy_api = false;
     for( JsonObject joOptions : ja ) {
         joOptions.allow_omitted_members();
 
@@ -4251,7 +4258,9 @@ void options_manager::deserialize( const JsonArray &ja )
         std::vector<std::string> removed_options = { "DISTANCE_INITIAL_VISIBILITY", "FOV_3D_Z_RANGE", "SAFEMODE",
                                                      "INITIAL_STAT_POINTS", "INITIAL_TRAIT_POINTS", "INITIAL_SKILL_POINTS", "MAX_TRAIT_POINTS",
                                                      "SKILL_TRAINING_SPEED", "PROFICIENCY_TRAINING_SPEED", "CITY_SPACING", "CITY_SIZE",
-                                                     "LLM_INTENT_TEMPERATURE", "LLM_INTENT_TOP_P"
+                                                     "LLM_INTENT_TEMPERATURE", "LLM_INTENT_TOP_P", "LLM_INTENT_ENABLE",
+                                                     "LLM_INTENT_MAX_PROMPT_LEN", "LLM_SUMMARY_BACKEND", "LLM_SUMMARY_OLLAMA_URL",
+                                                     "LLM_SUMMARY_OLLAMA_MODEL", "LLM_SUMMARY_MODEL_DIR"
                                                    };
 
         const std::string name = migrateOptionName( joOptions.get_string( "name" ) );
@@ -4262,8 +4271,19 @@ void options_manager::deserialize( const JsonArray &ja )
         const std::string value = migrateOptionValue( joOptions.get_string( "name" ),
                                   joOptions.get_string( "value" ) );
 
+        if( name == "LLM_INTENT_USE_API" ) {
+            legacy_api = value == "true";
+            continue;
+        }
+        if( name == "LLM_INTENT_BACKEND" ) {
+            explicit_backend = value == "api" || value == "ollama" || value == "openvino";
+        }
+
         add_retry( name, value );
         options[ name ].setValue( value );
+    }
+    if( legacy_api && !explicit_backend ) {
+        options.at( "LLM_INTENT_BACKEND" ).setValue( "api" );
     }
 }
 

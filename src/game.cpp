@@ -132,6 +132,7 @@
 #include "item.h"
 #include "item_category.h"
 #include "item_contents.h"
+#include "item_group.h"
 #include "item_location.h"
 #include "item_pocket.h"
 #include "item_search.h"
@@ -187,6 +188,7 @@
 #include "power_network.h"
 #include "profession.h"
 #include "proficiency.h"
+#include "radio_contacts.h"
 #include "recipe.h"
 #include "recipe_dictionary.h"
 #include "regional_settings.h"
@@ -810,6 +812,35 @@ void game::legacy_migrate_npctalk_var_prefix( global_variables::impl_t &map_of_v
 }
 
 // Set up all default values for a new game
+static std::optional<item> give_starting_two_way_radio( Character &who )
+{
+    static const item_group_id charged_radio( "charged_two_way_radio" );
+    static const itype_id radio_belt_pack( "fanny" );
+    static const itype_id radio_sling_pack( "slingpack" );
+    item radio = item_group::item_from( charged_radio, calendar::turn );
+    if( radio.is_null() ) {
+        return std::nullopt;
+    }
+    radio.set_owner( who );
+    if( who.try_add( radio, nullptr, nullptr, false ) ) {
+        return std::nullopt;
+    }
+
+    for( const itype_id &pack_type : { radio_belt_pack, radio_sling_pack } ) {
+        item pack( pack_type, calendar::turn );
+        pack.set_owner( who );
+        if( pack.put_in( radio, pocket_type::CONTAINER ).success() &&
+            who.wear_item( pack, false, true, true, true ) ) {
+            return std::nullopt;
+        }
+    }
+
+    if( who.try_add( radio, nullptr, nullptr, true ) ) {
+        return std::nullopt;
+    }
+    return radio;
+}
+
 bool game::start_game()
 {
     // New Game's owning menu admits the selected world before setup/create.
@@ -854,6 +885,7 @@ bool game::start_game()
     u.add_profession_items();
     // Move items from the raw inventory to item_location s. See header TODO.
     u.migrate_items_to_storage( true );
+    const std::optional<item> unpacked_radio = give_starting_two_way_radio( u );
 
     const start_location &start_loc = u.random_start_location ? scen->random_start_location().obj() :
                                       u.start_location.obj();
@@ -904,6 +936,9 @@ bool game::start_game()
     load_map( lev, /*pump_events=*/true );
 
     start_loc.place_player( u, omtstart );
+    if( unpacked_radio ) {
+        reality_bubble().add_item_or_charges( u.pos_bub(), *unpacked_radio );
+    }
     // Set spawn location for starting items (maps need it to be readable)
     const tripoint_abs_ms player_pos = u.pos_abs();
     u.visit_items( [&player_pos]( item * it, item * ) {
@@ -1286,6 +1321,7 @@ static void apply_pending_home_world_events( map &here )
 
 void game::load_npcs()
 {
+    radio_contacts::assign_nearby_traveler_channels( u.pos_abs_omt() );
     load_npcs( &get_map() );
 }
 
@@ -11360,6 +11396,10 @@ void game::perhaps_add_random_npc( bool ignore_spawn_timers_and_rates )
     faction *new_solo_fac = faction_manager_ptr->add_new_faction( tmp->name, faction_id( new_fac_id ),
                             faction_no_faction );
     tmp->set_fac( new_solo_fac ? new_solo_fac->id : faction_no_faction );
+    if( give_starting_two_way_radio( *tmp ) ) {
+        debugmsg( "Lone traveler %s could not carry their starting radio.", tmp->name );
+    }
+    radio_contacts::assign_traveler_channel( *tmp );
     // adds the npc to the correct overmap.
     tmp->spawn_at_omt( spawn_point );
     overmap_buffer.insert_npc( tmp );

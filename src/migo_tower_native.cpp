@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <optional>
 #include <new>
@@ -526,6 +527,67 @@ void observe_extinction( site_state &site, const signal_record &source,
         history->observed_active = false;
         history->extinct_world = to_turn<int>( calendar::turn );
     }
+}
+
+overmap_path_params migo_travel_params( bool can_cross_water, bool all_fly )
+{
+    auto params = overmap_path_params::for_npc();
+    const int field_cost = params.get_cost( oter_travel_cost_type::field );
+    if( can_cross_water ) {
+        params.set_cost( oter_travel_cost_type::water, all_fly ? field_cost : field_cost * 4 );
+    }
+    if( all_fly ) {
+        params.set_cost( oter_travel_cost_type::air, field_cost );
+    }
+    return params;
+}
+
+auto migo_coarse_path( const tripoint_abs_omt &from, const tripoint_abs_omt &to,
+                       const overmap_path_params &params )
+{
+    return overmap_buffer.get_travel_path( from, to, params, {},
+    [&]( const tripoint_abs_omt &p ) { return p.z() != from.z(); } ).points;
+}
+
+bool radio_route_available( const std::vector<const monster *> &party,
+                            const tripoint_abs_omt &target, int now )
+{
+    if( party.empty() ) {
+        return false;
+    }
+    const bool all_fly = std::all_of( party.begin(), party.end(),
+    []( const monster *body ) { return body->flies(); } );
+    const bool can_cross_water = std::all_of( party.begin(), party.end(),
+    []( const monster *body ) { return body->flies() || body->can_submerge(); } );
+    const auto params = migo_travel_params( can_cross_water, all_fly );
+    // Use the actual party's surface footprint for coarse transit. Native
+    // movement handles the tower exit and any vertical approach at the target.
+    const tripoint_abs_omt destination( target.xy(), 0 );
+    const oter_id &terrain = overmap_buffer.ter_existing( destination );
+    const int cost = terrain != oter_id() && terrain.is_valid() ?
+                     params.get_cost( terrain->get_travel_cost_type() ) : -1;
+    if( cost < 0 ) {
+        return false;
+    }
+    std::set<point_abs_omt> origins;
+    for( const monster *body : party ) {
+        origins.insert( project_to<coords::omt>( body->pos_abs() ).xy() );
+    }
+    for( const point_abs_omt &footprint : origins ) {
+        overmap_party_travel::route_state route;
+        const auto read = overmap_party_travel::next_route_step( route,
+                          tripoint_abs_omt( footprint, 0 ), destination, now, 0, 128,
+        [&]( const tripoint_abs_omt &from, const tripoint_abs_omt &to ) {
+            return migo_coarse_path( from, to, params );
+        }, [&]( const tripoint_abs_omt &from, const tripoint_abs_omt &to ) {
+            return overmap_travel_step_valid( from, to, params );
+        }, cost );
+        if( read.status != overmap_party_travel::route_status::step &&
+            read.status != overmap_party_travel::route_status::reached ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void retire_route( monster &body )
@@ -1096,6 +1158,41 @@ receiver_result receive_signals( const std::vector<live_bandit_signal_observatio
     }
     return result;
 }
+
+void receive_radio( const tripoint_abs_omt &anchor, const tripoint_abs_omt &source, int now_turn )
+{
+    if( square_dist( anchor.xy(), source.xy() ) > 40 ||
+        overmap_buffer.ter_existing( anchor )->get_type_id().str() != "mi-go_scout_tower_1" ) {
+        return;
+    }
+    const std::string id = "mi-go-tower:" + anchor.to_string_writable();
+    const auto &populations = overmap_buffer.global_state.migo_populations;
+    const auto *population = populations.find( id );
+    if( population && population->seed_committed && population->living_count() == 0 ) {
+        return;
+    }
+    auto &world = overmap_buffer.global_state.migo_towers;
+    auto *site = world.find( id );
+    if( !site ) {
+        world.sites.emplace_back();
+        site = &world.sites.back();
+        site->site_id = id;
+        site->anchor = anchor;
+    }
+    const std::string prefix = "radio:" + std::to_string( now_turn ) + ":";
+    std::uint64_t sequence = 0;
+    if( site->radio_signal ) {
+        const std::string &last = site->radio_signal->sample_id;
+        if( last.compare( 0, prefix.size(), prefix ) == 0 ) {
+            std::from_chars( last.data() + prefix.size(), last.data() + last.size(), sequence );
+        }
+    }
+    std::string sample_id = prefix + std::to_string( sequence + 1 );
+    site->radio_signal = signal_record{ std::move( sample_id ), "radio", source, std::nullopt,
+                                       {}, {}, now_turn };
+    site->radio_response_pending = true;
+}
+
 namespace
 {
 bool working_participant( const operation_member &participant,
@@ -1419,8 +1516,12 @@ bool party_in_range( const operation_record &operation, const migo_population::s
     return !operation.resolved && std::any_of( operation.members.begin(), operation.members.end(),
     [&]( const operation_member & participant ) {
         const auto *member = home.find( participant.member_id );
-        return working_participant( participant, member ) && member->current_position &&
-               rl_dist( player, project_to<coords::omt>( *member->current_position ).xy() ) <= 40;
+        if( !working_participant( participant, member ) || !member->current_position ) {
+            return false;
+        }
+        const auto position = project_to<coords::omt>( *member->current_position ).xy();
+        return ( operation.source.kind == "radio" ? square_dist( player, position ) :
+                 rl_dist( player, position ) ) <= 40;
     } );
 }
 
@@ -1499,16 +1600,29 @@ bool begin_response( const std::string &id, int now_turn )
     } ) ) {
         return false;
     }
+    const bool radio = site->signal->kind == "radio";
     const auto geometry = migo_population::geometry_at( site->anchor );
     const auto *observer_record = population->find( site->signal->observer_member );
     monster *observer = geometry && observer_record ?
-                        home_body( *population, *geometry, *observer_record, true ) : nullptr;
+                        home_body( *population, *geometry, *observer_record, !radio ) : nullptr;
+    if( radio && geometry && !observer ) {
+        for( const auto &member : population->members ) {
+            observer = home_body( *population, *geometry, member, false );
+            if( observer ) {
+                site->signal->observer_member = member.token.member_id;
+                site->signal->observer_position = observer->pos_abs();
+                break;
+            }
+        }
+    }
     if( !observer ) {
         return false;
     }
     scout_observation::site_reader reader;
     assess_response( *site, *population, *geometry, *observer, reader );
-    start_home_rally( *site, *population, *geometry, now_turn );
+    if( !radio ) {
+        start_home_rally( *site, *population, *geometry, now_turn );
+    }
     if( site->decision.members.size() < 3 || !site->decision.projection.sufficient ) {
         return false;
     }
@@ -1551,6 +1665,16 @@ bool begin_response( const std::string &id, int now_turn )
         prepared.push_back( {body, std::move( intent ), *settlement} );
         operation.members.push_back( {member_id, false, false, body->pos_abs()} );
         operation.party_at_departure.push_back( own_capability( *body ) );
+    }
+    if( radio ) {
+        std::vector<const monster *> party;
+        for( const auto &entry : prepared ) {
+            party.push_back( entry.body );
+        }
+        if( !radio_route_available( party, operation.source.source_omt, now_turn ) ) {
+            site->decision.reason = "radio_route_unavailable";
+            return false;
+        }
     }
     int farthest = 0;
     int slowest = 100;
@@ -1843,16 +1967,7 @@ coarse_step_read prepare_coarse_step( monster &body, int active_turns, int curre
     // current policy without discarding its already-bound historical work.
     intent.coarse_can_cross_water = can_cross_water;
     intent.coarse_all_fly = all_fly;
-    auto params = overmap_path_params::for_npc();
-    const int field_cost = params.get_cost( oter_travel_cost_type::field );
-    if( can_cross_water ) {
-        // Native deep water has four times ordinary floor's movement cost;
-        // flight uses the field rate. Both remain explicit party policy.
-        params.set_cost( oter_travel_cost_type::water, all_fly ? field_cost : field_cost * 4 );
-    }
-    if( all_fly ) {
-        params.set_cost( oter_travel_cost_type::air, field_cost );
-    }
+    const auto params = migo_travel_params( can_cross_water, all_fly );
     const auto offset = body.pos_abs() - project_to<coords::ms>( origin );
     if( intent.coarse_work_position != std::optional<tripoint_abs_ms>( body.pos_abs() ) ) {
         intent.coarse_work.clear();
@@ -1867,8 +1982,7 @@ coarse_step_read prepare_coarse_step( monster &body, int active_turns, int curre
     actor.destination = destination;
     actor.route = &intent.coarse_route;
     actor.find = [&]( const tripoint_abs_omt &from, const tripoint_abs_omt &to ) {
-        return overmap_buffer.get_travel_path( from, to, params, {},
-        [&]( const tripoint_abs_omt &p ) { return p.z() != from.z(); } ).points;
+        return migo_coarse_path( from, to, params );
     };
     actor.valid = [&]( const tripoint_abs_omt &from, const tripoint_abs_omt &to ) {
         return from.z() == to.z() && overmap_travel_step_valid( from, to, params );
@@ -2287,8 +2401,12 @@ void refresh_activation( int now_turn )
         if( !home ) {
             continue;
         }
-        home->activity.evaluate( now_turn, rl_dist( player, home->anchor.xy() ) <= 40 );
         auto *site = overmap_buffer.global_state.migo_towers.find( id );
+        const bool radio = site && ( site->radio_response_pending ||
+                                     ( site->operation && !site->operation->resolved &&
+                                       site->operation->source.kind == "radio" ) );
+        home->activity.evaluate( now_turn, ( radio ? square_dist( player, home->anchor.xy() ) :
+                                             rl_dist( player, home->anchor.xy() ) ) <= 40 );
         if( site && site->response_home_rally ) {
             for( auto &recalled : site->response_home_rally->members ) {
                 if( !recalled.working() ) {
@@ -2353,8 +2471,81 @@ bool activity_for( monster &body, migo_population::representation owner, int now
     return true;
 }
 
+namespace
+{
+void retarget_radio_response( site_state &site, const migo_population::site_record &population,
+                              int now_turn )
+{
+    auto &operation = *site.operation;
+    const auto &signal = *site.radio_signal;
+    if( operation.source.kind != "radio" || operation.source.source_omt == signal.source_omt ) {
+        return;
+    }
+    std::vector<const monster *> party;
+    std::vector<member_intent *> intents;
+    for( const operation_member &participant : operation.members ) {
+        const auto *member = population.find( participant.member_id );
+        if( !working_participant( participant, member ) ) {
+            continue;
+        }
+        monster *body = confirmed_body( population, *member );
+        auto *intent = body ? body->migo_intent() : nullptr;
+        if( !intent || !owns_intent( *body, member->owner ) || intent->phase == member_phase::returning ) {
+            return;
+        }
+        party.push_back( body );
+        intents.push_back( intent );
+    }
+    if( !radio_route_available( party, signal.source_omt, now_turn ) ||
+        !site.remember_source( signal.source_omt ) ) {
+        return;
+    }
+    operation.source = signal;
+    operation.sweep.begin( signal.source_omt, operation.generation );
+    operation.sweep.advance( now_turn, 0 );
+    for( member_intent *intent : intents ) {
+        intent->phase = member_phase::outbound;
+        intent->waypoint.reset();
+        intent->navigation.clear();
+        intent->navigation_failures.clear();
+        intent->coarse_work.clear();
+        intent->coarse_work_position.reset();
+        intent->coarse_route.clear();
+    }
+}
+
+void service_radio_responses( int now_turn )
+{
+    auto &state = overmap_buffer.global_state;
+    for( site_state &site : state.migo_towers.sites ) {
+        if( !site.radio_response_pending ) {
+            continue;
+        }
+        if( site.radio_signal ) {
+            auto *population = state.migo_populations.find( site.site_id );
+            if( !population || !population->seed_committed ) {
+                population = migo_population::discover( site.anchor );
+            }
+            if( population && population->seed_committed ) {
+                if( site.operation && !site.operation->resolved ) {
+                    retarget_radio_response( site, *population, now_turn );
+                } else {
+                    // Native admission reads the current request. Keep the
+                    // last environmental receipt on its own cadence.
+                    site.signal.swap( site.radio_signal );
+                    begin_response( site.site_id, now_turn );
+                    site.signal.swap( site.radio_signal );
+                }
+            }
+        }
+        site.radio_response_pending = false;
+    }
+}
+} // namespace
+
 void service_operations( int now_turn, int active_elapsed )
 {
+    service_radio_responses( now_turn );
     refresh_activation( now_turn );
     auto &world = overmap_buffer.global_state.migo_populations;
     auto work = world.active_sites;

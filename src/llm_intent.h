@@ -20,7 +20,6 @@ void enqueue_request( const npc &listener, const std::string &player_utterance )
 void enqueue_ambient_request( npc &listener, const std::string &player_utterance );
 void enqueue_requests( const std::vector<npc *> &listeners,
                        const std::string &player_utterance );
-void prewarm();
 void process_responses();
 void process_response_for_test( npc &listener, const std::string &request_id,
                                 const std::string &player_utterance,

@@ -59,6 +59,7 @@
 #include "iuse.h"
 #include "iuse_actor.h"
 #include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "magic.h"
 #include "map.h"
 #include "map_iterator.h"
@@ -4209,7 +4210,7 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
             }
         }
     }
-    if( get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+    if( llm_intent::enabled() ) {
         const llm_intent_state &state = llm_intent_state_for( *this );
         if( state.target_attacks_remaining > 0 && state.target_turns_remaining > 0 &&
             !state.target_hint.empty() ) {
@@ -5607,7 +5608,7 @@ void npc::process_turn()
         cancel_llm_give( "give.interrupted_incapacity" );
     }
 
-    if( get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+    if( llm_intent::enabled() ) {
         llm_intent_state &state = llm_intent_state_for( *this );
         if( state.active == llm_intent_action::none &&
             state.last_applied_turn != calendar::turn && !state.queue.empty() ) {

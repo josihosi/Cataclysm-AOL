@@ -18,7 +18,7 @@ The trust game lives in what people say, what they ask you to do, and where they
 
 ### The player’s radio chat
 
-Use the game’s familiar scrolling chat window with a text field at the bottom. Put incoming messages on the **left** with a colored **Voice** header. Put outgoing messages on the **right** with a contrasting **You** header. Keep each header with its wrapped message and use distinct speaker colors for the two sides throughout scrollback. Show earlier audible turns in this conversation. The same presentation serves every unknown speaker. [Existing dialogue history and speaker colors](</Users/josefhorvath/Schanigarten/Cataclysm-AOL/src/dialogue_win.cpp:134>)
+Use a scrolling chat window with a text field at the bottom. Put outgoing messages on the **left** under the player character’s name. Put incoming messages on the **right** under **Voice**. Give each header its own color and keep it with the wrapped message through scrollback. Show earlier audible turns in this conversation. The same presentation serves every unknown speaker.
 
 The footer shows **Exit conversation**, **Map** and **Agree to meeting** with their current keybindings. When the player has the floor on a shared human channel, the keyboard **Listen** action yields it and preserves the draft. Proposed defaults are **Esc** to exit, **Alt+M** for Map and **Alt+A** for Agree. Plain letters, including `m` and `a`, always type into the focused draft. On the player’s speaking turn **Enter** sends. **Page Up/Down** scrolls the transcript. Offer rebindable **F2/F3** alternatives for Map and Agree where the backend cannot distinguish modifier chords. Handle bound commands before text insertion. All controls work from the keyboard. [Text input action handling](</Users/josefhorvath/Schanigarten/Cataclysm-AOL/src/string_input_popup.cpp:555>)
 
@@ -489,7 +489,7 @@ AOL already excludes cannibal camps from shakedowns. Its existing raid contact g
 
 Use **two pools of existing, authored Mi-go lines**. The ordinary Mi-go has 404 speech and sound entries in the base speech file. The lore includes researchers hearing one specimen repeat phrases another specimen had heard. The proposed selection uses that contrast between a plausible human call and a fragment of a different conversation. Mi-go radio speech needs no LLM. [Base speech pool](</Users/josefhorvath/Schanigarten/Cataclysm-AOL/data/json/speech.json:4>) · [Mimicry observation](</Users/josefhorvath/Schanigarten/Cataclysm-AOL/data/json/speech.json:149>)
 
-**Pool 1 — what you hear when you tune in.** Draw one opener at random.
+**Pool 1 — the answer to your first transmission.** The channel opens quietly. When you send a message, draw one opener at random.
 
 1. “Hello?”
 2. “Who’s there?”
@@ -500,7 +500,7 @@ Use **two pools of existing, authored Mi-go lines**. The ordinary Mi-go has 404 
 7. “Have you seen my children?”
 8. “No officer on scene. Requesting backup!”
 
-**Pool 2 — what answers after you transmit.** When the Mi-go answers, draw its reply from this pool. The proposed draw skips the immediately previous line.
+**Pool 2 — the answers to your second and later transmissions.** Draw from this pool and skip the immediately previous line when possible.
 
 1. “Look, it’s responding!”
 2. “That’s the first time it moved all morning.”

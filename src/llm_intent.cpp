@@ -1,5 +1,7 @@
 #include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "llm_prompt_templates.h"
+#include "radio_dialogue.h"
 
 #include <algorithm>
 #include <atomic>
@@ -17,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iomanip>
 #include <initializer_list>
 #include <limits>
@@ -37,7 +40,9 @@
 #include <utility>
 #include <vector>
 
+#include "avatar.h"
 #include "calendar.h"
+#include "cached_options.h"
 #include "cata_path.h"
 #include "cata_utility.h"
 #include "catacharset.h"
@@ -46,6 +51,7 @@
 #include "coordinates.h"
 #include "creature.h"
 #include "creature_tracker.h"
+#include "debug.h"
 #include "dialogue_chatbin.h"
 #include "effect.h"
 #include "filesystem.h"
@@ -60,13 +66,18 @@
 #include "map_selector.h"
 #include "memory_fast.h"
 #include "messages.h"
+#include "mission.h"
 #include "mod_manager.h"
 #include "npc.h"
 #include "npc_opinion.h"
 #include "options.h"
 #include "output.h"
+#include "overmap.h"
+#include "overmapbuffer.h"
 #include "path_info.h"
 #include "point.h"
+#include "radio_contacts.h"
+#include "regional_settings.h"
 #include "ret_val.h"
 #include "string_formatter.h"
 #include "translations.h"
@@ -75,6 +86,9 @@
 #include "vehicle.h"
 #include "vehicle_selector.h"
 #include "visitable.h"
+#include "weather.h"
+#include "weather_gen.h"
+#include "weather_type.h"
 #include "worldfactory.h"
 #include "vpart_position.h"
 
@@ -285,6 +299,10 @@ struct llm_intent_request {
     std::string npc_name;
     std::string prompt;
     std::string snapshot;
+    std::optional<std::promise<radio_dialogue::reply>> radio_reply;
+    radio_contacts::overmap_sketch radio_sketch;
+    std::string radio_caller_message;
+    std::optional<radio_dialogue::offer_repair> radio_repair;
     // Local backend defaults; the API runner uses provider-default sampling.
     float temperature = 0.6f;
     float top_p = 0.9f;
@@ -313,7 +331,6 @@ struct runner_config {
     std::string api_model;
     std::string ollama_url;
     std::string ollama_model;
-    int max_prompt_len = 0;
     bool force_npu = false;
     bool debug_logging = false;
 
@@ -329,7 +346,6 @@ struct runner_config {
                api_model == other.api_model &&
                ollama_url == other.ollama_url &&
                ollama_model == other.ollama_model &&
-               max_prompt_len == other.max_prompt_len &&
                force_npu == other.force_npu &&
                debug_logging == other.debug_logging;
     }
@@ -2351,11 +2367,21 @@ map_snapshot build_ascii_map_snapshot( npc &listener, const std::string &request
     return out;
 }
 
-std::string build_snapshot_json( npc &listener, const std::string &player_utterance,
-                                 const std::string &request_id )
+struct npc_dialogue_context {
+    std::string name;
+    std::string profession;
+    background_summary_entry voice;
+    std::string state;
+    std::string emotions;
+    std::string personality;
+    std::string opinion;
+    std::string wielded;
+    std::string weapons;
+    bool bandage_possible = false;
+};
+
+npc_dialogue_context describe_npc_dialogue( npc &listener )
 {
-    static constexpr int visible_range = 12;
-    static constexpr size_t max_creatures = 5;
     static constexpr size_t max_effects = 6;
     static constexpr size_t max_items = 3;
     auto scale_unipolar = []( double value, double max_value ) -> int {
@@ -2376,6 +2402,243 @@ std::string build_snapshot_json( npc &listener, const std::string &player_uttera
         return static_cast<int>( std::round( ratio * 10.0 ) );
     };
 
+    npc_dialogue_context result;
+    result.name = sanitize_text( listener.get_name() );
+    result.profession = sanitize_text( listener.disp_profession() );
+    if( result.profession.empty() ) {
+        result.profession = "no_past";
+    }
+    result.voice = get_background_summary_for( listener );
+    const int morale_scaled = scale_bipolar( listener.get_morale_level(), -100.0, 100.0 );
+    const int hunger_scaled = scale_unipolar( listener.get_hunger(), 300.0 );
+    const int thirst_scaled = scale_unipolar( listener.get_thirst(), 300.0 );
+    const int pain_scaled = scale_unipolar( listener.get_pain(), 100.0 );
+    const int max_sleepiness = static_cast<int>( sleepiness_levels::MASSIVE_SLEEPINESS );
+    const int sleepiness_scaled = scale_unipolar( listener.get_sleepiness(), max_sleepiness );
+    const int hp_scaled = scale_unipolar( listener.hp_percentage(), 100.0 );
+    double stamina_percent = 0.0;
+    if( listener.get_stamina_max() > 0 ) {
+        stamina_percent = static_cast<double>( listener.get_stamina() ) * 100.0 /
+                          static_cast<double>( listener.get_stamina_max() );
+    }
+    const int stamina_scaled = scale_unipolar( stamina_percent, 100.0 );
+
+    std::ostringstream out;
+    out << "morale=" << morale_scaled;
+    out << " hunger=" << hunger_scaled;
+    out << " thirst=" << thirst_scaled;
+    out << " pain=" << pain_scaled;
+    out << " stamina=" << stamina_scaled;
+    out << " sleepiness=" << sleepiness_scaled;
+    out << " hp_percent=" << hp_scaled;
+    out << " effects=[";
+    size_t effect_count = 0;
+    for( const std::reference_wrapper<const effect> &eff_ref : listener.get_effects() ) {
+        const effect &eff = eff_ref.get();
+        if( effect_count > 0 ) {
+            out << " ";
+        }
+        out << eff.get_id().str() << ":" << eff.get_intensity();
+        if( ++effect_count >= max_effects ) {
+            break;
+        }
+    }
+    out << "]";
+
+    const int danger_scaled = scale_unipolar( listener.danger_assessment(),
+                              static_cast<double>( NPC_CHARACTER_DANGER_MAX ) );
+    const int panic_scaled = scale_unipolar( listener.mem_combat.panic, 20.0 );
+    const int confidence_scaled = scale_unipolar( listener.mem_combat.my_health, 1.0 );
+    result.state = out.str();
+    out.str( "" );
+    out.clear();
+    out << "danger_assessment=" << danger_scaled;
+    out << " panic=" << panic_scaled;
+    out << " confidence=" << confidence_scaled;
+
+    result.emotions = out.str();
+    out.str( "" );
+    out.clear();
+    out << "aggression=" << scale_bipolar( listener.personality.aggression, -10.0, 10.0 );
+    out << " bravery=" << scale_bipolar( listener.personality.bravery, -10.0, 10.0 );
+    out << " collector=" << scale_bipolar( listener.personality.collector, -10.0, 10.0 );
+    out << " altruism=" << scale_bipolar( listener.personality.altruism, -10.0, 10.0 );
+
+    result.personality = out.str();
+    out.str( "" );
+    out.clear();
+    out << "trust=" << scale_bipolar( listener.op_of_u.trust, -10.0, 10.0 );
+    out << " intimidation=" << scale_bipolar( listener.op_of_u.fear, -10.0, 10.0 );
+    out << " respect=" << scale_bipolar( listener.op_of_u.value, -10.0, 10.0 );
+    out << " anger=" << scale_bipolar( listener.op_of_u.anger, -10.0, 10.0 );
+
+    result.opinion = out.str();
+
+    const item_location wielded = listener.get_wielded_item();
+    result.wielded = wielded ? "wielded=\"" + sanitize_text( wielded->tname() ) + "\"" :
+                     "wielded=none";
+    result.bandage_possible = listener.has_healing_options().bandage;
+
+    const auto format_gun_label = []( const item & gun ) {
+        std::string name = sanitize_text( gun.tname() );
+        const itype_id ammo_id = gun.ammo_current().is_null() ? gun.ammo_default() : gun.ammo_current();
+        const itype *ammo_type = ammo_id.is_null() ? nullptr : item::find_type( ammo_id );
+        const int capacity = ammo_type && ammo_type->ammo ?
+                             gun.ammo_capacity( ammo_type->ammo->type ) : 0;
+        const int ammo = gun.ammo_remaining();
+        if( capacity > 0 ) {
+            name += " (" + std::to_string( ammo ) + "/" + std::to_string( capacity ) + ")";
+        } else if( ammo > 0 ) {
+            name += " (" + std::to_string( ammo ) + ")";
+        }
+        return name;
+    };
+    std::vector<std::string> guns;
+    std::vector<std::string> melee;
+    listener.visit_items( [&]( const item *it, const item * ) {
+        if( !it ) {
+            return VisitResponse::NEXT;
+        }
+        if( it->is_gun() && guns.size() < max_items ) {
+            guns.push_back( format_gun_label( *it ) );
+        } else if( it->is_melee() && melee.size() < max_items ) {
+            melee.push_back( sanitize_text( it->tname() ) );
+        }
+        return guns.size() == max_items ? VisitResponse::ABORT : VisitResponse::NEXT;
+    } );
+    for( const std::string &weapon : melee ) {
+        if( guns.size() == max_items ) {
+            break;
+        }
+        guns.push_back( weapon );
+    }
+    result.weapons = "[";
+    for( size_t i = 0; i < guns.size(); ++i ) {
+        result.weapons += ( i == 0 ? "" : ", " ) + guns[i];
+    }
+    result.weapons += "]";
+    return result;
+}
+
+std::string radio_inventory( npc &listener )
+{
+    std::map<std::pair<std::string, std::string>, int64_t> grouped;
+    listener.visit_items( [&]( const item *it, const item * ) {
+        if( !it ) {
+            return VisitResponse::NEXT;
+        }
+        const std::string name = sanitize_text( it->tname( 1, false ) );
+        if( it->made_of( phase_id::LIQUID ) ) {
+            grouped[{ name, " mL" }] += units::to_milliliter( it->volume() );
+        } else if( it->count_by_charges() ) {
+            grouped[{ name, " charges" }] += it->charges;
+        } else {
+            grouped[{ name, "" }]++;
+        }
+        return VisitResponse::NEXT;
+    } );
+    std::ostringstream out;
+    for( const auto &[label, quantity] : grouped ) {
+        out << "\n- " << label.first << ": " << quantity << label.second;
+    }
+    return grouped.empty() ? "(empty)" : out.str();
+}
+
+std::string radio_weather( const npc &speaker )
+{
+    const std::string eternal = get_option<std::string>( "ETERNAL_WEATHER" );
+    if( eternal != "normal" ) {
+        return weather_type_id( eternal )->name.translated();
+    }
+    const weather_type_id override = get_weather().weather_override;
+    if( override != WEATHER_NULL ) {
+        return override->name.translated();
+    }
+    const overmap *region = overmap_buffer.get_existing(
+                              project_to<coords::om>( speaker.pos_abs_omt().xy() ) );
+    if( !region ) {
+        return "unknown";
+    }
+    return region->get_settings().get_settings_weather().get_weather_conditions(
+                   speaker.pos_abs(), calendar::turn, g->get_seed() )->name.translated();
+}
+
+std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, int channel,
+                                const std::string &utterance, const std::string &heard_history,
+                                const radio_contacts::overmap_sketch &sketch )
+{
+    constexpr const char *conversation_file = "radio/conversation.txt";
+    constexpr const char *traveler_file = "radio/traveler.txt";
+    constexpr const char *bandit_file = "radio/bandit.txt";
+    constexpr const char *cannibal_file = "radio/cannibal.txt";
+    const char *role_file = traveler_file;
+    switch( role ) {
+        case radio_contacts::human_role::traveler:
+            break;
+        case radio_contacts::human_role::bandit:
+            role_file = bandit_file;
+            break;
+        case radio_contacts::human_role::cannibal:
+            role_file = cannibal_file;
+            break;
+    }
+    const std::string common = llm_prompt_templates::load( conversation_file, "", {
+        "{{channel}}", "{{known_caller}}", "{{has_utterance}}", "{{utterance}}",
+        "{{audible_address_line}}", "{{shared_radio_history}}", "{{npc_name}}", "{{profession}}",
+        "{{tone_line}}", "{{example_expression_line}}", "{{state}}", "{{emotions}}",
+        "{{personality}}", "{{opinion}}", "{{wielded}}", "{{weapons}}", "{{bandage_possible}}",
+        "{{inventory}}", "{{season}}", "{{weather}}", "{{agreed_mission_and_outcome}}",
+        "{{radio_overmap}}", "{{private_radio_role}}"
+    }, { llm_prompt_readme_filename, conversation_file, traveler_file, bandit_file, cannibal_file } );
+    const std::string private_role = trim_copy( llm_prompt_templates::load( role_file, "", {} ) );
+    if( common.empty() || private_role.empty() ) {
+        llm_intent::log_event( "radio prompt missing or invalid" );
+        return {};
+    }
+    const npc_dialogue_context context = describe_npc_dialogue( speaker );
+    const bool has_utterance = !trim_copy( utterance ).empty();
+    std::string agreed_meeting = "No radio meeting has been agreed.";
+    for( const mission *quest : get_avatar().get_active_missions() ) {
+        if( quest->get_npc_id() == speaker.getID() && quest->get_radio_meeting() ) {
+            const radio_meeting::offer &agreed = *quest->get_radio_meeting();
+            agreed_meeting = "The caller accepted this meeting. The goods have not been delivered.\n" +
+                             agreed.describe_exchange() + "\n" + agreed.describe_goods();
+            break;
+        }
+    }
+    return llm_prompt_templates::render( common, {
+        { "{{channel}}", std::to_string( channel ) },
+        { "{{known_caller}}", "unknown caller" },
+        { "{{has_utterance}}", has_utterance ? "true" : "false" },
+        { "{{utterance}}", has_utterance ? sanitize_text( utterance ) : "(none)" },
+        { "{{audible_address_line}}", has_utterance ? "audible speaker: unknown caller; addressee: you" : "" },
+        { "{{shared_radio_history}}", heard_history.empty() ? "(none)" : heard_history },
+        { "{{npc_name}}", context.name },
+        { "{{profession}}", context.profession },
+        { "{{tone_line}}", context.voice.background.empty() ? "" : "your_tone: " + context.voice.background },
+        { "{{example_expression_line}}", context.voice.expression.empty() ? "" :
+          "your_example_expression: " + context.voice.expression },
+        { "{{state}}", context.state },
+        { "{{emotions}}", context.emotions },
+        { "{{personality}}", context.personality },
+        { "{{opinion}}", context.opinion },
+        { "{{wielded}}", context.wielded },
+        { "{{weapons}}", context.weapons },
+        { "{{bandage_possible}}", context.bandage_possible ? "true" : "false" },
+        { "{{inventory}}", radio_inventory( speaker ) },
+        { "{{season}}", calendar::name_season( season_of_year( calendar::turn ) ) },
+        { "{{weather}}", radio_weather( speaker ) },
+        { "{{agreed_mission_and_outcome}}", agreed_meeting },
+        { "{{radio_overmap}}", sketch.text },
+        { "{{private_radio_role}}", private_role }
+    } );
+}
+
+std::string build_snapshot_json( npc &listener, const std::string &player_utterance,
+                                 const std::string &request_id )
+{
+    static constexpr int visible_range = 12;
+    static constexpr size_t max_creatures = 5;
     std::ostringstream out;
     out << "id: " << request_id << "\n";
     out << "player name: " << sanitize_text( get_player_character().get_name() ) << "\n";
@@ -2441,73 +2704,20 @@ std::string build_snapshot_json( npc &listener, const std::string &player_uttera
         }
         out << "\n";
     }
-    out << "your_name: " << sanitize_text( listener.get_name() ) << "\n";
-    const std::string profession = sanitize_text( listener.disp_profession() );
-    out << "your_profession: " << ( profession.empty() ? "no_past" : profession ) << "\n";
-    const background_summary_entry background_summary = get_background_summary_for( listener );
-    if( !background_summary.background.empty() ) {
-        out << "your_tone: " << background_summary.background << "\n";
+    const npc_dialogue_context character = describe_npc_dialogue( listener );
+    out << "your_name: " << character.name << "\n";
+    out << "your_profession: " << character.profession << "\n";
+    if( !character.voice.background.empty() ) {
+        out << "your_tone: " << character.voice.background << "\n";
     }
-    if( !background_summary.expression.empty() ) {
-        out << "your_example_expression: " << background_summary.expression << "\n";
+    if( !character.voice.expression.empty() ) {
+        out << "your_example_expression: " << character.voice.expression << "\n";
     }
     out << "your_follow_mode: " << follower_mode_snapshot_token( listener ) << "\n";
-    const int morale_scaled = scale_bipolar( listener.get_morale_level(), -100.0, 100.0 );
-    const int hunger_scaled = scale_unipolar( listener.get_hunger(), 300.0 );
-    const int thirst_scaled = scale_unipolar( listener.get_thirst(), 300.0 );
-    const int pain_scaled = scale_unipolar( listener.get_pain(), 100.0 );
-    const int max_sleepiness = static_cast<int>( sleepiness_levels::MASSIVE_SLEEPINESS );
-    const int sleepiness_scaled = scale_unipolar( listener.get_sleepiness(), max_sleepiness );
-    const int hp_scaled = scale_unipolar( listener.hp_percentage(), 100.0 );
-    double stamina_percent = 0.0;
-    if( listener.get_stamina_max() > 0 ) {
-        stamina_percent = static_cast<double>( listener.get_stamina() ) * 100.0 /
-                          static_cast<double>( listener.get_stamina_max() );
-    }
-    const int stamina_scaled = scale_unipolar( stamina_percent, 100.0 );
-
-    out << "your_state[0-10]: ";
-    out << "morale=" << morale_scaled;
-    out << " hunger=" << hunger_scaled;
-    out << " thirst=" << thirst_scaled;
-    out << " pain=" << pain_scaled;
-    out << " stamina=" << stamina_scaled;
-    out << " sleepiness=" << sleepiness_scaled;
-    out << " hp_percent=" << hp_scaled;
-    out << " effects=[";
-    size_t effect_count = 0;
-    for( const std::reference_wrapper<const effect> &eff_ref : listener.get_effects() ) {
-        const effect &eff = eff_ref.get();
-        if( effect_count > 0 ) {
-            out << " ";
-        }
-        out << eff.get_id().str() << ":" << eff.get_intensity();
-        if( ++effect_count >= max_effects ) {
-            break;
-        }
-    }
-    out << "]\n";
-
-    const int danger_scaled = scale_unipolar( listener.danger_assessment(),
-                              static_cast<double>( NPC_CHARACTER_DANGER_MAX ) );
-    const int panic_scaled = scale_unipolar( listener.mem_combat.panic, 20.0 );
-    const int confidence_scaled = scale_unipolar( listener.mem_combat.my_health, 1.0 );
-    out << "your_emotions[0-10]: ";
-    out << "danger_assessment=" << danger_scaled;
-    out << " panic=" << panic_scaled;
-    out << " confidence=" << confidence_scaled << "\n";
-
-    out << "your_personality[0-10]: ";
-    out << "aggression=" << scale_bipolar( listener.personality.aggression, -10.0, 10.0 );
-    out << " bravery=" << scale_bipolar( listener.personality.bravery, -10.0, 10.0 );
-    out << " collector=" << scale_bipolar( listener.personality.collector, -10.0, 10.0 );
-    out << " altruism=" << scale_bipolar( listener.personality.altruism, -10.0, 10.0 ) << "\n";
-
-    out << "your_opinion_of_player[0-10]: ";
-    out << "trust=" << scale_bipolar( listener.op_of_u.trust, -10.0, 10.0 );
-    out << " intimidation=" << scale_bipolar( listener.op_of_u.fear, -10.0, 10.0 );
-    out << " respect=" << scale_bipolar( listener.op_of_u.value, -10.0, 10.0 );
-    out << " anger=" << scale_bipolar( listener.op_of_u.anger, -10.0, 10.0 ) << "\n\n";
+    out << "your_state[0-10]: " << character.state << "\n";
+    out << "your_emotions[0-10]: " << character.emotions << "\n";
+    out << "your_personality[0-10]: " << character.personality << "\n";
+    out << "your_opinion_of_player[0-10]: " << character.opinion << "\n\n";
 
     const std::vector<creature_snapshot> hostile = filter_visible( listener,
             Creature::Attitude::HOSTILE,
@@ -2564,96 +2774,9 @@ std::string build_snapshot_json( npc &listener, const std::string &player_uttera
 
     out << "\n";
 
-    item_location wielded = listener.get_wielded_item();
-
-    out << "wielded: ";
-    if( wielded ) {
-        const item &weapon = *wielded;
-        out << "wielded=\"" << sanitize_text( weapon.tname() ) << "\"";
-    } else {
-        out << "wielded=none";
-    }
-    out << "\n";
-
-    std::vector<std::string> combat_guns;
-    std::vector<std::string> combat_melee;
-    bool bandage_possible = false;
-    const auto format_gun_label = []( const item & gun ) -> std::string {
-        std::string name = sanitize_text( gun.tname() );
-        int capacity = 0;
-        itype_id ammo_id = gun.ammo_current();
-        if( ammo_id.is_null() )
-        {
-            ammo_id = gun.ammo_default();
-        }
-        if( !ammo_id.is_null() )
-        {
-            const itype *ammo_type = item::find_type( ammo_id );
-            if( ammo_type && ammo_type->ammo ) {
-                capacity = gun.ammo_capacity( ammo_type->ammo->type );
-            }
-        }
-        const int ammo = gun.ammo_remaining();
-        if( capacity > 0 )
-        {
-            name += " (" + std::to_string( ammo ) + "/" + std::to_string( capacity ) + ")";
-} else if( ammo > 0 )
-{
-    name += " (" + std::to_string( ammo ) + ")";
-}
-return name;
-};
-listener.visit_items( [&]( item *it, item * )
-{
-    if( it == nullptr ) {
-        return VisitResponse::NEXT;
-    }
-    if( it->is_gun() ) {
-        if( combat_guns.size() < max_items ) {
-            combat_guns.push_back( format_gun_label( *it ) );
-        }
-    } else if( it->is_melee() ) {
-        if( combat_melee.size() < max_items ) {
-            combat_melee.push_back( sanitize_text( it->tname() ) );
-        }
-    }
-    if( it->is_medication() || it->is_medical_tool() ) {
-        bandage_possible = true;
-    }
-    if( combat_guns.size() >= max_items &&
-        combat_melee.size() >= max_items ) {
-        return VisitResponse::ABORT;
-    }
-    return VisitResponse::NEXT;
-} );
-
-std::vector<std::string> combat_items;
-combat_items.reserve( max_items );
-for( const std::string &gun : combat_guns )
-{
-    if( combat_items.size() >= max_items ) {
-        break;
-    }
-    combat_items.push_back( gun );
-}
-for( const std::string &melee : combat_melee )
-{
-    if( combat_items.size() >= max_items ) {
-        break;
-    }
-    combat_items.push_back( melee );
-}
-
-out << "weapons: [";
-for( size_t i = 0; i < combat_items.size(); ++i )
-{
-    if( i > 0 ) {
-        out << ", ";
-    }
-    out << combat_items[i];
-}
-out << "]\n";
-out << "bandage_possible: " << ( bandage_possible ? "true" : "false" ) << "\n\n";
+    out << "wielded: " << character.wielded << "\n";
+    out << "weapons: " << character.weapons << "\n";
+    out << "bandage_possible: " << ( character.bandage_possible ? "true" : "false" ) << "\n\n";
 
 const map_snapshot map_data = build_ascii_map_snapshot( listener, request_id );
 out << "legend:\n" << build_snapshot_legend();
@@ -2882,14 +3005,13 @@ bool should_attempt_parse( const std::string &line )
 
 [[maybe_unused]] runner_config current_runner_config()
 {
-    static constexpr int default_max_prompt_len = 4096;
     runner_config cfg;
     cfg.debug_logging = get_option<bool>( "DEBUG_LLM_INTENT_LOG" );
     cfg.backend = get_option<std::string>( "LLM_INTENT_BACKEND" );
     cfg.runner_path = "tools/llm_runner/runner.py";
     cfg.model_dir = get_option<std::string>( "LLM_INTENT_MODEL_DIR" );
     cfg.device = get_option<std::string>( "LLM_INTENT_DEVICE" );
-    cfg.use_api = cfg.backend == "api" || get_option<bool>( "LLM_INTENT_USE_API" );
+    cfg.use_api = cfg.backend == "api";
     cfg.api_key_env = get_option<std::string>( "LLM_INTENT_API_KEY_ENV" );
     cfg.api_provider = get_option<std::string>( "LLM_INTENT_API_PROVIDER" );
     if( cfg.api_provider.empty() ) {
@@ -2903,32 +3025,16 @@ bool should_attempt_parse( const std::string &line )
                                            get_option<std::string>( "LLM_INTENT_PYTHON" ) );
     if( !configured_python.empty() ) {
         cfg.python_path = configured_python;
-    } else if( cfg.backend == "api" ) {
-        const std::string api_venv = resolve_python_from_venv_or_exe( "/Users/josefhorvath/ollama/api_env311" );
-        if( !api_venv.empty() && std::filesystem::exists( api_venv ) ) {
-            cfg.python_path = api_venv;
-        } else {
-#if defined(_WIN32)
-            cfg.python_path = "python";
-#else
-            cfg.python_path = "/usr/bin/python3";
-#endif
-        }
-    } else if( cfg.backend == "ollama" ) {
+    } else {
 #if defined(_WIN32)
         cfg.python_path = "python";
 #else
-        cfg.python_path = "/usr/bin/python3";
+        cfg.python_path = "python3";
 #endif
-    } else {
-        cfg.python_path = configured_python;
     }
 
-    cfg.max_prompt_len = get_option<int>( "LLM_INTENT_MAX_PROMPT_LEN" );
-    if( cfg.max_prompt_len <= 0 ) {
-        cfg.max_prompt_len = default_max_prompt_len;
-    }
-    cfg.force_npu = get_option<bool>( "LLM_INTENT_FORCE_NPU" );
+    cfg.force_npu = cfg.backend == "openvino" && cfg.device == "NPU" &&
+                    get_option<bool>( "LLM_INTENT_FORCE_NPU" );
     return cfg;
 }
 
@@ -2975,14 +3081,14 @@ class llm_intent_runner_process
 
         bool send_request( const llm_intent_request &request, std::string &response_line,
                            std::string &error,
-                           std::chrono::milliseconds timeout ) {
+                           std::chrono::milliseconds timeout, bool startup_grace_allowed = true ) {
             std::string payload = request_to_json( request );
             payload.push_back( '\n' );
             if( !write_all( payload, error ) ) {
                 return false;
             }
             std::chrono::milliseconds effective_timeout = timeout;
-            if( !warm && timeout.count() > 0 ) {
+            if( startup_grace_allowed && !warm && timeout.count() > 0 ) {
                 static constexpr auto startup_grace = std::chrono::milliseconds( 120000 );
                 if( effective_timeout < startup_grace ) {
                     effective_timeout = startup_grace;
@@ -3029,7 +3135,7 @@ class llm_intent_runner_process
                 return false;
             }
 
-            std::filesystem::path python_path = resolve_path( config.python_path );
+            const std::filesystem::path python_path = std::filesystem::u8path( config.python_path );
             std::filesystem::path runner_path = resolve_path( config.runner_path );
             std::filesystem::path model_dir = resolve_path( config.model_dir );
             std::filesystem::path log_path = central_llm_log_path( "llm_intent_runner.log" );
@@ -3064,8 +3170,6 @@ class llm_intent_runner_process
                 args.push_back( model_dir.string() );
                 args.push_back( "--device" );
                 args.push_back( config.device.empty() ? "AUTO" : config.device );
-                args.push_back( "--max-prompt-len" );
-                args.push_back( std::to_string( config.max_prompt_len ) );
                 args.push_back( "--cache-dir" );
                 args.push_back( cache_dir.string() );
                 if( config.force_npu ) {
@@ -3298,14 +3402,14 @@ class posix_runner_process
 
         bool send_request( const llm_intent_request &request, std::string &response_line,
                            std::string &error,
-                           std::chrono::milliseconds timeout ) {
+                           std::chrono::milliseconds timeout, bool startup_grace_allowed = true ) {
             std::string payload = request_to_json( request );
             payload.push_back( '\n' );
             if( !write_all( payload, error ) ) {
                 return false;
             }
             std::chrono::milliseconds effective_timeout = timeout;
-            if( !warm && timeout.count() > 0 ) {
+            if( startup_grace_allowed && !warm && timeout.count() > 0 ) {
                 static constexpr auto startup_grace = std::chrono::milliseconds( 120000 );
                 if( effective_timeout < startup_grace ) {
                     effective_timeout = startup_grace;
@@ -3351,7 +3455,7 @@ class posix_runner_process
                 return false;
             }
 
-            std::filesystem::path python_path = resolve_path( config.python_path );
+            const std::filesystem::path python_path = std::filesystem::u8path( config.python_path );
             std::filesystem::path runner_path = resolve_path( config.runner_path );
             std::filesystem::path model_dir = resolve_path( config.model_dir );
             std::filesystem::path log_path = central_llm_log_path( "llm_intent_runner.log" );
@@ -3386,8 +3490,6 @@ class posix_runner_process
                 args.push_back( model_dir.string() );
                 args.push_back( "--device" );
                 args.push_back( config.device.empty() ? "AUTO" : config.device );
-                args.push_back( "--max-prompt-len" );
-                args.push_back( std::to_string( config.max_prompt_len ) );
                 args.push_back( "--cache-dir" );
                 args.push_back( cache_dir.string() );
                 if( config.force_npu ) {
@@ -3439,7 +3541,7 @@ class posix_runner_process
                     argv.push_back( arg.data() );
                 }
                 argv.push_back( nullptr );
-                execv( python_path.c_str(), argv.data() );
+                execvp( python_path.c_str(), argv.data() );
                 _exit( 127 );
             }
 
@@ -3641,6 +3743,134 @@ class posix_runner_process
 };
 #endif
 
+using llm_intent::runner_check_state;
+using llm_intent::runner_check_status;
+
+runner_check_status probe_backend( runner_config config )
+{
+    const auto fail = []( std::string detail ) {
+        return runner_check_status{ runner_check_state::failed, std::move( detail ) };
+    };
+    try {
+        if( config.use_api ) {
+            const char *key = config.api_key_env.empty() ? nullptr :
+                              std::getenv( config.api_key_env.c_str() );
+            if( !key || !*key ) {
+                return fail( _( "The API key environment variable is missing. Check its name and restart the game after setting it." ) );
+            }
+            if( config.api_provider.empty() || config.api_model.empty() ) {
+                return fail( _( "Enter an API provider and model." ) );
+            }
+        } else if( config.backend == "ollama" && config.ollama_model.empty() ) {
+            return fail( _( "Enter the Ollama model tag." ) );
+        } else if( config.backend == "openvino" &&
+                   ( config.model_dir.empty() || !std::filesystem::is_directory( config.model_dir ) ) ) {
+            return fail( _( "Choose an existing OpenVINO model folder." ) );
+        }
+        if( !std::filesystem::is_regular_file( config.runner_path ) ) {
+            return fail( _( "The Python runner script is missing from the game folder." ) );
+        }
+#if defined(_WIN32)
+        llm_intent_runner_process probe;
+#else
+        posix_runner_process probe;
+#endif
+        config.debug_logging = false;
+        std::string error;
+        if( !probe.ensure_running( config, error ) ) {
+            return fail( _( "Could not start Python. Check the Python executable or virtual environment." ) );
+        }
+        llm_intent_request request;
+        request.request_id = "runner_check";
+        request.npc_name = "Setup test";
+        request.prompt = "Reply with OK.";
+        request.snapshot = "{}";
+        request.repetition_penalty = 1.0f; // The API runner accepts only the neutral value.
+        std::string line;
+        const bool received = probe.send_request( request, line, error,
+                              config.backend == "openvino" ? std::chrono::seconds( 60 ) :
+                              std::chrono::seconds( 20 ), false );
+        probe.terminate();
+        if( received ) {
+            const auto response = response_from_json( line, request );
+            if( response && response->ok && !response->text.empty() ) {
+                return { runner_check_state::ready, _( "The backend returned a reply." ) };
+            }
+            if( response ) {
+                error = response->error;
+            }
+        }
+        const std::string failure = lower_copy( error );
+        if( failure.find( "timed out" ) != std::string::npos ) {
+            return fail( _( "The backend timed out. Check that it is running and retry." ) );
+        }
+        if( config.use_api ) {
+            if( failure.find( "401" ) != std::string::npos ||
+                failure.find( "unauthorized" ) != std::string::npos ) {
+                return fail( _( "The API rejected the key. Check the key and provider." ) );
+            }
+            return fail( _( "The API returned no reply. Check the provider, model, key and Python dependencies." ) );
+        }
+        if( config.backend == "ollama" ) {
+            return fail( _( "Ollama returned no reply. Check that the server is running and the model is installed." ) );
+        }
+        return fail( _( "OpenVINO returned no reply. Check the model, device and Python dependencies." ) );
+    } catch( const std::exception & ) {
+        return fail( _( "Could not run the setup test. Check the backend and Python settings." ) );
+    }
+}
+
+// The UI thread owns configuration and results. The worker receives one
+// immutable copy, and an old result is discarded if settings change.
+struct runner_check {
+    std::optional<runner_config> requested;
+    std::optional<runner_config> running;
+    std::optional<runner_config> completed;
+    runner_check_status result;
+    std::future<runner_check_status> work;
+
+    void poll() {
+        if( work.valid() && work.wait_for( std::chrono::seconds( 0 ) ) == std::future_status::ready ) {
+            auto response = work.get();
+            if( running == requested ) {
+                result = std::move( response );
+                completed = running;
+            }
+            running.reset();
+        }
+        if( !work.valid() && requested && requested != completed ) {
+            running = requested;
+            work = std::async( std::launch::async, probe_backend, *running );
+        }
+    }
+};
+
+runner_check &setup_check()
+{
+    static runner_check check;
+    return check;
+}
+
+runner_config setup_check_config()
+{
+    runner_config config = current_runner_config();
+    config.debug_logging = false;
+    if( !config.use_api ) {
+        config.api_provider.clear();
+        config.api_model.clear();
+        config.api_key_env.clear();
+    }
+    if( config.backend != "ollama" ) {
+        config.ollama_url.clear();
+        config.ollama_model.clear();
+    }
+    if( config.backend != "openvino" ) {
+        config.model_dir.clear();
+        config.device.clear();
+    }
+    return config;
+}
+
 class llm_intent_manager
 {
     private:
@@ -3677,9 +3907,43 @@ class llm_intent_manager
             queue_ambient_request( listener, player_utterance );
         }
 
+        std::future<radio_dialogue::reply> enqueue_radio_reply( npc &speaker, std::string prompt,
+                radio_contacts::overmap_sketch sketch, std::string caller_message,
+                std::optional<radio_dialogue::offer_repair> repair = std::nullopt ) {
+            llm_intent_request req;
+            req.radio_reply.emplace();
+            auto result = req.radio_reply->get_future();
+            if( prompt.empty() ) {
+                req.radio_reply->set_value( {} );
+                return result;
+            }
+            req.request_id = next_request_id();
+            req.npc_id = speaker.getID();
+            req.npc_name = speaker.get_name();
+            req.prompt = std::move( prompt );
+            req.radio_sketch = std::move( sketch );
+            req.radio_caller_message = std::move( caller_message );
+            req.radio_repair = std::move( repair );
+            if( req.radio_repair ) {
+                req.temperature = 0.1f;
+            }
+            req.repetition_penalty = get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
+            if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
+                append_llm_intent_log( string_format( "radio prompt %s (%s)\n%s\n\n",
+                                                      req.npc_name, req.request_id, req.prompt ) );
+            }
+            {
+                std::lock_guard<std::mutex> lock( mutex );
+                request_queue.push( std::move( req ) );
+            }
+            ensure_worker();
+            cv.notify_one();
+            return result;
+        }
+
         void enqueue_requests_serial( const std::vector<npc *> &listeners,
                                       const std::string &player_utterance ) {
-            if( !get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+            if( !llm_intent::enabled() ) {
                 return;
             }
             {
@@ -3701,7 +3965,7 @@ class llm_intent_manager
         }
 
         void queue_primary_request( npc &listener, const std::string &player_utterance ) {
-            if( !get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+            if( !llm_intent::enabled() ) {
                 return;
             }
             {
@@ -3736,7 +4000,7 @@ class llm_intent_manager
         }
 
         void queue_ambient_request( npc &listener, const std::string &player_utterance ) {
-            if( !get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+            if( !llm_intent::enabled() ) {
                 return;
             }
             {
@@ -3784,7 +4048,7 @@ class llm_intent_manager
                     pending_primary_npcs.erase( pending.npc_id );
                     continue;
                 }
-                if( !get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+                if( !llm_intent::enabled() ) {
                     std::lock_guard<std::mutex> lock( mutex );
                     pending_primary_npcs.erase( pending.npc_id );
                     while( !pending_primary_requests.empty() ) {
@@ -3823,45 +4087,6 @@ class llm_intent_manager
         bool has_pending_primary_request_for( const character_id &npc_id ) {
             std::lock_guard<std::mutex> lock( mutex );
             return pending_primary_npcs.count( npc_id ) > 0;
-        }
-
-        void prewarm() {
-            if( !get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
-                return;
-            }
-            const runner_config config = current_runner_config();
-            const std::string backend = lower_copy( config.backend );
-            if( config.use_api || backend == "api" ) {
-                return;
-            }
-            ensure_worker();
-            std::string error;
-            if( config.force_npu && config.device != "NPU" ) {
-                if( get_option<bool>( "DEBUG_LLM_INTENT_UI" ) ) {
-                    add_msg( "LLM intent prewarm skipped: LLM_INTENT_FORCE_NPU requires device NPU." );
-                }
-                return;
-            }
-            if( !runner.ensure_running( config, error ) ) {
-                if( get_option<bool>( "DEBUG_LLM_INTENT_UI" ) ) {
-                    add_msg( "LLM intent prewarm failed: %s", error );
-                }
-                return;
-            }
-            if( !warmup_enqueued.exchange( true ) ) {
-                llm_intent_request warm;
-                warm.request_id = "prewarm";
-                warm.npc_id = character_id();
-                warm.npc_name = "prewarm";
-                warm.snapshot = "{}";
-                warm.prompt = build_prompt( "", "", warm.snapshot );
-                warm.repetition_penalty = get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
-                {
-                    std::lock_guard<std::mutex> lock( mutex );
-                    request_queue.push( std::move( warm ) );
-                }
-                cv.notify_one();
-            }
         }
 
         bool enqueue_look_around_request( npc &listener, const std::string &player_utterance,
@@ -4088,10 +4313,6 @@ class llm_intent_manager
             const bool debug_log = get_option<bool>( "DEBUG_LLM_INTENT_LOG" );
             while( !local.empty() ) {
                 const llm_intent_response &resp = local.front();
-                if( resp.request_id == "prewarm" ) {
-                    local.pop();
-                    continue;
-                }
                 {
                     std::lock_guard<std::mutex> lock( mutex );
                     auto it = look_around_requests.find( resp.request_id );
@@ -4498,7 +4719,6 @@ std::unordered_map<std::string, look_inventory_context> look_inventory_requests;
 std::thread worker;
 std::atomic<bool> stopping = false;
 std::atomic<int> counter = 0;
-std::atomic<bool> warmup_enqueued = false;
 #if defined(_WIN32)
 llm_intent_runner_process runner;
 #else
@@ -4572,7 +4792,44 @@ void worker_loop()
         const std::string response_category = response_ok ? "" : classify_runner_error( response.error );
         const std::string response_error = response_ok ? "" : sanitize_runner_error_for_event(
                                                response.error );
-        {
+        if( req.radio_reply ) {
+            const bool log_radio = get_option<bool>( "DEBUG_LLM_INTENT_LOG" );
+            if( log_radio ) {
+                append_llm_intent_log( string_format( "radio response %s (%s)\n%s\n\n",
+                                                      req.npc_name, req.request_id,
+                                                      response.ok ? response_log_payload( response ) :
+                                                      response.error ) );
+            }
+            if( response.ok ) {
+                const std::string raw = strip_wrapping_quotes( strip_think_output( response.text ) );
+                radio_dialogue::reply reply;
+                if( req.radio_repair ) {
+                    reply.checked = radio_dialogue::check_offer_repair( *req.radio_repair, raw );
+                } else {
+                    const std::string_view raw_view( raw );
+                    const size_t separator = raw_view.find( '|' );
+                    const std::string_view suffix = separator == std::string_view::npos ?
+                                                    std::string_view{} : raw_view.substr( separator + 1 );
+                    std::string speech = extract_speech_field( raw );
+                    reply.checked = radio_contacts::check_meeting_reply(
+                                        req.radio_sketch, speech, suffix, req.radio_caller_message );
+                    if( reply.checked.attempted_offer && !speech.empty() && !suffix.empty() &&
+                        !reply.checked.speech.empty() ) {
+                        reply.repair.emplace( radio_dialogue::offer_repair{
+                            std::move( req.radio_sketch ), std::move( req.radio_caller_message ),
+                            std::move( speech ), std::string( suffix )
+                        } );
+                    }
+                }
+                if( log_radio && reply.checked.meeting_tile ) {
+                    append_llm_intent_log( string_format( "radio meeting place (%s) at %s\n",
+                                                          req.request_id, reply.checked.meeting_tile->to_string() ) );
+                }
+                req.radio_reply->set_value( std::move( reply ) );
+            } else {
+                req.radio_reply->set_value( {} );
+            }
+        } else {
             std::lock_guard<std::mutex> lock( mutex );
             response_queue.push( std::move( response ) );
         }
@@ -4675,6 +4932,38 @@ llm_intent_manager &get_manager()
 
 namespace llm_intent
 {
+bool enabled()
+{
+    return !test_mode || get_option<bool>( "LLM_INTENT_ENABLE" );
+}
+
+void check_runner( bool retry )
+{
+    if( test_mode && !retry ) {
+        return;
+    }
+    runner_check &check = setup_check();
+    const runner_config config = setup_check_config();
+    if( retry && check.running != std::optional<runner_config>( config ) ) {
+        check.completed.reset();
+    }
+    check.requested = config;
+    check.poll();
+}
+
+runner_check_status current_runner_status()
+{
+    runner_check &check = setup_check();
+    check.poll();
+    if( !check.requested || *check.requested != setup_check_config() ) {
+        return {};
+    }
+    if( check.requested == check.completed ) {
+        return check.result;
+    }
+    return { runner_check_state::checking, {} };
+}
+
 std::string gift_tree_identity( const item &root )
 {
     std::string tree = string_format( "[%lld:%s:%d:%s",
@@ -4717,10 +5006,6 @@ void enqueue_requests( const std::vector<npc *> &listeners,
     get_manager().enqueue_requests_serial( listeners, player_utterance );
 }
 
-void prewarm()
-{
-    get_manager().prewarm();
-}
 
 void process_responses()
 {
@@ -4742,7 +5027,7 @@ bool has_request_state_for_test( const npc &listener, const std::string &request
 
 void enqueue_random_requests()
 {
-    if( !get_option<bool>( "LLM_INTENT_ENABLE" ) ) {
+    if( !llm_intent::enabled() ) {
         return;
     }
     const int base_turns = get_option<int>( "LLM_INTENT_RANDOM_CALL" );
@@ -4934,3 +5219,95 @@ tripoint_abs_ms resolve_move_target_for_test( const tripoint_abs_ms &origin,
     return resolve_move_target_from_origin( origin, delta );
 }
 } // namespace llm_intent
+
+std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
+        radio_contacts::human_role role,
+        int channel, const std::string &utterance, const std::string &heard_history )
+{
+    if( !llm_intent::enabled() ) {
+        return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
+    }
+    radio_contacts::overmap_sketch sketch = radio_contacts::familiar_overmap( speaker.pos_abs_omt() );
+    std::string prompt = build_radio_prompt( speaker, role, channel, utterance, heard_history, sketch );
+    return get_manager().enqueue_radio_reply( speaker, std::move( prompt ), std::move( sketch ),
+            utterance );
+}
+
+namespace
+{
+// Ignore formatting between fields while preserving the requested words and quantities.
+std::optional<std::string> radio_offer_terms( std::string_view command )
+{
+    const size_t assignment = command.find_first_of( "=:" );
+    if( assignment == std::string_view::npos || command.find( '|' ) != std::string_view::npos ) {
+        return std::nullopt;
+    }
+    const std::string payload = trim_copy( command.substr( assignment + 1 ) );
+    const size_t key_end = payload.find_first_of( ";, \t\r\n" );
+    const std::string_view key = std::string_view( payload ).substr( 0, key_end );
+    const bool single_letter = key.size() == 1 && std::isalpha(
+                                   static_cast<unsigned char>( key.front() ) );
+    const bool wrapped_key = key.size() == 3 && ( ( key.front() == key.back() &&
+                             ( key.front() == '"' || key.front() == '\'' ) ) ||
+                             ( key.front() == '[' && key.back() == ']' ) );
+    if( !single_letter && !wrapped_key && key != "<key>" &&
+        !( key.size() == 2 && key.back() == '.' ) ) {
+        return std::nullopt;
+    }
+    std::string terms;
+    if( key_end != std::string::npos ) {
+        for( unsigned char ch : std::string_view( payload ).substr( key_end ) ) {
+            if( ch == ';' || ch == ',' || std::isspace( ch ) ) {
+                if( !terms.empty() && terms.back() != ' ' ) {
+                    terms += ' ';
+                }
+            } else {
+                terms += static_cast<char>( std::tolower( ch ) );
+            }
+        }
+    }
+    terms = trim_copy( terms );
+    return key_end != std::string::npos && terms.empty() ? std::nullopt :
+           std::optional<std::string>( std::move( terms ) );
+}
+} // namespace
+
+std::string radio_dialogue::offer_repair_prompt( const offer_repair &repair )
+{
+    return "Repair the private radio meeting command below. Output exactly one line "
+           "of the form |propose_meeting=KEY or |propose_meeting=KEY;3 eggs;5 water. "
+           "Use a landmark letter that matches the spoken exchange and the map. "
+           "Keep the original requested items and quantities. If the place or terms are unclear, "
+           "output NO_OFFER. Output only the command or NO_OFFER.\n\nCaller: " +
+           repair.caller_message + "\nSpoken reply: " + repair.spoken_reply +
+           "\nOriginal command: " + repair.original_command + "\n\n" + repair.sketch.text;
+}
+
+radio_contacts::checked_reply radio_dialogue::check_offer_repair( const offer_repair &repair,
+        std::string_view text )
+{
+    const std::string line = trim_copy( text );
+    std::string_view command( line );
+    if( !command.empty() && command.front() == '|' ) {
+        command.remove_prefix( 1 );
+    }
+    const auto original_terms = radio_offer_terms( repair.original_command );
+    if( command.find_first_of( "\r\n" ) != std::string_view::npos || !original_terms ||
+        radio_offer_terms( command ) != original_terms ) {
+        return {};
+    }
+    radio_contacts::checked_reply checked = radio_contacts::check_meeting_reply(
+            repair.sketch, repair.spoken_reply, command, repair.caller_message );
+    return checked.meeting_tile ? std::move( checked ) : radio_contacts::checked_reply{};
+}
+
+std::future<radio_dialogue::reply> radio_dialogue::request_offer_repair( npc &speaker,
+        offer_repair repair )
+{
+    if( !llm_intent::enabled() || !radio_offer_terms( repair.original_command ) ) {
+        return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
+    }
+    std::string prompt = offer_repair_prompt( repair );
+    return get_manager().enqueue_radio_reply( speaker, std::move( prompt ), {}, {},
+            std::move( repair ) );
+}

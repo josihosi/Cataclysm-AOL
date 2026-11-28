@@ -13,15 +13,9 @@ from typing import Dict, Optional
 
 
 ALLOWED_ACTIONS = ["wait_here", "follow_close", "follow_far", "equip_gun", "equip_melee", "equip_bow", "attack=<target>", "idle"]
-DEFAULT_MODEL_DIR = r"C:\Users\josef\openvino_models\Phi-3.5-mini-instruct-int4-cw-ov"
+DEFAULT_MODEL_DIR = r"C:\Users\josef\openvino_models\Mistral-7B-Instruct-v0.3-int4-cw-ov"
 PROMPT_DIRNAME = "llm_prompts"
 PROMPT_PLAYGROUND_PROMPT_FILENAME = "prompt_playground_prompt.txt"
-# Other local models (leave commented to keep a single active model).
-# r"C:\Users\josef\openvino_models\Mistral-7B-Instruct-v0.3-int4-cw-ov",
-# r"C:\Users\josef\openvino_models\DeepSeek-R1-Distill-Qwen-1.5B-int4-cw-ov",
-# r"C:\Users\josef\openvino_models\Mistral-7B-Instruct-v0.2-int4-cw-ov",
-# r"C:\Users\josef\openvino_models\qwen3-8b-int4-cw-ov",
-
 DEFAULT_SYSTEM_PROMPT = (
     "Situation:\n%s\n"
     "<System>"
@@ -246,7 +240,6 @@ def resolve_default_paths(options: Dict[str, str], root: str) -> Dict[str, str]:
         "runner_path": runner_path,
         "model_dir": options.get("LLM_INTENT_MODEL_DIR", ""),
         "device": options.get("LLM_INTENT_DEVICE", "NPU"),
-        "max_prompt_len": str(parse_int(options.get("LLM_INTENT_MAX_PROMPT_LEN"), 4096)),
         "force_npu": str(parse_bool(options.get("LLM_INTENT_FORCE_NPU"), False)),
         "use_api": options.get("LLM_INTENT_USE_API", ""),
         "api_key_env": options.get("LLM_INTENT_API_KEY_ENV", ""),
@@ -281,7 +274,6 @@ def run_runner(
     runner_path: str,
     model_dir: str,
     device: str,
-    max_prompt_len: int,
     force_npu: bool,
     cache_dir: str,
     runner_log: str,
@@ -309,8 +301,6 @@ def run_runner(
                 model_dir,
                 "--device",
                 device,
-                "--max-prompt-len",
-                str(max_prompt_len),
             ]
         )
         if force_npu:
@@ -424,12 +414,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-dir", default="", help="Override model directory.")
     parser.add_argument("--device", default="", help="Override device (e.g. NPU).")
     parser.add_argument("--max-tokens", type=int, help=argparse.SUPPRESS)  # Retired; ignored.
-    parser.add_argument(
-        "--max-prompt-len",
-        type=int,
-        default=0,
-        help="Max prompt length for pipeline (0 uses options.json/default).",
-    )
     parser.add_argument("--force-npu", action="store_true", default=None)
     parser.add_argument("--no-force-npu", dest="force_npu", action="store_false")
     parser.add_argument("--cache-dir", default="", help="Optional OpenVINO cache dir.")
@@ -484,10 +468,6 @@ def main() -> int:
     api_provider = args.api_provider or defaults["api_provider"]
     api_model = args.api_model or defaults["api_model"]
 
-    max_prompt_len = args.max_prompt_len
-    if max_prompt_len <= 0:
-        max_prompt_len = parse_int(defaults["max_prompt_len"], 4096)
-
     if args.force_npu is None:
         force_npu = parse_bool(defaults["force_npu"], False)
     else:
@@ -517,7 +497,6 @@ def main() -> int:
                 runner_path=runner_path,
                 model_dir=model_dir,
                 device=device,
-                max_prompt_len=max_prompt_len,
                 force_npu=force_npu,
                 cache_dir=args.cache_dir,
                 runner_log=args.runner_log,

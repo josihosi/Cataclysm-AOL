@@ -180,7 +180,7 @@ python3 -m venv .venv
 
 For Ollama, you can use your regular Python installation. Run `python -c "import sys; print(sys.executable)"` on Windows or the same command with `python3` on macOS and Linux. For OpenVINO, use the Python executable from your existing OpenVINO environment.
 
-**Now open the game and go to Options → LLM → Venv path. Paste the full Python executable path into that field.** Older builds call it **OpenVINO venv path**. Use that same Python for the backend self-test below.
+Open **Options → LLM**, choose your backend, and set **Python executable or venv** to the Python environment you installed. Select **Test runner** to save the settings and check the backend.
 
 ### API backend
 
@@ -206,13 +206,13 @@ Start the game from the same terminal so it inherits the key. In **Options → L
 
 | Setting | Value |
 | --- | --- |
-| Enable LLM intent runner | On |
-| LLM backend | `api` |
-| Venv path | Absolute path to `.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on macOS and Linux |
-| API key env var | `CATA_API_KEY` |
-| API model name | `gpt-6-luna` or your chosen model |
+| Backend | API via any-llm |
+| API provider | `openai` |
+| Python executable or venv | Absolute path to `.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on macOS and Linux |
+| API key variable | `CATA_API_KEY` |
+| API model | `gpt-6-luna` or your chosen model |
 
-The **API key env var** field takes the variable name. Keep the key itself out of game settings and shared logs.
+The **API key variable** field takes the variable name. Keep the key itself out of game settings and shared logs.
 
 ### Ollama backend
 
@@ -232,11 +232,10 @@ Use that same interpreter in **Options → LLM**:
 
 | Setting | Value |
 | --- | --- |
-| Enable LLM intent runner | On |
-| LLM backend | `ollama` |
-| Venv path | Absolute path to your Python 3 executable |
-| Ollama URL | `http://127.0.0.1:11434` |
-| Ollama model name | `mistral` or the exact tag you downloaded |
+| Backend | Ollama |
+| Python executable or venv | Absolute path to your Python 3 executable |
+| Ollama server URL | `http://127.0.0.1:11434` |
+| Ollama model tag | `mistral` or the exact tag you downloaded |
 
 For this setup, Python’s standard library is enough. The local model needs no API key.
 
@@ -244,13 +243,13 @@ For this setup, Python’s standard library is enough. The local model needs no 
 
 Stand near a recruited follower who can hear you. Open the chat menu and choose **Say a sentence**. Try addressing the follower by name and asking them to wait or follow you.
 
-If it fails, run the self-test with the exact interpreter and model you entered in the game. For API, check that the game inherited the key. For Ollama, check that the server is running and the model appears in `ollama list`. A passing self-test checks the backend connection. The in-game conversation checks the rest of the path.
+If it fails, use **Test runner** in the LLM options or **Retry** on the main menu. For API, check that the game inherited the key. For Ollama, check that the server is running and the model appears in `ollama list`. A passing test checks the backend connection. The in-game conversation checks the rest of the path.
 
-To see actual prompts, replies, and action events, turn on **LLM runner debug logging** in **Options → LLM** for a short run. Look for `llm_intent.log` and `llm_intent_events.log`. Review them for private text before sharing, then turn logging off.
+To see actual prompts, replies, and action events, turn on **Write LLM logs** in **Options → LLM** for a short run. Look for `llm_intent.log` and `llm_intent_events.log`. Review them for private text before sharing, then turn logging off.
 
 ### OpenVINO (legacy local backend)
 
-The `openvino` backend is still available for existing Intel/OpenVINO setups. It needs a compatible local model and a Python environment with the OpenVINO dependencies installed. Set **Venv path**, **OpenVINO model path**, and **OpenVINO device** (usually `AUTO`). For a fresh local setup, start with Ollama.
+The `openvino` backend is still available for existing Intel/OpenVINO setups. It needs a compatible local model and a Python environment with the OpenVINO dependencies installed. Set **Python executable or venv**, **OpenVINO model folder**, and **OpenVINO device** (usually `AUTO`). For a fresh local setup, start with Ollama.
 
 ## Building from source
 

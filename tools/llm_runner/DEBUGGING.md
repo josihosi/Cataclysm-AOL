@@ -1,6 +1,6 @@
 # Opt-in LLM diagnostics
 
-In the game's LLM options, enable **LLM runner debug logging** (`DEBUG_LLM_INTENT_LOG`)
+In the game's LLM options, enable **Write LLM logs** (`DEBUG_LLM_INTENT_LOG`)
 for a diagnostic run. It defaults to false. Turn it off afterward. The option controls
 prompt/response logs, native intent/action-event logs, and the runner's `--log-file`
 argument on both Windows and POSIX. A change to the option reconfigures the runner on

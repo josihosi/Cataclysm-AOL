@@ -217,6 +217,8 @@ struct site_state {
     tripoint_abs_omt anchor;
     int last_sense_turn = -1;
     std::optional<signal_record> signal;
+    std::optional<signal_record> radio_signal;
+    bool radio_response_pending = false;
     // Latest physically grounded estimate. This is not itself a reservation
     // or a dispatch; the native transaction must revalidate exact leases.
     int recognized_enemies = 0;

@@ -232,7 +232,8 @@ void mission::on_creature_death( Creature &poor_dead_dude )
             i.step_complete( 1 );
         }
         //fail the mission if the mission giver dies
-        if( i.npc_id == dead_guys_id ) {
+        if( i.npc_id == dead_guys_id &&
+            ( !i.get_radio_meeting() || get_avatar().sees( get_map(), *p ) ) ) {
             i.fail();
         }
         //fail the mission if recruit target dies
@@ -713,7 +714,22 @@ time_point mission::get_deadline() const
 
 std::string mission::get_description() const
 {
+    if( radio_meeting_data ) {
+        return type->description.translated() + "\n\n" + radio_meeting_data->describe_goods() +
+               "\n\n" + radio_meeting_data->describe_exchange();
+    }
     return type->description.translated();
+}
+
+const std::optional<radio_meeting::offer> &mission::get_radio_meeting() const
+{
+    return radio_meeting_data;
+}
+
+void mission::set_radio_meeting( radio_meeting::offer offer )
+{
+    target = tripoint_abs_omt::invalid;
+    radio_meeting_data = std::move( offer );
 }
 
 dimension_id mission::get_dimension() const

@@ -598,6 +598,28 @@
     }
   },
   {
+    "id": "MISSION_RADIO_MEETING",
+    "type": "mission_definition",
+    "name": { "str": "Radio rendezvous" },
+    "description": "Meet the voice from the radio and honor the agreement.",
+    "goal": "MGOAL_NULL",
+    "difficulty": 0,
+    "value": 0,
+    "place": "never",
+    "has_generic_rewards": false,
+    "dialogue": {
+      "describe": "We talked on the radio.",
+      "offer": "Let's stick to what we said on the radio.",
+      "accepted": "I'll be there.",
+      "rejected": "All right.",
+      "advice": "Go by what we said on the radio.",
+      "inquire": "We have an agreement from the radio.",
+      "success": "Thanks for coming.",
+      "success_lie": "That's not what we agreed on.",
+      "failure": "The meeting's off."
+    }
+  },
+  {
     "id": "MISSION_NULL",
     "type": "mission_definition",
     "name": { "str": "Null mission" },

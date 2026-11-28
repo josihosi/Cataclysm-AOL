@@ -1,7 +1,7 @@
 [
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_opener" ],
     "sound": "\"Hello?\"",
     "volume": 20
   },
@@ -13,13 +13,13 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_opener" ],
     "sound": "\"Who's there?\"",
     "volume": 20
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_opener" ],
     "sound": "\"Can you help me?\"",
     "volume": 20
   },
@@ -229,7 +229,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_reply" ],
     "sound": "\"Is that glass electrified?\"",
     "volume": 20
   },
@@ -265,7 +265,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_reply" ],
     "sound": "\"There are seven backup generators.\"",
     "volume": 20
   },
@@ -427,13 +427,13 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi-go-surgeon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi-go-surgeon", "radio_migo_reply" ],
     "sound": "\"Look, it's responding!\"",
     "volume": 26
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_reply" ],
     "sound": "\"That's the first time it moved all morning.\"",
     "volume": 20
   },
@@ -469,7 +469,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_reply" ],
     "sound": "\"Please open the door and enter the cell.\"",
     "volume": 20
   },
@@ -517,7 +517,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_reply" ],
     "sound": "\"I love you too.\"",
     "volume": 20
   },
@@ -529,7 +529,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_reply" ],
     "sound": "\"Only a few more days 'til the weekend.\"",
     "volume": 20
   },
@@ -553,7 +553,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_reply" ],
     "sound": "\"It won't hurt a bit.\"",
     "volume": 20
   },
@@ -649,7 +649,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_opener" ],
     "sound": "\"Are you alone?\"",
     "volume": 20
   },
@@ -901,13 +901,13 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_opener" ],
     "sound": "\"I think I need to see a doctor.\"",
     "volume": 20
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_opener" ],
     "sound": "\"Is everything all right?\"",
     "volume": 20
   },
@@ -1159,7 +1159,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_reply" ],
     "sound": "\"Seven o'clock.\"",
     "volume": 20
   },
@@ -1207,7 +1207,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_reply" ],
     "sound": "\"I've been looking all over for you.\"",
     "volume": 20
   },
@@ -1225,7 +1225,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_reply" ],
     "sound": "\"It's looking right at us.\"",
     "volume": 20
   },
@@ -1327,7 +1327,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "mon_mi_go_myrmidon", "radio_migo_reply" ],
     "sound": "\"Mom, I miss you.\"",
     "volume": 10
   },
@@ -1753,7 +1753,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_broken_cyborg", "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_broken_cyborg", "mon_mi_go", "mon_mi_go_slaver", "radio_migo_opener" ],
     "sound": "\"Have you seen my children?\"",
     "volume": 10
   },
@@ -2029,7 +2029,7 @@
   },
   {
     "type": "speech",
-    "speaker": [ "mon_mi_go", "mon_mi_go_slaver" ],
+    "speaker": [ "mon_mi_go", "mon_mi_go_slaver", "radio_migo_opener" ],
     "sound": "\"No officer on scene.  Requesting backup!\"",
     "volume": 15
   },

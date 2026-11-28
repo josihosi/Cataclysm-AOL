@@ -1,6 +1,55 @@
 [
   {
     "type": "keybinding",
+    "id": "LLM_SETTINGS",
+    "category": "MAIN_MENU",
+    "name": "Open LLM settings",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F6" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "LLM_RETRY",
+    "category": "MAIN_MENU",
+    "name": "Retry LLM runner",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F7" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "LLM_DISMISS",
+    "category": "MAIN_MENU",
+    "name": "Dismiss runner status",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F8" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "RADIO_CHAT_FOCUS",
+    "category": "RADIO_CHAT",
+    "name": "Switch between message and controls",
+    "bindings": [ { "input_method": "keyboard_any", "key": "TAB" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "RADIO_CHAT_MAP",
+    "category": "RADIO_CHAT",
+    "name": "Map",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F2" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "RADIO_CHAT_AGREE",
+    "category": "RADIO_CHAT",
+    "name": "Agree to meeting",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F3" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "QUIT",
+    "category": "RADIO_CHAT",
+    "name": "Exit conversation",
+    "bindings": [ { "input_method": "keyboard_any", "key": "ESC" } ]
+  },
+  {
+    "type": "keybinding",
     "id": "UILIST.UP",
     "name": "Pan up",
     "bindings": [
