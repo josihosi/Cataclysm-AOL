@@ -380,8 +380,9 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
 {
     mission *miss = missions[selected_mission];
     ImGui::TextWrapped( _( "Mission: %s" ), miss->name().c_str() );
+    const auto &meeting = miss->get_radio_meeting();
     npc *mission_giver = nullptr;
-    if( !miss->get_radio_meeting() && miss->get_npc_id().is_valid() ) {
+    if( !meeting && miss->get_npc_id().is_valid() ) {
         mission_giver = g->find_npc( miss->get_npc_id() );
         if( mission_giver ) {
             draw_label_with_value( _( "Given by:" ), mission_giver->disp_name() );
@@ -400,8 +401,10 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
     // Whenever the user changes which mission they're looking at, this will update to parse the description *once* and keep displaying that parsed version
     // until the mission changes again. The raw_description string is stored for as long as the program is running.
     // This hinges on the 'static' keyword influencing storage duration. See https://en.cppreference.com/w/cpp/language/storage_duration.html etc
-    if( miss->get_radio_meeting() ) {
-        ImGui::TextWrapped( "%s", miss->get_description().c_str() );
+    if( meeting ) {
+        const std::string details = miss->get_type().description.translated() + "\n\n" +
+                                    meeting->describe_goods();
+        ImGui::TextWrapped( "%s", details.c_str() );
     } else if( raw_description != miss->get_description() ) {
         raw_description = miss->get_description();
         parsed_description = raw_description;
@@ -418,7 +421,7 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
         // parse_tags() modifies the argument string directly, no return value.
         parse_tags( parsed_description, get_player_character(), other_talker );
     }
-    if( !miss->get_radio_meeting() ) {
+    if( !meeting ) {
         cataimgui::draw_colored_text( parsed_description, c_unset, table_column_width * 1.15 );
     }
     if( miss->has_deadline() ) {
@@ -458,7 +461,7 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
             }
         }
     }
-    if( miss->has_target() ) {
+    if( !meeting && miss->has_target() ) {
         // TODO: target does not contain a z-component, targets are assumed to be on z=0
         draw_location( _( "Target:" ), miss->get_target() );
     }
@@ -466,6 +469,19 @@ void mission_ui_impl::draw_selected_description( std::vector<mission *> missions
     // If dimension isn't the default one
     if( mission_dimension != dimension_world_default ) {
         draw_label_with_value( _( "Dimension:" ), mission_dimension.str() );
+    }
+    if( meeting ) {
+        ImGui::Spacing();
+        ImGui::TextUnformatted( meeting->transcript.empty() ? _( "Saved exchange" ) : _( "Transcript" ) );
+        ImGui::PushID( miss->get_id() );
+        if( ImGui::BeginChild( "##radio_mission_transcript", ImVec2( 0.0f, 0.0f ), ImGuiChildFlags_Borders ) ) {
+            ImGui::TextWrapped( "%s", meeting->describe_transcript().c_str() );
+            if( s != cataimgui::scroll::none ) {
+                cataimgui::set_scroll( s );
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopID();
     }
 }
 

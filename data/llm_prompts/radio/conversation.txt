@@ -2,14 +2,9 @@ Situation
 channel: {{channel}}
 caller known to you as: {{known_caller}}
 player utterance present: {{has_utterance}}
-latest transmission: {{utterance}}
-{{audible_address_line}}
-
-Earlier radio calls and recent dialogue you heard, oldest first
-{{shared_radio_history}}
 
 your_name: {{npc_name}}
-your_profession: {{profession}}
+{{profession_line}}
 {{tone_line}}
 {{example_expression_line}}
 your_state[0-10]: {{state}}
@@ -55,20 +50,5 @@ together on air and decide about recruitment in person.
 On later calls, remember what each of you said. Explain any change to your
 request. Promised goods count as delivered only after a handoff.
 
-When you’re ready to suggest a meeting, name a familiar neutral public
-landmark in ordinary speech. Use a nearby town or landmark if it helps
-distinguish the place. If two places fit, or you don’t recognize the place,
-ask the caller for a shared reference.
-
-Use the private command to lock in a meeting offer for the deterministic
-part of the game. Keep the map letter out of your spoken reply. Send the
-command once for the same terms. If the caller will bring goods, use
-digits for quantities and leave out units.
-Replace <key> with the matching map letter.
-
-With goods:
-Hell, I’m hungry enough to risk it. I’ll meet you at the campground for the eggs and water. |propose_meeting=<key>;3 eggs;5 water
-
-Without goods:
-Yeah, I’ll meet you there. I could stand to hear a voice without all this static. |propose_meeting=<key>
+{{meeting_instructions}}
 </System>

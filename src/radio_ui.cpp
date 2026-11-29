@@ -215,10 +215,7 @@ class radio_chat : public cataimgui::window
 
     private:
         enum class footer_button : int { map, agree };
-        struct message {
-            std::string text;
-            bool from_player;
-        };
+        using message = radio_meeting::transcript_line;
         static constexpr ImVec4 focus_color = ImVec4( 0.88f, 0.68f, 0.25f, 1.0f );
         static constexpr ImVec4 selection_color = ImVec4( 1.0f, 0.82f, 0.34f, 1.0f );
         input_context ctxt{ "RADIO_CHAT", keyboard_mode::keychar };
@@ -232,7 +229,6 @@ class radio_chat : public cataimgui::window
         character_id human_speaker;
         size_t first_heard = 0;
         std::future<radio_dialogue::reply> human_reply;
-        std::optional<std::string> repair_fallback;
         std::optional<radio_meeting::offer> pending_offer;
         bool human_no_reply = false;
         std::string draft;
@@ -314,11 +310,10 @@ class radio_chat : public cataimgui::window
             if( !speaker ) {
                 return;
             }
-            std::string history;
+            std::vector<radio_dialogue::turn> history;
             for( size_t i = first_heard; i < transcript.size(); ++i ) {
                 const message &line = transcript[i];
-                history += line.from_player ? "Unknown caller: " : "You: ";
-                history += line.text + '\n';
+                history.push_back( { line.from_player, line.text } );
             }
             human_reply = radio_dialogue::request_reply( *speaker, human_contact->role, frequency,
                           draft, history );
@@ -331,20 +326,19 @@ class radio_chat : public cataimgui::window
                 radio_dialogue::reply reply = human_reply.get();
                 if( npc *speaker = radio_contacts::find_speaker( *human_contact, source, frequency,
                                     human_speaker ) ) {
-                    speech = radio_meeting::update_offer( std::move( reply.checked ), pending_offer );
-                    if( repair_fallback ) {
-                        if( !pending_offer ) {
-                            speech = std::move( *repair_fallback );
-                        }
-                    } else if( !pending_offer && reply.repair ) {
-                        repair_fallback = std::move( speech );
-                        human_reply = radio_dialogue::request_offer_repair( *speaker, std::move( *reply.repair ) );
+                    radio_dialogue::resolve_meeting_reply( reply );
+                    if( reply.meeting ) {
+                        const std::string previous = pending_offer ?
+                                                     pending_offer->describe_exchange() + "\n" +
+                                                     pending_offer->describe_goods() : "";
+                        human_reply = radio_dialogue::request_meeting( *speaker, std::move( *reply.meeting ),
+                                      previous );
                         return;
                     }
+                    speech = radio_meeting::update_offer( std::move( reply.checked ), pending_offer );
                 } else {
                     pending_offer.reset();
                 }
-                repair_fallback.reset();
                 human_no_reply = speech.empty();
             } else if( reply_due && reply_clock::now() >= *reply_due ) {
                 reply_due.reset();
@@ -431,6 +425,13 @@ class radio_chat : public cataimgui::window
             }
         }
 
+        bool has_agreed_meeting() const {
+            const auto &active = get_avatar().get_active_missions();
+            return std::any_of( active.begin(), active.end(), [&]( const mission *quest ) {
+                return quest->get_npc_id() == human_speaker && quest->get_radio_meeting();
+            } );
+        }
+
         void activate( footer_button button ) {
             cataimgui::client::clear_text_focus();
             if( button == footer_button::map ) {
@@ -440,18 +441,12 @@ class radio_chat : public cataimgui::window
             } else if( awaiting_reply() ) {
                 popup( _( "Wait for the reply before agreeing." ) );
             } else if( !pending_offer || !human_contact ) {
-                const auto active = get_avatar().get_active_missions();
-                const bool agreed = std::any_of( active.begin(), active.end(), [&]( const mission * quest ) {
-                    return quest->get_npc_id() == human_speaker && quest->get_radio_meeting();
-                } );
-                popup( agreed ? _( "You already agreed to a meeting with this voice. Check your journal." ) :
+                popup( has_agreed_meeting() ? _( "You already agreed to a meeting with this voice. Check your journal." ) :
                        _( "You have not agreed to a meeting yet." ) );
-            } else if( human_contact->role != radio_contacts::human_role::traveler ) {
-                popup( _( "You can't arrange a meeting with this contact yet." ) );
-            } else if( query_yn( _( "%s\n\n%s\n\nAgree to this meeting?" ),
-                                 pending_offer->describe_exchange(), pending_offer->describe_goods() ) ) {
+            } else if( query_yn( _( "%s\n\nAgree to this meeting?" ), pending_offer->describe_goods() ) ) {
+                pending_offer->transcript = transcript;
                 const radio_meeting::acceptance result = radio_meeting::accept(
-                            get_avatar(), *human_contact, human_speaker, frequency, *pending_offer );
+                            get_avatar(), *human_contact, human_speaker, frequency, std::move( *pending_offer ) );
                 pending_offer.reset();
                 switch( result ) {
                     case radio_meeting::acceptance::agreed:

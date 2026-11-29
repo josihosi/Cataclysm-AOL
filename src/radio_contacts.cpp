@@ -36,6 +36,8 @@ namespace
 {
 using radio_contacts::human_role;
 using radio_contacts::radio_range_omt;
+constexpr int sketch_cell_size = 3;
+constexpr int sketch_width = ( 2 * radio_range_omt + sketch_cell_size ) / sketch_cell_size;
 constexpr int radio_range_sm = radio_range_omt * coords::map_squares_per( coords::omt ) /
                                coords::map_squares_per( coords::sm );
 const itype_id itype_two_way_radio( "two_way_radio" );
@@ -216,6 +218,9 @@ npc *radio_contacts::find_speaker( const human_contact &contact, const tripoint_
                                   int channel, character_id current_speaker )
 {
     if( contact.role == human_role::traveler ) {
+        if( current_speaker.is_valid() && contact.traveler != current_speaker ) {
+            return nullptr;
+        }
         const auto traveler = overmap_buffer.find_npc( contact.traveler );
         const auto assigned = traveler ? saved_channel( *traveler ) : std::nullopt;
         return assigned && is_lone_traveler( *traveler ) && can_answer( *traveler ) &&
@@ -272,8 +277,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
         std::string label;
     };
 
-    constexpr int cell_size = 3;
-    constexpr int width = ( 2 * radio_range_omt + cell_size ) / cell_size;
+    constexpr int width = sketch_width;
     const auto in_sketch = []( const point & offset ) {
         return offset.x * offset.x + offset.y * offset.y <= radio_range_omt * radio_range_omt;
     };
@@ -281,7 +285,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
     std::array<std::array<sketch_cell, width>, width> sketch;
     const auto cell_at = [&]( const point_abs_omt &position ) -> sketch_cell & {
         const point offset = ( position - center ).raw() + point( radio_range_omt, radio_range_omt );
-        return sketch[offset.y / cell_size][offset.x / cell_size];
+        return sketch[offset.y / sketch_cell_size][offset.x / sketch_cell_size];
     };
     const point_abs_om first = project_to<coords::om>( center +
                                point( -radio_range_omt, -radio_range_omt ) );
@@ -289,7 +293,8 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
                               point( radio_range_omt, radio_range_omt ) );
     std::map<point_abs_om, const overmap *> regions;
     overmap_sketch result;
-    std::vector<sketch_place> &towns = result.towns;
+    result.first_tile = center - point( radio_range_omt, radio_range_omt );
+    std::vector<sketch_place> towns;
     for( int y = first.y(); y <= last.y(); ++y ) {
         for( int x = first.x(); x <= last.x(); ++x ) {
             const point_abs_om position( x, y );
@@ -395,8 +400,18 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
     }
 
     std::ostringstream out;
-    out << "North up. Radius 40 overmap tiles. One diagram cell spans 3 x 3 tiles.\n";
-    for( const auto &row : sketch ) {
+    out << "North up.\n";
+    std::ostringstream coordinate_map;
+    coordinate_map << "North up. Columns increase east. Rows increase south.\n";
+    for( int divisor : { 10, 1 } ) {
+        coordinate_map << "   ";
+        for( int x = 0; x < width; ++x ) {
+            coordinate_map << ( x + 1 ) / divisor % 10 << std::string( column_widths[x] - 1, ' ' );
+        }
+        coordinate_map << '\n';
+    }
+    for( int y = 0; y < width; ++y ) {
+        const auto &row = sketch[y];
         std::string line;
         for( size_t i = 0; i < row.size(); ++i ) {
             const sketch_cell &cell = row[i];
@@ -416,213 +431,81 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
             out << line.substr( 0, last_mark + 1 );
         }
         out << '\n';
+        coordinate_map << ( y < 9 ? "0" : "" ) << y + 1 << ' ' << line << '\n';
     }
-    out << "\nLegend\n"
-        << "@       Your position. The caller's position is unknown.\n";
+    std::ostringstream legend;
+    legend << "\nLegend\n"
+           << "@       Your position. The caller's position is unknown.\n";
     if( !towns.empty() ) {
-        out << "City centers\n";
+        legend << "City centers\n";
         for( size_t i = 0; i < towns.size(); ++i ) {
-            out << 'C' << i + 1 << "   " << towns[i].name << '\n';
+            legend << 'C' << i + 1 << "   " << towns[i].name << '\n';
         }
     }
-    out << ":       Urban area. Cities are dangerous.\n"
+    legend << ":       Urban area. Cities are dangerous.\n"
         << "-       East-west road.\n"
         << "|       North-south road.\n"
         << "+       Road bend, junction, or road segments sharing one cell.\n"
-        << "blank   Other or unshown terrain. The sketch does not establish a walkable route.\n"
+        << "blank   Open terrain, meadow, field.\n"
         << "\nFamiliar landmarks\n";
     if( keys.empty() ) {
-        out << "No known public meeting landmarks.\n";
+        legend << "No known public meeting landmarks.\n";
     }
     for( size_t i = 0; i < keys.size(); ++i ) {
-        out << static_cast<char>( 'A' + i ) << "   " << keys[i].place.name << '\n';
+        legend << static_cast<char>( 'A' + i ) << "   " << keys[i].place.name << '\n';
         result.landmarks.push_back( std::move( keys[i].place ) );
     }
-    result.text = out.str();
+    result.text = out.str() + legend.str();
+    result.coordinate_text = coordinate_map.str() + legend.str();
     return result;
 }
 
-namespace
-{
-// Pad phrases so a short name cannot match part of a different word.
-std::string place_words( const std::string &text )
-{
-    std::string words = " ";
-    const char *next = text.c_str();
-    int remaining = static_cast<int>( text.size() );
-    while( remaining > 0 ) {
-        const char *start = next;
-        const uint32_t ch = UTF8_getch( &next, &remaining );
-        if( ch < 128 && std::isalnum( static_cast<unsigned char>( ch ) ) ) {
-            words += static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
-        } else if( ch >= 128 && ch != 0x00a0 && ( ch < 0x2000 || ch > 0x206f ) ) {
-            words.append( start, next );
-        } else if( words.back() != ' ' ) {
-            words += ' ';
-        }
-    }
-    if( words.back() != ' ' ) {
-        words += ' ';
-    }
-    return words;
-}
-
-std::string landmark_words( const std::string &name )
-{
-    // The terrain legend can include qualifiers such as "bridgehead (ground)".
-    return place_words( name.substr( 0, name.find( '(' ) ) );
-}
-
-std::optional<point_abs_omt> resolve_meeting_place( const radio_contacts::overmap_sketch &sketch,
-        const std::string &speech, char key )
-{
-    using radio_contacts::sketch_place;
-    if( key < 'A' || static_cast<size_t>( key - 'A' ) >= sketch.landmarks.size() ) {
-        return std::nullopt;
-    }
-
-    struct named_place {
-        std::string words;
-        point_abs_omt position;
-    };
-    std::vector<named_place> landmarks;
-    std::vector<named_place> anchors;
-    for( const sketch_place &town : sketch.towns ) {
-        anchors.push_back( { place_words( town.name ), town.position } );
-    }
-    for( const sketch_place &landmark : sketch.landmarks ) {
-        landmarks.push_back( { landmark_words( landmark.name ), landmark.position } );
-        anchors.push_back( landmarks.back() );
-    }
-    std::stable_sort( anchors.begin(), anchors.end(),
-    []( const named_place & lhs, const named_place & rhs ) {
-        return lhs.words.size() > rhs.words.size();
-    } );
-    static const std::regex bearing(
-        R"(\b(north ?east|north ?west|south ?east|south ?west|north|south|east|west) (?:of|from) (?:(?:the )?town of |the )?)" );
-    static const std::map<std::string, direction> bearings = {
-        { "north", direction::NORTH }, { "northeast", direction::NORTHEAST },
-        { "east", direction::EAST }, { "southeast", direction::SOUTHEAST },
-        { "south", direction::SOUTH }, { "southwest", direction::SOUTHWEST },
-        { "west", direction::WEST }, { "northwest", direction::NORTHWEST }
-    };
-
-    const point_abs_omt claimed = sketch.landmarks[key - 'A'].position;
-    bool identified = false;
-    size_t start = 0;
-    while( start < speech.size() ) {
-        const size_t end = speech.find_first_of( ".!?;\n", start );
-        const std::string clause = place_words( speech.substr( start, end - start ) );
-        std::string destinations = clause;
-        std::vector<std::pair<point_abs_omt, direction>> references;
-        bool unresolved_reference = false;
-        for( auto it = std::sregex_iterator( clause.begin(), clause.end(), bearing );
-             it != std::sregex_iterator(); ++it ) {
-            const size_t anchor_start = it->position() + it->length() - 1;
-            const auto anchor = std::find_if( anchors.begin(), anchors.end(), [&]( const named_place & p ) {
-                return clause.compare( anchor_start, p.words.size(), p.words ) == 0;
-            } );
-            if( anchor == anchors.end() || std::any_of( std::next( anchor ), anchors.end(),
-            [&]( const named_place & p ) {
-                return p.words == anchor->words && p.position != anchor->position;
-            } ) ) {
-                unresolved_reference = true;
-                continue;
-            }
-            std::string direction_words = ( *it )[1].str();
-            direction_words.erase( std::remove( direction_words.begin(), direction_words.end(), ' ' ),
-                                   direction_words.end() );
-            references.emplace_back( anchor->position, bearings.at( direction_words ) );
-            destinations.replace( anchor_start, anchor->words.size(), anchor->words.size(), ' ' );
-        }
-
-        std::optional<point_abs_omt> match;
-        std::string destination_name;
-        for( const named_place &landmark : landmarks ) {
-            if( destinations.find( landmark.words ) == std::string::npos ) {
-                continue;
-            }
-            if( !destination_name.empty() && destination_name != landmark.words ) {
-                return std::nullopt;
-            }
-            destination_name = landmark.words;
-            if( std::any_of( references.begin(), references.end(), [&]( const auto & reference ) {
-                return direction_from( reference.first, landmark.position ) != reference.second;
-            } ) ) {
-                continue;
-            }
-            if( match && *match != landmark.position ) {
-                return std::nullopt;
-            }
-            match = landmark.position;
-        }
-        if( !destination_name.empty() ) {
-            if( unresolved_reference || !match || *match != claimed ) {
-                return std::nullopt;
-            }
-            identified = true;
-        }
-        if( end == std::string::npos ) {
-            break;
-        }
-        start = end + 1;
-    }
-    return identified ? std::optional<point_abs_omt>( claimed ) : std::nullopt;
-}
-} // namespace
-
 radio_contacts::checked_reply radio_contacts::check_meeting_reply( const overmap_sketch &sketch,
-        std::string speech, std::string_view private_suffix, const std::string &caller_message )
+        std::string speech, std::string_view proposal, const std::string &caller_message )
 {
-    static const std::regex spoken_key( R"(\b(?:[Tt]ile|[Ll]andmark|[Kk]ey) ["']?[A-Z]\b)" );
-    const auto ask_where = []() -> checked_reply {
-        return { _( "Which place do you mean? Can you name a nearby town or landmark?" ), {}, {}, true, {} };
-    };
-    static const std::regex command_only( R"(^\s*`?propose_meeting\b)", std::regex_constants::icase );
-    if( std::regex_search( speech, spoken_key ) || std::regex_search( speech, command_only ) ) {
-        return ask_where();
-    }
     const auto trim = []( std::string_view field ) {
         const size_t first = field.find_first_not_of( " \t\r\n" );
         return first == std::string_view::npos ? std::string_view{} :
                field.substr( first, field.find_last_not_of( " \t\r\n" ) - first + 1 );
     };
-    const size_t delimiter = private_suffix.find_first_of( "=:" );
-    if( place_words( std::string( trim( private_suffix.substr( 0, delimiter ) ) ) ) !=
-        " propose meeting " ) {
-        return { std::move( speech ), {}, {}, false, {} };
+    proposal = trim( proposal );
+    const size_t goods_start = proposal.find( ';' );
+    std::string_view destination = trim( proposal.substr( 0, goods_start ) );
+    if( destination.size() > 1 && destination.back() == '.' ) {
+        destination.remove_suffix( 1 );
     }
-    if( delimiter == std::string_view::npos || private_suffix[delimiter] != '=' ) {
-        return ask_where();
+    if( destination.size() >= 3 && ( ( destination.front() == destination.back() &&
+                                       ( destination.front() == '"' || destination.front() == '\'' ) ) ||
+                                     ( destination.front() == '[' && destination.back() == ']' ) ) ) {
+        destination = trim( destination.substr( 1, destination.size() - 2 ) );
     }
-    const std::string_view payload = private_suffix.substr( delimiter + 1 );
-    const size_t goods_start = payload.find( ';' );
-    std::string_view key = trim( payload.substr( 0, goods_start ) );
-    if( key.size() > 1 && key.back() == '.' ) {
-        key.remove_suffix( 1 );
-    }
-    if( key.size() == 3 && key.front() == key.back() && ( key.front() == '"' || key.front() == '\'' ) ) {
-        key = key.substr( 1, 1 );
-    }
-    if( key.size() == 1 && !speech.empty() ) {
-        const char letter = static_cast<char>( std::toupper( static_cast<unsigned char>( key.front() ) ) );
-        const std::string goods( goods_start == std::string_view::npos ?
-                                 std::string_view{} : payload.substr( goods_start ) );
-        if( const auto tile = resolve_meeting_place( sketch, speech, letter ) ) {
-            return { std::move( speech ), tile, goods, true, {} };
+
+    std::optional<point_abs_omt> tile;
+    if( destination.size() == 1 ) {
+        const int index = std::toupper( static_cast<unsigned char>( destination.front() ) ) - 'A';
+        if( index >= 0 && static_cast<size_t>( index ) < sketch.landmarks.size() ) {
+            tile = sketch.landmarks[index].position;
         }
-        // An acceptance can refer to the place the caller just named.
-        static const std::regex referring_back(
-            R"(\b(?:(?:i ll|i will|we ll|we will|i can|we can|let s) meet(?: you)?|i ll see you) there\b)" );
-        const std::string words = place_words( speech );
-        if( std::regex_search( words, referring_back ) &&
-            std::none_of( sketch.landmarks.begin(), sketch.landmarks.end(), [&]( const sketch_place & p ) {
-                return words.find( landmark_words( p.name ) ) != std::string::npos;
-            } ) ) {
-            if( const auto tile = resolve_meeting_place( sketch, caller_message, letter ) ) {
-                return { std::move( speech ), tile, goods, true, caller_message };
+    } else {
+        if( destination.size() > 2 && destination.front() == '(' && destination.back() == ')' ) {
+            destination = destination.substr( 1, destination.size() - 2 );
+        }
+        static const std::regex coordinates( R"(^[ \t]*([0-9]{1,2})[ \t]*,[ \t]*([0-9]{1,2})[ \t]*$)" );
+        std::match_results<std::string_view::const_iterator> match;
+        if( std::regex_match( destination.begin(), destination.end(), match, coordinates ) ) {
+            const int column = std::stoi( match[1].str() );
+            const int row = std::stoi( match[2].str() );
+            if( column >= 1 && column <= sketch_width && row >= 1 && row <= sketch_width ) {
+                const point offset( ( column - 1 ) * sketch_cell_size + sketch_cell_size / 2,
+                                    ( row - 1 ) * sketch_cell_size + sketch_cell_size / 2 );
+                tile = sketch.first_tile + offset;
             }
         }
     }
-    return ask_where();
+    if( !tile ) {
+        return { _( "Where exactly? Can you give me a nearby reference?" ), {}, {}, true, {} };
+    }
+    return { std::move( speech ), tile,
+             goods_start == std::string_view::npos ? std::string{} :
+             std::string( proposal.substr( goods_start ) ), true, caller_message };
 }

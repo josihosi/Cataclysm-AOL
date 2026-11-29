@@ -95,6 +95,7 @@
 #include "semantic_surface.h"
 #include "simple_pathfinding.h"
 #include "skill.h"
+#include "spoken_quantity.h"
 #include "stomach.h"
 #include "string_formatter.h"
 #include "translation.h"
@@ -2440,18 +2441,6 @@ static void strip_camp_request_articles( std::string &text )
     }
 }
 
-static int parse_camp_count_word( std::string_view token )
-{
-    static const std::vector<std::pair<std::string_view, int>> word_numbers = {
-        { "one", 1 }, { "two", 2 },   { "three", 3 }, { "four", 4 }, { "five", 5 },
-        { "six", 6 }, { "seven", 7 }, { "eight", 8 }, { "nine", 9 }, { "ten", 10 }
-    };
-    const auto it = std::find_if( word_numbers.begin(), word_numbers.end(), [&]( const auto & entry ) {
-        return entry.first == token;
-    } );
-    return it == word_numbers.end() ? 0 : it->second;
-}
-
 static void strip_camp_request_polite_prefixes( std::string &text )
 {
     while( consume_camp_request_prefix( text, "please " ) ||
@@ -2952,7 +2941,7 @@ static std::optional<parsed_camp_craft_order> parse_camp_craft_order_payload( st
         count = std::max( std::stoi( first_token ), 1 );
         consumed_count = true;
     } else {
-        const int parsed_count = parse_camp_count_word( first_token );
+        const int parsed_count = parse_spoken_count_word( first_token );
         if( parsed_count > 0 ) {
             count = parsed_count;
             consumed_count = true;

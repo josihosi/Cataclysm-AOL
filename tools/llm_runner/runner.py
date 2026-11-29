@@ -272,7 +272,18 @@ def get_npu_metrics() -> Dict[str, Any]:
 
 
 def read_request(line: str) -> Dict[str, Any]:
-    return sanitize_jsonish(json.loads(line))
+    request = sanitize_jsonish(json.loads(line))
+    if "messages" in request:
+        messages = request["messages"]
+        if not isinstance(messages, list) or not messages or any(
+            not isinstance(message, dict)
+            or message.get("role") not in ("system", "user", "assistant")
+            or not isinstance(message.get("content"), str)
+            or not message["content"].strip()
+            for message in messages
+        ):
+            raise ValueError("Invalid chat messages")
+    return request
 
 
 def request_event(log_fp, event: str, payload: Dict[str, Any]) -> None:
@@ -326,12 +337,12 @@ def openvino_generation_config(pipe, *, temperature: Optional[float] = None,
     return config
 
 
-def generate_openvino_text(pipe, prompt: str, config):
+def generate_openvino_text(pipe, prompt: str, config, messages=None):
     import openvino_genai as ov_genai
 
+    inputs = ov_genai.ChatHistory(messages) if messages else prompt
     if isinstance(pipe, getattr(ov_genai, "VLMPipeline", ())):
-        inputs = prompt
-        if prompt.startswith("Situation\nchannel: "):
+        if not messages and prompt.startswith("Situation\nchannel: "):
             context, separator, instructions = prompt.rstrip().rpartition("\n<System>\n")
             if separator and instructions.endswith("</System>"):
                 inputs = ov_genai.ChatHistory()
@@ -339,7 +350,10 @@ def generate_openvino_text(pipe, prompt: str, config):
                 inputs.append({"role": "user", "content": context.rstrip()})
         result = pipe.generate(inputs, images=[], generation_config=config)
         return result.texts[0] if result.texts else ""
-    return pipe.generate(prompt, config)
+    result = pipe.generate(inputs, config)
+    if messages:
+        return result.texts[0] if result.texts else ""
+    return result
 
 
 def _response_field(value: Any, name: str, default: Any = None) -> Any:
@@ -424,10 +438,11 @@ def handle_request(
         config = openvino_generation_config(pipe, temperature=temperature, top_p=top_p,
                                              repetition_penalty=repetition_penalty)
         try:
-            result = generate_openvino_text(pipe, prompt, config)
+            result = generate_openvino_text(pipe, prompt, config, request.get("messages"))
         except TypeError as exc:
             log_line(log_fp, f"generate params unsupported, retrying without sampling args: {exc}")
-            result = generate_openvino_text(pipe, prompt, openvino_generation_config(pipe))
+            result = generate_openvino_text(pipe, prompt, openvino_generation_config(pipe),
+                                            request.get("messages"))
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
         text = "" if result is None else strip_think_tags(str(result))
         text = sanitize_text(text)
@@ -525,11 +540,12 @@ def run_openvino_self_test(args: argparse.Namespace, log_fp: Optional[TextIO]) -
 
 
 def ollama_generate_request(ollama_url: str, model: str, prompt: str, temperature: float,
-                            *, think: Optional[bool]) -> Dict[str, Any]:
+                            *, think: Optional[bool], messages=None,
+                            repetition_penalty=None) -> Dict[str, Any]:
     """Send one generation request; None preserves omission of the think field."""
     payload = {
         "model": model,
-        "prompt": prompt,
+        "messages" if messages else "prompt": messages or prompt,
         "stream": False,
     }
     if think is not None:
@@ -538,7 +554,9 @@ def ollama_generate_request(ollama_url: str, model: str, prompt: str, temperatur
         "temperature": float(temperature),
         "num_predict": -1,  # Ollama's supported generate-until-stop setting.
     }
-    url = ollama_url.rstrip("/") + "/api/generate"
+    if repetition_penalty is not None:
+        payload["options"]["repeat_penalty"] = repetition_penalty
+    url = ollama_url.rstrip("/") + ("/api/chat" if messages else "/api/generate")
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=600) as resp:
@@ -569,7 +587,9 @@ def ollama_unload(ollama_url: str, model: str, log_fp: Optional[TextIO]) -> None
 
 def ollama_final_text(response: Dict[str, Any]) -> str:
     # The structured thinking field is never an alternate final-text source.
-    return strip_think_tags(sanitize_text(response.get("response", "")))
+    message = response.get("message")
+    text = message.get("content", "") if isinstance(message, dict) else response.get("response", "")
+    return strip_think_tags(sanitize_text(text))
 
 
 def run_ollama_self_test(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
@@ -846,7 +866,12 @@ def run_ollama_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
 
         start_time = time.perf_counter()
         try:
-            response = ollama_generate(args.ollama_url, model, prompt, temperature)
+            if request.get("messages"):
+                response = ollama_generate_request(
+                    args.ollama_url, model, prompt, temperature, think=False,
+                    messages=request["messages"], repetition_penalty=request.get("repetition_penalty"))
+            else:
+                response = ollama_generate(args.ollama_url, model, prompt, temperature)
             log_line(log_fp, "ollama response metadata: " + json.dumps(ollama_response_diagnostics(response)))
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
             text = ollama_final_text(response)
@@ -930,7 +955,7 @@ def run_api_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
             completion_kwargs: Dict[str, Any] = {
                 "model": model,
                 "provider": provider,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": request.get("messages") or [{"role": "user", "content": prompt}],
                 "api_key": api_key,
             }
             settings, unsupported = api_generation_settings(request)

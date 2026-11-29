@@ -22,6 +22,49 @@ import runner
 
 
 class RunnerFinalResponseTest(unittest.TestCase):
+    def test_radio_turns_are_preserved_by_all_three_backends(self):
+        turns = [
+            {"role": "user", "content": "Radio check."},
+            {"role": "assistant", "content": "Dean here."},
+            {"role": "user", "content": "Can you meet at the trailhead?"},
+        ]
+        request = {"request_id": "radio", "prompt": "Readable radio log", "messages": turns}
+        incoming = json.dumps(request)
+        completion = unittest.mock.Mock(return_value={"choices": [
+            {"message": {"content": "I'll meet you there."}},
+        ]})
+        args = argparse.Namespace(api_provider="openai", api_model="fixture", api_key_env="",
+                                  ollama_model="fixture", ollama_url="http://127.0.0.1:11434")
+        with patch.dict(sys.modules, {"any_llm": SimpleNamespace(completion=completion)}), \
+             patch.object(sys, "stdin", io.StringIO(incoming)), patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(runner.run_api_mode(args, None), 0)
+        self.assertEqual(completion.call_args.kwargs["messages"], turns)
+        self.assertNotIn("max_tokens", completion.call_args.kwargs)
+
+        http_reply = unittest.mock.MagicMock()
+        http_reply.__enter__.return_value.read.return_value = json.dumps({
+            "message": {"content": "I'll meet you there."},
+        }).encode()
+        outgoing = io.StringIO()
+        with patch.object(runner.urllib.request, "urlopen", return_value=http_reply) as urlopen, \
+             patch.object(sys, "stdin", io.StringIO(incoming)), patch.object(sys, "stdout", outgoing):
+            self.assertEqual(runner.run_ollama_mode(args, None), 0)
+        sent = urlopen.call_args.args[0]
+        self.assertTrue(sent.full_url.endswith("/api/chat"))
+        self.assertEqual(json.loads(sent.data)["messages"], turns)
+        self.assertEqual(json.loads(sent.data)["options"]["num_predict"], -1)
+        self.assertEqual(json.loads(outgoing.getvalue())["text"], "I'll meet you there.")
+
+        class VisualPipeline:
+            generate = unittest.mock.Mock(return_value=SimpleNamespace(texts=["I'll meet you there."]))
+
+        with patch.dict(sys.modules, {"openvino_genai": SimpleNamespace(
+                VLMPipeline=VisualPipeline, ChatHistory=list)}):
+            pipe = VisualPipeline()
+            self.assertEqual(runner.generate_openvino_text(pipe, request["prompt"], None, turns),
+                             "I'll meet you there.")
+        self.assertEqual(pipe.generate.call_args.args, (turns,))
+
     def test_openvino_split_model_uses_the_text_only_vlm_generate_route(self):
         config = object()
 

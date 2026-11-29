@@ -62,19 +62,18 @@ radio/cannibal.txt. The game seeds missing files under config/llm_prompts/radio
 and reads edits on the next transmission.
 
 Keep the following slots in conversation.txt:
-- Call context: {{channel}}, {{known_caller}}, {{has_utterance}}, {{utterance}},
-  {{audible_address_line}}, {{shared_radio_history}}
-- Character: {{npc_name}}, {{profession}}, {{tone_line}},
+- Call context: {{channel}}, {{known_caller}}, {{has_utterance}}
+- Character: {{npc_name}}, {{profession_line}}, {{tone_line}},
   {{example_expression_line}}, {{state}}, {{emotions}}, {{personality}}, {{opinion}}
 - Equipment: {{wielded}}, {{weapons}}, {{bandage_possible}}, {{inventory}}
 - World: {{season}}, {{weather}}, {{agreed_mission_and_outcome}}, {{radio_overmap}}
-- Instructions: {{private_radio_role}}
+- Instructions: {{private_radio_role}}, {{meeting_instructions}}
 
-The reply starts with audible speech. The optional private proposal format is
-|propose_meeting=KEY[;positive numeral ITEM ...]. Use one semicolon field per
-item and liters for water. A key alone means the caller brings nothing. The
-current radio chat displays the speech before the pipe. Proposal execution and
-saved meeting state come in a later step.
+A radio reply can append the bare | propose_meeting trigger after the speech.
+The focused request gets the recent exchange and coordinate map. It returns
+a landmark letter or (column,row), followed by an optional list of goods.
+Use one semicolon field per item with positive quantities and omit units.
+The caller reviews and can accept the offer in the radio UI.
 
 Tips
 ----

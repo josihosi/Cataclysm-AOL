@@ -46,13 +46,13 @@ struct sketch_place {
 
 struct overmap_sketch {
     std::string text;
-    std::vector<sketch_place> towns;
+    std::string coordinate_text;
+    point_abs_omt first_tile = point_abs_omt::zero;
     // The legend assigns A, B, ... in this order.
     std::vector<sketch_place> landmarks;
 };
 
 overmap_sketch familiar_overmap( const tripoint_abs_omt &speaker );
-
 struct checked_reply {
     std::string speech;
     std::optional<point_abs_omt> meeting_tile;
@@ -62,7 +62,7 @@ struct checked_reply {
 };
 
 checked_reply check_meeting_reply( const overmap_sketch &sketch, std::string speech,
-                                   std::string_view private_suffix, const std::string &caller_message );
+                                   std::string_view proposal, const std::string &caller_message );
 } // namespace radio_contacts
 
 #endif // CATA_SRC_RADIO_CONTACTS_H

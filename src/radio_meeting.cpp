@@ -19,6 +19,7 @@
 #include "point.h"
 #include "radio_contacts.h"
 #include "simple_pathfinding.h"
+#include "spoken_quantity.h"
 #include "string_formatter.h"
 #include "translations.h"
 #include "vitamin.h"
@@ -123,11 +124,15 @@ std::optional<int> parse_amount( std::string_view text, int decimal_places )
 {
     const auto dot = text.find( '.' );
     const std::string_view whole = text.substr( 0, dot );
-    int amount = 0;
-    const auto result = std::from_chars( whole.data(), whole.data() + whole.size(), amount );
-    if( whole.empty() || result.ec != std::errc() || result.ptr != whole.data() + whole.size() ||
-        whole.front() < '0' || whole.front() > '9' ) {
-        return std::nullopt;
+    int amount = parse_spoken_count_word( text );
+    if( amount == 0 ) {
+        if( whole.empty() || whole.front() < '0' || whole.front() > '9' ) {
+            return std::nullopt;
+        }
+        const auto result = std::from_chars( whole.data(), whole.data() + whole.size(), amount );
+        if( result.ec != std::errc() || result.ptr != whole.data() + whole.size() ) {
+            return std::nullopt;
+        }
     }
     if( dot != std::string_view::npos && dot + 1 == text.size() ) {
         return std::nullopt;
@@ -244,7 +249,7 @@ std::string radio_meeting::update_offer( radio_contacts::checked_reply reply,
     if( reply.meeting_tile ) {
         if( auto goods = parse_goods( reply.goods ) ) {
             pending = offer{ tripoint_abs_omt( *reply.meeting_tile, 0 ), tripoint_abs_omt::invalid,
-                             reply.speech, std::move( reply.caller_reference ), std::move( *goods ) };
+                             reply.speech, std::move( reply.caller_reference ), std::move( *goods ), {} };
         } else {
             reply.speech += '\n';
             reply.speech += _( "Can you confirm exactly what you'd bring and how much?" );
@@ -290,6 +295,35 @@ std::string radio_meeting::offer::describe_exchange() const
     return text + string_format( _( "On the radio: “%s”" ), transmission );
 }
 
+std::string radio_meeting::offer::describe_transcript() const
+{
+    if( transcript.empty() ) {
+        return describe_exchange();
+    }
+    std::string text;
+    for( const transcript_line &line : transcript ) {
+        if( !text.empty() ) {
+            text += "\n\n";
+        }
+        text += string_format( line.from_player ? _( "You: %s" ) : _( "Voice: %s" ), line.text );
+    }
+    return text;
+}
+
+void radio_meeting::transcript_line::serialize( JsonOut &json ) const
+{
+    json.start_object();
+    json.member( "text", text );
+    json.member( "from_player", from_player );
+    json.end_object();
+}
+
+void radio_meeting::transcript_line::deserialize( const JsonObject &json )
+{
+    json.read( "text", text );
+    json.read( "from_player", from_player );
+}
+
 void radio_meeting::term::serialize( JsonOut &json ) const
 {
     json.start_object();
@@ -318,6 +352,9 @@ void radio_meeting::offer::serialize( JsonOut &json ) const
     json.member( "transmission", transmission );
     json.member( "caller_reference", caller_reference );
     json.member( "goods", goods );
+    if( !transcript.empty() ) {
+        json.member( "transcript", transcript );
+    }
     json.end_object();
 }
 
@@ -328,14 +365,14 @@ void radio_meeting::offer::deserialize( const JsonObject &json )
     json.read( "transmission", transmission );
     json.read( "caller_reference", caller_reference );
     json.read( "goods", goods );
+    json.read( "transcript", transcript );
 }
 
 radio_meeting::acceptance radio_meeting::accept( avatar &player,
         const radio_contacts::human_contact &contact, const character_id &speaker_id,
         int channel, offer proposal )
 {
-    if( contact.role != radio_contacts::human_role::traveler || !player.getID().is_valid() ||
-        !speaker_id.is_valid() || contact.traveler != speaker_id || proposal.landmark.is_invalid() ) {
+    if( !player.getID().is_valid() || !speaker_id.is_valid() || proposal.landmark.is_invalid() ) {
         return acceptance::unavailable;
     }
     npc *speaker = radio_contacts::find_speaker( contact, player.pos_abs_omt(), channel, speaker_id );

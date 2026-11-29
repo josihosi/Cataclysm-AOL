@@ -29,6 +29,7 @@
 #include <optional>
 #include <queue>
 #include <ratio>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -298,11 +299,12 @@ struct llm_intent_request {
     character_id npc_id;
     std::string npc_name;
     std::string prompt;
+    std::vector<std::pair<std::string, std::string>> messages;
     std::string snapshot;
     std::optional<std::promise<radio_dialogue::reply>> radio_reply;
     radio_contacts::overmap_sketch radio_sketch;
     std::string radio_caller_message;
-    std::optional<radio_dialogue::offer_repair> radio_repair;
+    std::optional<radio_dialogue::meeting_request> radio_meeting;
     // Local backend defaults; the API runner uses provider-default sampling.
     float temperature = 0.6f;
     float top_p = 0.9f;
@@ -2564,8 +2566,7 @@ std::string radio_weather( const npc &speaker )
 }
 
 std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, int channel,
-                                const std::string &utterance, const std::string &heard_history,
-                                const radio_contacts::overmap_sketch &sketch )
+                                const std::string &utterance, const radio_contacts::overmap_sketch &sketch )
 {
     constexpr const char *conversation_file = "radio/conversation.txt";
     constexpr const char *traveler_file = "radio/traveler.txt";
@@ -2582,9 +2583,8 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
             role_file = cannibal_file;
             break;
     }
-    const std::string common = llm_prompt_templates::load( conversation_file, "", {
-        "{{channel}}", "{{known_caller}}", "{{has_utterance}}", "{{utterance}}",
-        "{{audible_address_line}}", "{{shared_radio_history}}", "{{npc_name}}", "{{profession}}",
+    std::string common = llm_prompt_templates::load( conversation_file, "", {
+        "{{channel}}", "{{known_caller}}", "{{has_utterance}}", "{{npc_name}}",
         "{{tone_line}}", "{{example_expression_line}}", "{{state}}", "{{emotions}}",
         "{{personality}}", "{{opinion}}", "{{wielded}}", "{{weapons}}", "{{bandage_possible}}",
         "{{inventory}}", "{{season}}", "{{weather}}", "{{agreed_mission_and_outcome}}",
@@ -2594,6 +2594,36 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
     if( common.empty() || private_role.empty() ) {
         llm_intent::log_event( "radio prompt missing or invalid" );
         return {};
+    }
+    static const std::string meeting_instructions =
+        "Discuss meeting places in ordinary speech. Keep private map letters and coordinates off the air.\n\n"
+        "If you're ready to make or update a meeting offer, append | propose_meeting to your spoken reply. "
+        "Put nothing after the command. For ordinary conversation, return only your spoken reply.\n\n"
+        "Examples:\n"
+        "Hell, I'm hungry enough to risk it. I'll meet you at the campground. | propose_meeting\n"
+        "Yeah, let's meet southeast of Hollis. | propose_meeting\n"
+        "Which tower do you mean?";
+    // Update the meeting instructions in older seeded templates while keeping their role and context.
+    if( common.find( "{{meeting_instructions}}" ) == std::string::npos ) {
+        size_t start = common.find( "\nWhen you’re ready to suggest a meeting, name a familiar neutral public" );
+        if( start == std::string::npos ) {
+            start = common.find( "\nUse the private command to lock in a meeting offer" );
+        }
+        const size_t close = common.find( "</System>", start == std::string::npos ? 0 : start );
+        if( close != std::string::npos ) {
+            common.replace( start == std::string::npos ? close : start,
+                            start == std::string::npos ? 0 : close - start,
+                            "\n{{meeting_instructions}}\n" );
+        } else {
+            common += "\n{{meeting_instructions}}\n";
+        }
+    }
+    const size_t old_footer = common.find( "\nEarlier radio calls and recent dialogue you heard, oldest first" );
+    if( old_footer != std::string::npos ) {
+        const size_t end = common.find( "{{utterance}}", old_footer );
+        if( end != std::string::npos ) {
+            common.erase( old_footer, end - old_footer + std::string_view( "{{utterance}}" ).size() );
+        }
     }
     const npc_dialogue_context context = describe_npc_dialogue( speaker );
     const bool has_utterance = !trim_copy( utterance ).empty();
@@ -2610,11 +2640,13 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
         { "{{channel}}", std::to_string( channel ) },
         { "{{known_caller}}", "unknown caller" },
         { "{{has_utterance}}", has_utterance ? "true" : "false" },
-        { "{{utterance}}", has_utterance ? sanitize_text( utterance ) : "(none)" },
-        { "{{audible_address_line}}", has_utterance ? "audible speaker: unknown caller; addressee: you" : "" },
-        { "{{shared_radio_history}}", heard_history.empty() ? "(none)" : heard_history },
+        { "{{utterance}}", "" },
+        { "{{audible_address_line}}", "" },
+        { "{{shared_radio_history}}", "" },
         { "{{npc_name}}", context.name },
-        { "{{profession}}", context.profession },
+        { "{{profession}}", context.profession == "no_past" ? "unknown" : context.profession },
+        { "{{profession_line}}", context.profession == "no_past" ? "" :
+          "your_profession: " + context.profession },
         { "{{tone_line}}", context.voice.background.empty() ? "" : "your_tone: " + context.voice.background },
         { "{{example_expression_line}}", context.voice.expression.empty() ? "" :
           "your_example_expression: " + context.voice.expression },
@@ -2630,7 +2662,8 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
         { "{{weather}}", radio_weather( speaker ) },
         { "{{agreed_mission_and_outcome}}", agreed_meeting },
         { "{{radio_overmap}}", sketch.text },
-        { "{{private_radio_role}}", private_role }
+        { "{{private_radio_role}}", private_role },
+        { "{{meeting_instructions}}", meeting_instructions }
     } );
 }
 
@@ -2902,6 +2935,17 @@ std::string build_ambient_prompt( const std::string &npc_name,
     jsout.start_object();
     jsout.member( "request_id", request.request_id );
     jsout.member( "prompt", request.prompt );
+    if( !request.messages.empty() ) {
+        jsout.member( "messages" );
+        jsout.start_array();
+        for( const auto &[role, content] : request.messages ) {
+            jsout.start_object();
+            jsout.member( "role", role );
+            jsout.member( "content", content );
+            jsout.end_object();
+        }
+        jsout.end_array();
+    }
     jsout.member( "snapshot", request.snapshot );
     jsout.member( "temperature", request.temperature );
     jsout.member( "top_p", request.top_p );
@@ -3907,27 +3951,29 @@ class llm_intent_manager
             queue_ambient_request( listener, player_utterance );
         }
 
-        std::future<radio_dialogue::reply> enqueue_radio_reply( npc &speaker, std::string prompt,
+        std::future<radio_dialogue::reply> enqueue_radio_reply( npc &speaker,
+                std::vector<std::pair<std::string, std::string>> messages,
                 radio_contacts::overmap_sketch sketch, std::string caller_message,
-                std::optional<radio_dialogue::offer_repair> repair = std::nullopt ) {
+                std::optional<radio_dialogue::meeting_request> meeting = std::nullopt ) {
             llm_intent_request req;
             req.radio_reply.emplace();
             auto result = req.radio_reply->get_future();
-            if( prompt.empty() ) {
+            if( messages.empty() ) {
                 req.radio_reply->set_value( {} );
                 return result;
             }
             req.request_id = next_request_id();
             req.npc_id = speaker.getID();
             req.npc_name = speaker.get_name();
-            req.prompt = std::move( prompt );
+            for( const auto &[role, content] : messages ) {
+                req.prompt += "<<< " + role + " >>>\n" + content + "\n";
+            }
+            req.messages = std::move( messages );
             req.radio_sketch = std::move( sketch );
             req.radio_caller_message = std::move( caller_message );
-            req.radio_repair = std::move( repair );
-            if( req.radio_repair ) {
-                req.temperature = 0.1f;
-            }
-            req.repetition_penalty = get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
+            req.radio_meeting = std::move( meeting );
+            req.repetition_penalty = get_option<std::string>( "LLM_INTENT_BACKEND" ) == "api" ?
+                                     1.0f : get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
             if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
                 append_llm_intent_log( string_format( "radio prompt %s (%s)\n%s\n\n",
                                                       req.npc_name, req.request_id, req.prompt ) );
@@ -4800,30 +4846,30 @@ void worker_loop()
                                                       response.ok ? response_log_payload( response ) :
                                                       response.error ) );
             }
-            if( response.ok ) {
+            if( req.radio_meeting ) {
+                radio_dialogue::reply reply;
+                reply.focused.emplace( radio_dialogue::focused_meeting_reply{
+                    std::move( *req.radio_meeting ),
+                    response.ok ? std::optional<std::string>( trim_copy( strip_think_output( response.text ) ) ) :
+                    std::nullopt
+                } );
+                req.radio_reply->set_value( std::move( reply ) );
+            } else if( response.ok ) {
                 const std::string raw = strip_wrapping_quotes( strip_think_output( response.text ) );
                 radio_dialogue::reply reply;
-                if( req.radio_repair ) {
-                    reply.checked = radio_dialogue::check_offer_repair( *req.radio_repair, raw );
-                } else {
-                    const std::string_view raw_view( raw );
-                    const size_t separator = raw_view.find( '|' );
-                    const std::string_view suffix = separator == std::string_view::npos ?
-                                                    std::string_view{} : raw_view.substr( separator + 1 );
-                    std::string speech = extract_speech_field( raw );
-                    reply.checked = radio_contacts::check_meeting_reply(
-                                        req.radio_sketch, speech, suffix, req.radio_caller_message );
-                    if( reply.checked.attempted_offer && !speech.empty() && !suffix.empty() &&
-                        !reply.checked.speech.empty() ) {
-                        reply.repair.emplace( radio_dialogue::offer_repair{
-                            std::move( req.radio_sketch ), std::move( req.radio_caller_message ),
-                            std::move( speech ), std::string( suffix )
-                        } );
+                reply.checked.speech = strip_wrapping_quotes( extract_speech_field( raw ) );
+                static const std::regex meeting_trigger( R"(\|[ \t]*propose[_ \t-]+meeting\b)",
+                        std::regex_constants::icase );
+                if( !reply.checked.speech.empty() && std::regex_search( raw, meeting_trigger ) ) {
+                    std::string history;
+                    for( size_t i = 1; i < req.messages.size(); ++i ) {
+                        const auto &[role, content] = req.messages[i];
+                        history += ( role == "user" ? "Caller: " : "NPC: " ) + content + '\n';
                     }
-                }
-                if( log_radio && reply.checked.meeting_tile ) {
-                    append_llm_intent_log( string_format( "radio meeting place (%s) at %s\n",
-                                                          req.request_id, reply.checked.meeting_tile->to_string() ) );
+                    reply.meeting.emplace( radio_dialogue::meeting_request{
+                        std::move( req.radio_sketch ), std::move( req.radio_caller_message ),
+                        reply.checked.speech, std::move( history ), {}, false
+                    } );
                 }
                 req.radio_reply->set_value( std::move( reply ) );
             } else {
@@ -5221,93 +5267,89 @@ tripoint_abs_ms resolve_move_target_for_test( const tripoint_abs_ms &origin,
 } // namespace llm_intent
 
 std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
-        radio_contacts::human_role role,
-        int channel, const std::string &utterance, const std::string &heard_history )
+        radio_contacts::human_role role, int channel, const std::string &utterance,
+        const std::vector<turn> &heard_history )
 {
     if( !llm_intent::enabled() ) {
         return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
     }
+    // TODO: If missing regions cut off useful landmarks, try generating only the overmap
+    // regions intersecting the speaker's 40-OMT sketch on the first human radio transmission.
+    // Measure the first-reply delay and keep scanning passive and the player's map unrevealed.
     radio_contacts::overmap_sketch sketch = radio_contacts::familiar_overmap( speaker.pos_abs_omt() );
-    std::string prompt = build_radio_prompt( speaker, role, channel, utterance, heard_history, sketch );
-    return get_manager().enqueue_radio_reply( speaker, std::move( prompt ), std::move( sketch ),
+    std::string prompt = build_radio_prompt( speaker, role, channel, utterance, sketch );
+    if( prompt.empty() ) {
+        return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
+    }
+
+    std::vector<std::pair<std::string, std::string>> messages;
+    messages.emplace_back( "system", std::move( prompt ) );
+    for( const turn &previous : heard_history ) {
+        messages.emplace_back( previous.from_player ? "user" : "assistant", previous.text );
+    }
+    messages.emplace_back( "user", sanitize_text( utterance ) );
+    return get_manager().enqueue_radio_reply( speaker, std::move( messages ), std::move( sketch ),
             utterance );
 }
 
-namespace
+std::future<radio_dialogue::reply> radio_dialogue::request_meeting( npc &speaker,
+        meeting_request meeting, const std::string &previous_offer )
 {
-// Ignore formatting between fields while preserving the requested words and quantities.
-std::optional<std::string> radio_offer_terms( std::string_view command )
-{
-    const size_t assignment = command.find_first_of( "=:" );
-    if( assignment == std::string_view::npos || command.find( '|' ) != std::string_view::npos ) {
-        return std::nullopt;
+    static const std::string instruction =
+        "Use the recent radio exchange and the map to write one private meeting offer.\n"
+        "Choose the place discussed. Return a landmark letter or a map coordinate (column,row).\n"
+        "Include any items and quantities the caller offered for this meeting. Use digits and no units. "
+        "Use the latest quantities if the offer changed. Leave out goods for a meeting without goods. "
+        "If goods are part of the offer but no quantity was agreed, return NEED_QUANTITY.\n"
+        "Return one line with no spoken dialogue. If you cannot identify the proposed place, return NO_OFFER.\n"
+        "Examples:\nB;3 eggs;4 water\nB\n(06,21)";
+    std::string context = "Map\n" + meeting.sketch.coordinate_text;
+    if( !previous_offer.empty() ) {
+        context += "\nPrevious offer:\n" + previous_offer + '\n';
     }
-    const std::string payload = trim_copy( command.substr( assignment + 1 ) );
-    const size_t key_end = payload.find_first_of( ";, \t\r\n" );
-    const std::string_view key = std::string_view( payload ).substr( 0, key_end );
-    const bool single_letter = key.size() == 1 && std::isalpha(
-                                   static_cast<unsigned char>( key.front() ) );
-    const bool wrapped_key = key.size() == 3 && ( ( key.front() == key.back() &&
-                             ( key.front() == '"' || key.front() == '\'' ) ) ||
-                             ( key.front() == '[' && key.back() == ']' ) );
-    if( !single_letter && !wrapped_key && key != "<key>" &&
-        !( key.size() == 2 && key.back() == '.' ) ) {
-        return std::nullopt;
-    }
-    std::string terms;
-    if( key_end != std::string::npos ) {
-        for( unsigned char ch : std::string_view( payload ).substr( key_end ) ) {
-            if( ch == ';' || ch == ',' || std::isspace( ch ) ) {
-                if( !terms.empty() && terms.back() != ' ' ) {
-                    terms += ' ';
-                }
-            } else {
-                terms += static_cast<char>( std::tolower( ch ) );
-            }
-        }
-    }
-    terms = trim_copy( terms );
-    return key_end != std::string::npos && terms.empty() ? std::nullopt :
-           std::optional<std::string>( std::move( terms ) );
-}
-} // namespace
-
-std::string radio_dialogue::offer_repair_prompt( const offer_repair &repair )
-{
-    return "Repair the private radio meeting command below. Output exactly one line "
-           "of the form |propose_meeting=KEY or |propose_meeting=KEY;3 eggs;5 water. "
-           "Use a landmark letter that matches the spoken exchange and the map. "
-           "Keep the original requested items and quantities. If the place or terms are unclear, "
-           "output NO_OFFER. Output only the command or NO_OFFER.\n\nCaller: " +
-           repair.caller_message + "\nSpoken reply: " + repair.spoken_reply +
-           "\nOriginal command: " + repair.original_command + "\n\n" + repair.sketch.text;
+    context += "\nRecent radio exchange, oldest first\n" + meeting.history +
+               "NPC: " + meeting.spoken_reply + meeting.retry_feedback;
+    return get_manager().enqueue_radio_reply( speaker, {
+        { "system", instruction }, { "user", std::move( context ) }
+    }, {}, {}, std::move( meeting ) );
 }
 
-radio_contacts::checked_reply radio_dialogue::check_offer_repair( const offer_repair &repair,
-        std::string_view text )
+void radio_dialogue::resolve_meeting_reply( reply &result )
 {
-    const std::string line = trim_copy( text );
-    std::string_view command( line );
-    if( !command.empty() && command.front() == '|' ) {
-        command.remove_prefix( 1 );
+    if( !result.focused ) {
+        return;
     }
-    const auto original_terms = radio_offer_terms( repair.original_command );
-    if( command.find_first_of( "\r\n" ) != std::string_view::npos || !original_terms ||
-        radio_offer_terms( command ) != original_terms ) {
-        return {};
+    focused_meeting_reply focused = std::move( *result.focused );
+    result.focused.reset();
+    meeting_request &meeting = focused.request;
+    const std::string proposal = focused.proposal.value_or( "" );
+    const bool single_line = proposal.find_first_of( "\r\n" ) == std::string::npos;
+    result.checked = radio_contacts::check_meeting_reply( meeting.sketch, meeting.spoken_reply,
+                     single_line ? proposal : "", meeting.caller_message );
+    const bool dropped_goods = meeting.retrying_goods && result.checked.meeting_tile &&
+                               result.checked.goods.empty();
+    if( proposal == "NEED_QUANTITY" || dropped_goods ) {
+        result.checked = { _( "How many can you bring?" ), {}, {}, true, {} };
+        return;
     }
-    radio_contacts::checked_reply checked = radio_contacts::check_meeting_reply(
-            repair.sketch, repair.spoken_reply, command, repair.caller_message );
-    return checked.meeting_tile ? std::move( checked ) : radio_contacts::checked_reply{};
-}
+    if( !focused.proposal || proposal == "NO_OFFER" || !meeting.retry_feedback.empty() ) {
+        return;
+    }
 
-std::future<radio_dialogue::reply> radio_dialogue::request_offer_repair( npc &speaker,
-        offer_repair repair )
-{
-    if( !llm_intent::enabled() || !radio_offer_terms( repair.original_command ) ) {
-        return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
+    std::string correction;
+    if( !single_line ) {
+        correction = "Return the offer on one line with no dialogue or Markdown.";
+    } else if( !result.checked.meeting_tile ) {
+        correction = "The destination did not resolve. Use a landmark letter from the map "
+                     "or a coordinate on the grid.";
+    } else if( !radio_meeting::parse_goods( result.checked.goods ) ) {
+        correction = "The goods could not be read. Keep the items and use the agreed "
+                     "positive quantity before each item name. If the exchange gives no "
+                     "quantity, return NEED_QUANTITY. Do not return a destination alone.";
+        meeting.retrying_goods = true;
     }
-    std::string prompt = offer_repair_prompt( repair );
-    return get_manager().enqueue_radio_reply( speaker, std::move( prompt ), {}, {},
-            std::move( repair ) );
+    if( !correction.empty() ) {
+        meeting.retry_feedback = "\n\nRejected offer:\n" + proposal + "\nParser feedback: " + correction;
+        result.meeting.emplace( std::move( meeting ) );
+    }
 }

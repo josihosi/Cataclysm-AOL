@@ -33,15 +33,25 @@ struct term {
     void deserialize( const JsonObject &json );
 };
 
+struct transcript_line {
+    std::string text;
+    bool from_player = false;
+
+    void serialize( JsonOut &json ) const;
+    void deserialize( const JsonObject &json );
+};
+
 struct offer {
     tripoint_abs_omt landmark = tripoint_abs_omt::invalid;
     tripoint_abs_omt waiting_tile = tripoint_abs_omt::invalid;
     std::string transmission;
     std::string caller_reference;
     std::vector<term> goods;
+    std::vector<transcript_line> transcript;
 
     std::string describe_goods() const;
     std::string describe_exchange() const;
+    std::string describe_transcript() const;
     void serialize( JsonOut &json ) const;
     void deserialize( const JsonObject &json );
 };
