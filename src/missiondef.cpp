@@ -133,9 +133,10 @@ bool mission_type::load( const JsonObject &jo, const std::string_view src )
 
     optional( jo, was_loaded, "origins", origins, enum_flags_reader<mission_origin> { "mission_origin" } );
 
-    if( std::any_of( origins.begin(), origins.end(), []( mission_origin origin ) {
-    return origin == ORIGIN_ANY_NPC || origin == ORIGIN_OPENER_NPC || origin == ORIGIN_SECONDARY;
-} ) ) {
+    const bool requires_dialogue = std::any_of( origins.begin(), origins.end(), []( mission_origin origin ) {
+        return origin == ORIGIN_ANY_NPC || origin == ORIGIN_OPENER_NPC || origin == ORIGIN_SECONDARY;
+    } );
+    if( requires_dialogue || jo.has_member( "dialogue" ) ) {
         JsonObject djo = jo.get_object( "dialogue" );
         // TODO: There should be a cleaner way to do it
         mandatory( djo, was_loaded, "describe", dialogue[ "describe" ] );
