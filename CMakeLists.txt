@@ -529,6 +529,7 @@ if (RELEASE)
         ${CMAKE_SOURCE_DIR}/README.md
         ${CMAKE_SOURCE_DIR}/LICENSE.txt
         ${CMAKE_SOURCE_DIR}/LICENSE-OFL-Terminus-Font.txt
+        ${CMAKE_SOURCE_DIR}/LICENSE-Apache-Robot-Font.txt
         ${CMAKE_SOURCE_DIR}/VERSION.txt
         TYPE DOC)
     if (TILES)

@@ -62,7 +62,8 @@ if ($SDL3 -and $staged.Count -eq 0) {
 mkdir bindist/lang
 cp -r lang/mo bindist/lang
 
-$extras = "data", "doc", "gfx", "LICENSE.txt", "LICENSE-OFL-Terminus-Font.txt", "README.md", "TechnicalTome.md", "VERSION.txt"
+$extras = "data", "doc", "gfx", "LICENSE.txt", "LICENSE-OFL-Terminus-Font.txt", "LICENSE-Apache-Robot-Font.txt",
+	"README.md", "TechnicalTome.md", "VERSION.txt"
 ForEach ($extra in $extras) {
 	cp -r $extra bindist
 }

@@ -2,7 +2,9 @@ Cataclysm is licensed under the Creative Commons Attribution-ShareAlike 3.0 Unpo
 
 --------------------------------------------------------------------------------
 
-GNU Unifont (data/font/unifont.ttf) is licensed under SIL Open Font License version 1.1 and GNU General Public License v2+ with the GNU font embedding exception. Visit http://unifoundry.com/LICENSE.txt for details.
+GNU Unifont 15.0.06 (data/font/unifont.ttf) is distributed under the SIL Open Font License, version 1.1. See data/font/LICENSE-Unifont-OFL.txt and https://ftp.gnu.org/gnu/unifont/unifont-15.0.06/.
+
+The GNU Unifont 12.0.01 font in the earlier C-AOL v2.0.0 packages is licensed under GNU GPL version 2 or later with the GNU Font Embedding Exception. Its source archive and license are available at https://ftp.gnu.org/gnu/unifont/unifont-12.0.01/.
 
 --------------------------------------------------------------------------------
 
@@ -14,7 +16,9 @@ Vecterminus Font (data/font/VecTerminus12Medium.otf) is licensed under the SIL O
 
 --------------------------------------------------------------------------------
 
-Robot font (data/font/Roboto-Medium.tt) is licensed under the Apache License, version 2.0 (see LICENSE-Apache-Roboto-Font.txt).
+Roboto (data/font/Roboto-Medium.ttf) is licensed under the Apache License, version 2.0 (see LICENSE-Apache-Roboto-Font.txt).
+
+Additional bundled library notices are in data/credits/third-party/. Release builds also include the notices accompanying downloaded artwork and sound in their respective asset directories.
 
 --------------------------------------------------------------------------------
 

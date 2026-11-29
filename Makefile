@@ -584,7 +584,8 @@ CXXFLAGS += $(WARNINGS) $(DEBUG) $(DEBUGSYMS) $(PROFILE) $(OTHERS)
 TOOL_CXXFLAGS = -DCATA_IN_TOOL
 DEFINES += -DZSTD_STATIC_LINKING_ONLY -DZSTD_DISABLE_ASM -DFMT_USE_LOCALE=0
 
-BINDIST_EXTRAS += README.md data doc LICENSE.txt LICENSE-OFL-Terminus-Font.txt VERSION.txt $(JSON_FORMATTER_BIN)
+PROJECT_NOTICE_FILES = LICENSE.txt LICENSE-OFL-Terminus-Font.txt LICENSE-Apache-Robot-Font.txt
+BINDIST_EXTRAS += README.md data doc $(PROJECT_NOTICE_FILES) VERSION.txt $(JSON_FORMATTER_BIN)
 BINDIST_EXTRAS += TechnicalTome.md
 BINDIST    = $(BUILD_PREFIX)cataclysmdda-$(VERSION).tar.gz
 W32BINDIST = $(BUILD_PREFIX)cataclysmdda-$(VERSION).zip
@@ -1458,7 +1459,7 @@ ifeq ($(SDL3), 1)
 	cp -R --no-preserve=ownership data/shaders $(DATA_PREFIX)
 endif
 	install --mode=644 data/changelog.txt data/cataicon.ico data/fontdata.json \
-                   LICENSE.txt LICENSE-OFL-Terminus-Font.txt -t $(DATA_PREFIX)
+                   $(PROJECT_NOTICE_FILES) -t $(DATA_PREFIX)
 ifdef LANGUAGES
 	$(MAKE) -C lang install
 endif
@@ -1495,7 +1496,7 @@ ifeq ($(SDL3), 1)
 	cp -R --no-preserve=ownership data/shaders $(DATA_PREFIX)
 endif
 	install --mode=644 data/changelog.txt data/cataicon.ico data/fontdata.json \
-                   LICENSE.txt LICENSE-OFL-Terminus-Font.txt -t $(DATA_PREFIX)
+                   $(PROJECT_NOTICE_FILES) -t $(DATA_PREFIX)
 ifdef LANGUAGES
 	$(MAKE) -C lang install
 endif
@@ -1537,8 +1538,7 @@ endif
 	cp README.md $(APPRESOURCESDIR)/
 	cp TechnicalTome.md $(APPRESOURCESDIR)/
 	cp VERSION.txt $(APPRESOURCESDIR)/
-	cp LICENSE.txt $(APPRESOURCESDIR)/
-	cp LICENSE-OFL-Terminus-Font.txt $(APPRESOURCESDIR)/
+	cp $(PROJECT_NOTICE_FILES) $(APPRESOURCESDIR)/
 	cp -R doc $(APPRESOURCESDIR)/
 	mkdir -p $(APPRESOURCESDIR)/tools
 	cp -R tools/llm_runner $(APPRESOURCESDIR)/tools/

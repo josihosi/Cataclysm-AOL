@@ -165,7 +165,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           repository: ${{ matrix.tileset_repo }}
-          ref: master
+          ref: ${{ matrix.tileset_repo == 'pixel-32/CDDA-tileset' && '3f06254658f48f3c01e5a29994c971f2a6e5fc8a' || 'eab55f0e2e4686345e1fbc4b1ce8f2bb1b459bed' }}
           path: build-tilesets
           sparse-checkout: ${{matrix.tileset_src_checkout}}
           fetch-depth: 1
@@ -184,7 +184,11 @@ jobs:
 
       - name: Build ${{ matrix.name }}
         if: ${{ !((inputs.target_branch || inputs.target_ref) == 'port/ctlg-master' && matrix.skip_on_ctlg) }}
+        env:
+          TILESET_REPOSITORY: ${{ matrix.tileset_repo }}
+          TILESET_DIRECTORY: ${{ matrix.tileset_dir }}
         run: |
+          set -euo pipefail
           export SOURCE="${{github.workspace}}/build-tilesets/${{ matrix.tileset_dir }}"
           export DEST="${{github.workspace}}/gfx/${{ matrix.name }}"
           python3 ${{ github.workspace }}/tools/gfx_tools/compose.py ${{ matrix.compose_args }} --feedback CONCISE --format-json --loglevel INFO "$SOURCE" "$DEST"
@@ -192,6 +196,35 @@ jobs:
           mv -v "$SOURCE/tileset.txt" "$DEST/"
           [ -f "$SOURCE/fallback.png"  ] && mv -v "$SOURCE/fallback.png" "$DEST/" || echo "No fallback.png for ${{ matrix.name }}"
           [ -f "$SOURCE/layering.json" ] && mv -v "$SOURCE/layering.json" "$DEST/" || echo "No layering.json for ${{ matrix.name }}"
+
+          checkout="${{ github.workspace }}/build-tilesets"
+          revision=$(git -C "$checkout" rev-parse HEAD)
+          mkdir -p "$DEST/notices"
+          test -s "$checkout/LICENSE.txt"
+          cp "$checkout/LICENSE.txt" "$DEST/notices/LICENSE.txt"
+          for readme in "$checkout/README.md" "$checkout/readme.md"; do
+            if [ -f "$readme" ]; then
+              cp "$readme" "$DEST/notices/UPSTREAM-README.md"
+              break
+            fi
+          done
+          source_path=
+          if [ "$TILESET_DIRECTORY" != . ]; then
+            source_path="/$TILESET_DIRECTORY"
+          fi
+          printf 'Source https://github.com/%s/tree/%s%s\nArtwork composed into sprite sheets by C-AOL.\n' \
+            "$TILESET_REPOSITORY" "$revision" "$source_path" > "$DEST/notices/SOURCE.txt"
+          (
+            cd "$SOURCE"
+            find . -type f \( -iname 'credits' -o -iname '*credit*.txt' -o -iname '*credit*.md' -o \
+              -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'notice*' -o \
+              -iname 'authors*' -o -iname 'copyright*' -o -iname 'attribution*' \) -print0 |
+              while IFS= read -r -d '' notice; do
+                dest="$DEST/notices/source/${notice#./}"
+                mkdir -p "$(dirname "$dest")"
+                cp "$notice" "$dest"
+              done
+          )
 
       - name: Restore 0.H legacy UltimateCataclysm layering
         if: ${{ (inputs.target_branch || inputs.target_ref) == 'port/cdda-0.H' && matrix.name == 'UltimateCataclysm' }}

@@ -24,6 +24,10 @@ Thank you to Whales, the original Cataclysm author, and to Kevin Granade and the
 
 Cataclysm is licensed under [Creative Commons Attribution-ShareAlike 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/). See [LICENSE.txt](LICENSE.txt) for the project’s license and bundled component notices.
 
+The release tilesets come from CDDA-Tilesets and Cuteclysm by pixel-32. Sound effects come from CC-Sounds, a continuation of SkyBreach’s soundpack. The packages include asset-specific licenses and credits alongside the assets. [CDDA-Tilesets](https://github.com/I-am-Erk/CDDA-Tilesets) · [Cuteclysm](https://github.com/pixel-32/CDDA-tileset) · [CC-Sounds](https://github.com/Fris0uman/CDDA-Soundpacks)
+
+Music in the earlier v2.0.0 packages was composed and produced by CO.AG. [CO.AG Music](https://www.youtube.com/channel/UCcavSftXHgxLBWwLDm_bNvA)
+
 Bug reports and playtest stories are welcome. If you include an LLM debug log, review it for private content first.
 
 <details>

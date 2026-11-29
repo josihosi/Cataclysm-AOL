@@ -313,11 +313,38 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
-      - name: Get soundpack
+      - name: Check out CC-Sounds effects
         if: matrix.sound == 1
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: Fris0uman/CDDA-Soundpacks
+          ref: 02b65460a808624b500013d4b9aa71dccd968817
+          path: CDDA-Soundpacks
+          submodules: false
+          persist-credentials: false
+
+      - name: Stage CC-Sounds effects and notices
+        if: matrix.sound == 1
+        shell: bash
         run: |
-          git clone --depth=1 --shallow-submodules --recurse-submodules https://github.com/Fris0uman/CDDA-Soundpacks '${{ github.workspace }}/CDDA-Soundpacks'
-          mv '${{ github.workspace }}/CDDA-Soundpacks/sound/CC-Sounds' '${{ github.workspace }}/data/sound'
+          set -euo pipefail
+          source=CDDA-Soundpacks/sound/CC-Sounds
+          # The music submodule has separate permission. Ship the effects-only pack.
+          if [ -d "$source/music" ]; then
+            rmdir "$source/music"
+          fi
+          test ! -e "$source/music"
+          test ! -e data/sound/CC-Sounds
+          mv "$source" data/sound/
+          notices=data/sound/CC-Sounds/notices
+          mkdir -p "$notices"
+          test -s CDDA-Soundpacks/LICENSE.txt
+          cp CDDA-Soundpacks/LICENSE.txt "$notices/"
+          cp CDDA-Soundpacks/README.md "$notices/UPSTREAM-README.md"
+          printf 'Source https://github.com/Fris0uman/CDDA-Soundpacks/tree/%s/sound/CC-Sounds\nEffects only. Individual credits are next to the effects.\n' \
+            "$(git -C CDDA-Soundpacks rev-parse HEAD)" > "$notices/SOURCE.txt"
+          printf 'The current curtain effects are credited in their respective credits.md files.\nSee https://github.com/Fris0uman/CDDA-Soundpacks/commit/a0408d8fbdc7309e63431c484074f033dd4a9271 for the replacements.\n' \
+            >> "$notices/SOURCE.txt"
 
       - name: Fetch tileset artifact into build
         if: matrix.tiles == 1
@@ -833,6 +860,7 @@ jobs:
             printf -- '- commit: `%s`\n' '${{ needs.release.outputs.target_sha }}'
             printf -- '- built at: `%s` UTC\n' '${{ needs.release.outputs.timestamp }}'
             printf -- '- macOS trust: ad-hoc signed and integrity-checked; not Developer ID signed or notarized\n\n'
+            printf 'Sound effects are from [CC-Sounds](https://github.com/Fris0uman/CDDA-Soundpacks). The packages include credits and licenses with the artwork and audio.\n\n'
             cat auto-notes.txt
           } > notes.txt
           test -s notes.txt
