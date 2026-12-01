@@ -34,6 +34,7 @@
 #include "overmapbuffer.h"
 #include "pimpl.h"
 #include "player_activity.h"
+#include "radio_meeting_handoff.h"
 #include "ret_val.h"
 #include "string_formatter.h"
 #include "talker.h"
@@ -138,7 +139,8 @@ std::vector<std::string> talker_npc::get_topics( bool radio_contact ) const
     most_difficult_mission = 0;
     bool chosen_urgent = false;
     for( mission *&mission : me_npc->chatbin.missions_assigned ) {
-        if( mission->get_assigned_player_id() != player_character.getID() ) {
+        if( mission->get_assigned_player_id() != player_character.getID() ||
+            mission->get_radio_meeting() ) {
             // Not assigned to the player that is currently talking to the npc
             continue;
         }
@@ -164,7 +166,9 @@ std::vector<std::string> talker_npc::get_topics( bool radio_contact ) const
         }
     }
 
-    if( add_topics.back() == "TALK_NONE" ) {
+    if( add_topics.back() == "TALK_NONE" ||
+        ( !radio_contact && add_topics.back() == "TALK_DONE" &&
+          radio_meeting::bandit_under_cover( player_character, *me_npc ) ) ) {
         add_topics.back() = me_npc->pick_talk_topic( player_character );
     }
     me_npc->mod_moves( -to_moves<int>( 1_seconds ) );

@@ -1,5 +1,6 @@
 #include "overmap_debug.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -8,12 +9,19 @@
 #include <utility>
 #include <vector>
 
+#include "avatar.h"
 #include "coordinates.h"
 #include "game.h"
+#include "line.h"
+#include "mission.h"
+#include "npc.h"
 #include "output.h"
 #include "overmapbuffer.h"
 #include "overmap_noise.h"
 #include "point.h"
+#include "radio_contacts.h"
+#include "radio_meeting.h"
+#include "radio_meeting_travel.h"
 #include "regional_settings.h"
 #include "string_id.h"
 #include "translations.h"
@@ -21,6 +29,61 @@
 
 namespace om_debug
 {
+
+namespace
+{
+// The similarly named DEBUG_CLAIRVOYANCE_PLUS is the non-Super mutation.
+const trait_id super_clairvoyance( "DEBUG_CLAIRVOYANCE" );
+} // namespace
+
+bool reveals_overmap_tile( const avatar &player, const tripoint_abs_omt &tile )
+{
+    const tripoint_abs_omt center = player.pos_abs_omt();
+    if( !player.has_trait( super_clairvoyance ) || tile.z() != center.z() ||
+        square_dist( center.xy(), tile.xy() ) > radio_contacts::radio_range_omt ) {
+        return false;
+    }
+    const oter_id terrain = overmap_buffer.ter_existing( tile );
+    return terrain.is_valid() && terrain != oter_str_id::NULL_ID().id();
+}
+
+om_vision_level displayed_terrain_vision( const avatar &player, const tripoint_abs_omt &tile )
+{
+    return reveals_overmap_tile( player, tile ) ? om_vision_level::full : overmap_buffer.seen( tile );
+}
+
+tripoint_abs_omt displayed_mission_target( const avatar &player )
+{
+    if( player.has_trait( super_clairvoyance ) ) {
+        if( const mission *tracked = player.get_active_mission() ) {
+            if( const auto &meeting = tracked->get_radio_meeting() ) {
+                return meeting->waiting_tile.is_invalid() ? meeting->landmark : meeting->waiting_tile;
+            }
+        }
+    }
+    return player.get_active_mission_target();
+}
+
+bool shows_random_traveler( const avatar &player, const npc &who )
+{
+    return player.has_trait( super_clairvoyance ) && !who.marked_for_death &&
+           ( radio_contacts::is_lone_traveler( who ) || radio_meeting::has_camp_order( who ) );
+}
+
+std::vector<shared_ptr_fast<npc>> npc_markers_for_view( const avatar &player,
+        const tripoint_abs_omt &center, int viewport_radius, int sight_points )
+{
+    auto nearby = overmap_buffer.get_npcs_near_player( sight_points );
+    if( player.has_trait( super_clairvoyance ) ) {
+        for( const auto &who : overmap_buffer.get_npcs_near_omt( center, viewport_radius ) ) {
+            if( who->posz() == center.z() && shows_random_traveler( player, *who ) &&
+                std::find( nearby.begin(), nearby.end(), who ) == nearby.end() ) {
+                nearby.push_back( who );
+            }
+        }
+    }
+    return nearby;
+}
 
 void print_noise_maps( const tripoint_abs_omt &curs )
 {

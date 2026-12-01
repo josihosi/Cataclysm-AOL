@@ -365,6 +365,7 @@ struct member_record {
     // Its compatible initial mapgen placement is still owed to this identity,
     // even if the actor is away or has since died.  Legacy absence is unknown.
     bool pending_native_spawn = false;
+    bool pending_native_spawn_at_home_tile = false;
 
     void serialize( JsonOut &json ) const;
     void deserialize( const JsonObject &jo );
@@ -1422,11 +1423,27 @@ enum class response_denial_resolution {
     abandoned,
 };
 
+struct radio_camp_outing {
+    int mission_uid = -1;
+    int arrival_deadline_turn = -1;
+    // The speaker comes first, followed by the crew assigned to the hiding tile.
+    std::vector<character_id> members;
+    tripoint_abs_omt split_tile = tripoint_abs_omt::invalid;
+    tripoint_abs_omt hiding_tile = tripoint_abs_omt::invalid;
+    int departure_turn = -1;
+    bool split = false;
+    bool returning = false;
+
+    void serialize( JsonOut &json ) const;
+    void deserialize( const JsonObject &jo );
+};
+
 struct site_record {
         activation_clock home_activation;
         std::array<std::int64_t, activation_timer_count> home_activation_anchors() const;
         activation_clock canonical_home_activation() const;
         int schema_version = 12;
+        int queued_radio_mission_uid = -1;
         std::string site_id;
         anchor_source_kind source_kind = anchor_source_kind::none;
         owned_site_kind site_kind = owned_site_kind::none;
@@ -1466,6 +1483,7 @@ struct site_record {
         sortie_cargo returned_cargo_stock;
         active_outing_state active_outing;
         hostile_operation_state active_hostile_operation;
+        std::optional<radio_camp_outing> radio_outing;
         std::string remembered_target_or_mark;
         int remembered_threat_estimate = 0;
         int remembered_bounty_estimate = 0;
@@ -1509,6 +1527,8 @@ struct site_record {
         int count_members_in_state( member_state state ) const;
         int count_live_members() const;
         roster_view roster() const;
+        int radio_dispatch_size() const;
+        bool can_start_radio_dispatch() const;
         int active_outing_survivor_count() const;
         int count_home_side_signals() const;
         int dispatchable_member_capacity() const;
@@ -2219,7 +2239,8 @@ bool claim_tracked_spawn( world_state &state, const std::string &npc_template_id
                           const std::optional<std::string> &map_extra_id,
                           const std::function<std::optional<std::string>( const tripoint_abs_omt & )> &special_lookup );
 bool consume_pending_native_spawn( world_state &state, const std::string &source_id,
-                                   const tripoint_abs_omt &omt, const std::string &npc_template_id );
+                                   const tripoint_abs_omt &omt, const std::string &npc_template_id,
+                                   const std::optional<tripoint_abs_ms> &authored_spawn = std::nullopt );
 finite_resource_claim_result claim_finite_resource_units( world_state &state,
         const std::string &claimant_site_id, const tripoint_abs_omt &omt,
         const finite_resource_record &expected,

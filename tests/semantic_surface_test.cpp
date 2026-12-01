@@ -4075,6 +4075,7 @@ TEST_CASE( "native journal bounds diagnostics while preserving current authority
     CHECK( accepted_frame == manager.top()->frame_id );
     CHECK( fs::file_size( trace ) < 8 * 1024 * 1024 );
     CHECK_FALSE( fs::exists( trace.string() + ".next" ) );
+    input.close();
     // A later redraw is current authority; replay must still retain the old
     // successor named by the accepted receipt after that row leaves recent.
     REQUIRE( manager.publish( surface, { { "selection", "redrawn" } }, actions ) );
@@ -4129,6 +4130,7 @@ TEST_CASE( "native journal bounds diagnostics while preserving current authority
         std::ofstream broken( trace );
         broken << "openclaw_harness_semantic_step: {";
     }
+    std::this_thread::sleep_for( std::chrono::seconds( 1 ) );
     REQUIRE( write_native_diagnostic_event( "{\"event\":\"turn\",\"run_id\":\"" + run + "\"}" ) );
     std::ifstream recovered( trace );
     current = accepted = false;
@@ -4243,6 +4245,20 @@ TEST_CASE( "native journal rejects invalid records and initial temporary IO befo
     }
     CHECK_FALSE( write_native_semantic_event( record ) );
     CHECK_FALSE( fs::is_regular_file( trace ) );
+    if( failure == 4 ) {
+        fs::remove( temporary );
+    } else if( failure == 5 ) {
+        fs::remove( trace );
+    }
+    if( failure >= 4 ) {
+        const std::string queued = "{\"event\":\"frame\",\"run_id\":\"" + run +
+                                   "\",\"frame_id\":\"buffered-during-backoff\"}";
+        // The obstruction is gone. Another event during backoff must stay
+        // buffered and leave the filesystem untouched.
+        CHECK_FALSE( write_native_semantic_event( queued ) );
+        CHECK_FALSE( fs::exists( trace ) );
+        CHECK_FALSE( fs::exists( temporary ) );
+    }
     deinitDebug();
     std::ifstream errors( log );
     const std::string text( ( std::istreambuf_iterator<char>( errors ) ),
@@ -4257,11 +4273,8 @@ TEST_CASE( "native journal rejects invalid records and initial temporary IO befo
     }
     errors.close();
     setupDebug( DebugOutput::file );
-    if( failure == 4 ) {
-        fs::remove( temporary );
-    }
-    if( failure == 5 ) {
-        fs::remove( trace );
+    if( failure >= 4 ) {
+        std::this_thread::sleep_for( std::chrono::seconds( 1 ) );
     }
     REQUIRE( write_native_semantic_event( good ) );
     CHECK( fs::file_size( trace ) > 0 );
@@ -4269,6 +4282,7 @@ TEST_CASE( "native journal rejects invalid records and initial temporary IO befo
     std::ifstream published( trace );
     std::string row;
     int frames = 0;
+    bool buffered_frame_published = false;
     while( std::getline( published, row ) ) {
         const std::string prefix = "openclaw_harness_semantic_step: ";
         REQUIRE( row.compare( 0, prefix.size(), prefix ) == 0 );
@@ -4279,11 +4293,13 @@ TEST_CASE( "native journal rejects invalid records and initial temporary IO befo
         CHECK( object.get_string( "run_id" ) == run );
         if( object.get_string( "event" ) == "frame" ) {
             ++frames;
+            buffered_frame_published |= object.get_string( "frame_id" ) == "buffered-during-backoff";
         }
     }
     // Temporary IO remembers the complete failed row for replacement retry;
     // parser/run refusals never entered retention. No malformed row publishes.
-    CHECK( frames == ( failure >= 4 ? 2 : 1 ) );
+    CHECK( frames == ( failure >= 4 ? 3 : 1 ) );
+    CHECK( buffered_frame_published == ( failure >= 4 ) );
 }
 
 TEST_CASE( "initial HUD World is emitted only after actual journal publication",
@@ -4330,6 +4346,9 @@ TEST_CASE( "initial HUD World is emitted only after actual journal publication",
     CHECK_FALSE( fs::exists( trace ) );
     fs::remove( temporary );
     // SAME run/context and no gameplay input: failed output must not latch emitted.
+    openclaw_harness_semantic_initial_world_frame_if_ready( &context, true, true, true );
+    CHECK_FALSE( fs::exists( trace ) );
+    std::this_thread::sleep_for( std::chrono::seconds( 1 ) );
     openclaw_harness_semantic_initial_world_frame_if_ready( &context, true, true, true );
     REQUIRE( fs::exists( trace ) );
     const auto bytes = fs::file_size( trace );
@@ -4429,6 +4448,7 @@ TEST_CASE( "rejected receipt and travel types cannot alter later journal retenti
     fs::create_directory( trace );
     REQUIRE_FALSE( write_native_diagnostic_event( "{" + base + "\"event\":\"turn\"}" ) );
     fs::remove( trace );
+    std::this_thread::sleep_for( std::chrono::seconds( 1 ) );
     REQUIRE( write_native_semantic_event( "{" + base +
                                           "\"event\":\"surface_descriptor\",\"frame_id\":\"frame-1\"}" ) );
     std::ifstream published( trace );

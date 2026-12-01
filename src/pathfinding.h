@@ -200,12 +200,12 @@ struct pathfinding_target {
         return { p, 0 };
     }
 
-    // Finds a path that ends on either the given tile, or one of the tiles directly adjacent to it
+    // Finds a path to the given tile or one of its neighbors on the same z-level.
     static pathfinding_target adjacent( const tripoint_bub_ms &p ) {
         return { p, 1 };
     }
 
-    // Finds a path that ends on any tile within the given radius of the specified tile, calculated by square distance
+    // Finds a path to a tile on the target's z-level within the given square distance.
     static pathfinding_target radius( const tripoint_bub_ms &p, int radius ) {
         return { p, radius };
     }

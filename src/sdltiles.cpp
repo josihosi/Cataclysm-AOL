@@ -78,6 +78,7 @@
 #include "options.h"
 #include "output.h"
 #include "overmap.h"
+#include "overmap_debug.h"
 #include "overmap_ui.h"
 #include "overmapbuffer.h"
 #include "path_info.h"
@@ -3084,7 +3085,7 @@ recovery_drain_planner::action recovery_drain_planner::finish_retry_action()
 static std::optional<std::pair<tripoint_abs_omt, std::string>> get_mission_arrow(
             const inclusive_cuboid<tripoint_abs_omt> &overmap_area, const tripoint_abs_omt &center )
 {
-    const tripoint_abs_omt mission_target = get_avatar().get_active_mission_target();
+    const tripoint_abs_omt mission_target = om_debug::displayed_mission_target( get_avatar() );
 
     if( mission_target == tripoint_abs_omt::invalid ) {
         return std::nullopt;
@@ -3161,9 +3162,11 @@ static std::optional<std::pair<tripoint_abs_omt, std::string>> get_mission_arrow
 std::pair<std::string, bool> cata_tiles::get_omt_id_rotation_and_subtile(
     const tripoint_abs_omt &omp, int &rota, int &subtile )
 {
-    auto oter_at = []( const tripoint_abs_omt & p ) {
-        oter_id cur_ter = overmap_buffer.ter( p );
-        om_vision_level vision = overmap_buffer.seen( p );
+    const avatar &viewer = get_avatar();
+    const bool clairvoyant = viewer.has_trait( trait_DEBUG_CLAIRVOYANCE );
+    const auto oter_at = [&]( const tripoint_abs_omt & p ) {
+        oter_id cur_ter = clairvoyant ? overmap_buffer.ter_existing( p ) : overmap_buffer.ter( p );
+        const om_vision_level vision = om_debug::displayed_terrain_vision( viewer, p );
         if( cur_ter->blends_adjacent( vision ) ) {
             oter_vision::blended_omt info = oter_vision::get_blended_omt_info( p, vision );
             cur_ter = info.id;
@@ -3220,7 +3223,7 @@ std::pair<std::string, bool> cata_tiles::get_omt_id_rotation_and_subtile(
         ot.get_rotation_and_subtile( rota, subtile );
     }
 
-    om_vision_level vision = overmap_buffer.seen( omp );
+    const om_vision_level vision = om_debug::displayed_terrain_vision( viewer, omp );
     std::string id = ot_id->get_tileset_id( vision );
     bool is_omt = id.substr( 0, 3 ) == "om#";
     return std::make_pair( id.substr( 3 ), is_omt );
@@ -3327,8 +3330,8 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
         for( int col = min_col; col < max_col; col++ ) {
             const tripoint_abs_omt omp = origin + point( col, row );
 
-            const om_vision_level vision = overmap_buffer.seen( omp );
-            const bool los = overmap_buffer.seen_more_than( omp, om_vision_level::details ) &&
+            const om_vision_level vision = om_debug::displayed_terrain_vision( you, omp );
+            const bool los = vision > om_vision_level::details &&
                              ( you.overmap_los( omp, sight_points ) || uistate.overmap_debug_mongroup ||
                                you.has_trait( trait_DEBUG_CLAIRVOYANCE ) );
             // the full string from the ter_id including _north etc.
@@ -3536,14 +3539,16 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
         }
     }
 
-    auto npcs_near_player = overmap_buffer.get_npcs_near_player( sight_points );
+    auto npcs_near_player = om_debug::npc_markers_for_view( get_avatar(), center_pos,
+                            std::max( s.x, s.y ), sight_points );
 
     // draw nearby seen npcs
     for( const shared_ptr_fast<npc> &guy : npcs_near_player ) {
         const tripoint_abs_omt &guy_loc = guy->pos_abs_omt();
         if( guy_loc.z() == center_pos.z() &&
-            ( has_debug_vision || overmap_buffer.seen_more_than( guy_loc, om_vision_level::details ) ) &&
-            !guy->guaranteed_hostile() ) {
+            ( om_debug::shows_random_traveler( get_avatar(), *guy ) ||
+              ( !guy->guaranteed_hostile() && ( has_debug_vision ||
+                overmap_buffer.seen_more_than( guy_loc, om_vision_level::details ) ) ) ) ) {
             draw_entity_with_overlays( *guy, global_omt_to_draw_position( guy_loc ),
                                        lit_level::LIT,
                                        height_3d );
@@ -3615,8 +3620,8 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
         for( const city_reference &city : overmap_buffer.get_cities_near(
                  project_to<coords::sm>( center_pos ), radius ) ) {
             const tripoint_abs_omt city_center = project_to<coords::omt>( city.abs_sm_pos );
-            if( overmap_buffer.seen_more_than( city_center, om_vision_level::outlines ) &&
-                overmap_area.contains( city_center ) ) {
+            if( overmap_area.contains( city_center ) &&
+                om_debug::displayed_terrain_vision( you, city_center ) > om_vision_level::outlines ) {
                 label_bg( city.abs_sm_pos, city.city->name );
             }
         }
@@ -3658,12 +3663,13 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
         }
     }
 
-    if( has_debug_vision ||
-        overmap_buffer.seen_more_than( center_pos, om_vision_level::details ) ) {
-        for( const auto &npc : npcs_near_player ) {
-            if( !npc->marked_for_death && npc->pos_abs_omt() == center_pos && !npc->guaranteed_hostile() ) {
-                notes_window_text.emplace_back( npc->basic_symbol_color(), npc->get_name() );
-            }
+    const bool sees_center = has_debug_vision ||
+                             overmap_buffer.seen_more_than( center_pos, om_vision_level::details );
+    for( const auto &npc : npcs_near_player ) {
+        if( !npc->marked_for_death && npc->pos_abs_omt() == center_pos &&
+            ( om_debug::shows_random_traveler( get_avatar(), *npc ) ||
+              ( sees_center && !npc->guaranteed_hostile() ) ) ) {
+            notes_window_text.emplace_back( npc->basic_symbol_color(), npc->get_name() );
         }
     }
 

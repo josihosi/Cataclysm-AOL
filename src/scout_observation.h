@@ -16,6 +16,9 @@ struct site_record;
 }
 namespace scout_observation
 {
+// Coarse observations use the scout's weather, light and overmap terrain budget.
+int overmap_sight_points( const npc &observer );
+bool sees_overmap_horde( const npc &observer, const tripoint_abs_omt &target, int sight_points );
 // Fixed physical bearing/elevation, including equal minor axes; bounded by the
 // site reader's native optical range before any geometry is inspected.
 std::vector<tripoint_abs_ms> site_sightline( const tripoint_abs_ms &origin,

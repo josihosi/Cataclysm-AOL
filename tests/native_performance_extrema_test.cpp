@@ -47,6 +47,25 @@ TEST_CASE( "native interval summary bounds its distribution and excludes invalid
     CHECK_FALSE( enormous.percentile_upper_ms( 0.5 ) );
 }
 
+TEST_CASE( "native wait details retain the slowest turns while counting every turn",
+           "[performance][interval_summary]" )
+{
+    native_wait_performance wait;
+    wait.add( { 1, 0.1, {} } );
+    wait.add( { 2, 0.2, {} } );
+    wait.add( { 3, 0.3, {} } );
+    wait.add( { 4, std::numeric_limits<double>::quiet_NaN(), {} } );
+    wait.add( { 5, 0.4, {} } );
+    wait.add( { 6, 0.25, { 0.03, 0.04, 0.05, 0.13 } } );
+
+    CHECK( wait.interval.count == 6 );
+    CHECK( wait.interval.over_100ms == 4 );
+    CHECK( wait.slowest[0].game_turn == 5 );
+    CHECK( wait.slowest[1].game_turn == 3 );
+    CHECK( wait.slowest[2].game_turn == 6 );
+    CHECK( wait.slowest[2].stages[3] == Approx( 0.13 ) );
+}
+
 TEST_CASE( "native_performance_extrema_windows_are_bounded_and_nonoverlapping", "[performance][extrema]" )
 {
     native_performance_extrema extrema;

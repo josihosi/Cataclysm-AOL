@@ -48,6 +48,8 @@ struct offer {
     std::string caller_reference;
     std::vector<term> goods;
     std::vector<transcript_line> transcript;
+    // Per-term credit in the same units as the requested line.
+    std::optional<std::vector<int>> delivered;
 
     std::string describe_goods() const;
     std::string describe_exchange() const;
@@ -59,7 +61,7 @@ struct offer {
 // An empty string means a meeting without goods. Nonempty input starts with a semicolon.
 std::optional<std::vector<term>> parse_goods( std::string_view fields );
 std::string update_offer( radio_contacts::checked_reply reply, std::optional<offer> &pending );
-enum class acceptance { agreed, too_far, unavailable };
+enum class acceptance { agreed, too_far, unavailable, queued };
 acceptance accept( avatar &player, const radio_contacts::human_contact &contact,
                    const character_id &speaker_id, int channel, offer proposal );
 } // namespace radio_meeting

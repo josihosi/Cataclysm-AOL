@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -379,6 +380,10 @@ class mapgen_palette
 
 using terrain_coord_map = std::map<point_rel_ms, std::set<ter_str_id>>;
 
+// Fixed direct NPC placements from a single JSON mapgen, in the terrain's final orientation.
+std::vector<std::pair<tripoint_abs_ms, npc_template_id>> fixed_mapgen_npc_spawns(
+            const tripoint_abs_omt &omt );
+
 struct jmapgen_objects {
 
         jmapgen_objects( const tripoint_rel_ms &offset, const point_rel_ms &mapsize,
@@ -410,6 +415,8 @@ struct jmapgen_objects {
         void merge_parameters_into( mapgen_parameters &, const std::string &outer_context ) const;
 
         void add_placement_coords_to( std::unordered_set<point_rel_ms> & ) const;
+        std::vector<std::pair<tripoint_rel_ms, npc_template_id>> fixed_npc_spawns(
+                    const mapgen_parameters &params ) const;
 
         bool has_terrain_placements( const mapgen_parameters &params ) const;
         bool any_nested_has_unguarded_terrain_for_furniture(
@@ -528,6 +535,7 @@ class mapgen_function_json : public mapgen_function_json_base, public virtual ma
         void check_consistent_with( const oter_t & ) const override;
         bool expects_predecessor() const override;
         void generate( mapgendata & ) override;
+        std::optional<int> fixed_rotation( const oter_t &ter ) const;
         mapgen_parameters get_mapgen_params( mapgen_parameter_scope ) const override;
         mapgen_function_json( JsonObject &&jsobj, dbl_or_var w,
                               const std::string &context,

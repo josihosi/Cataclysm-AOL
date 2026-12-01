@@ -1057,8 +1057,10 @@ void overmap_sidebar::draw_tile_info()
     avatar &player_character = get_avatar();
     // Debug vision allows seeing everything
     const bool has_debug_vision = player_character.has_trait( trait_DEBUG_NIGHTVISION );
-    om_vision_level center_vision = has_debug_vision ? om_vision_level::full :
-                                    overmap_buffer.seen( cursor_pos );
+    const bool clairvoyant_tile = om_debug::reveals_overmap_tile( player_character, cursor_pos );
+    const om_vision_level saved_vision = overmap_buffer.seen( cursor_pos );
+    const om_vision_level center_vision = has_debug_vision || clairvoyant_tile ?
+                                         om_vision_level::full : saved_vision;
     const bool viewing_weather = uistate.overmap_debug_weather || uistate.overmap_visible_weather;
     // If we're debugging hordes, find the monsters we've selected
     const int sight_points = !has_debug_vision ?
@@ -1078,7 +1080,11 @@ void overmap_sidebar::draw_tile_info()
         }
 
         ImGui::SameLine();
-        overmap_buffer.display_description_at( sm_pos, true );
+        if( clairvoyant_tile && saved_vision != om_vision_level::full ) {
+            draw_sidebar_text( ter.get_name( center_vision ), ter.get_color( center_vision ) );
+        } else {
+            overmap_buffer.display_description_at( sm_pos, true );
+        }
         if( center_vision != om_vision_level::full ) {
             std::string vision_level_string;
             switch( center_vision ) {
@@ -1414,7 +1420,7 @@ void overmap_sidebar::draw_mission_info()
 {
     const tripoint_abs_omt &cursor_pos = draw_data.cursor_pos;
     avatar &player_character = get_avatar();
-    const tripoint_abs_omt target = player_character.get_active_mission_target();
+    const tripoint_abs_omt target = om_debug::displayed_mission_target( player_character );
     const bool has_target = !target.is_invalid();
 
     if( has_target ) {
@@ -1690,8 +1696,8 @@ static void draw_city_labels( const catacurses::window &w, const tripoint_abs_om
             continue;   // right under the cursor.
         }
 
-        if( !overmap_buffer.seen_more_than( tripoint_abs_omt( city_pos, center.z() ),
-                                            om_vision_level::outlines ) ) {
+        const tripoint_abs_omt city_tile( city_pos, center.z() );
+        if( om_debug::displayed_terrain_vision( get_avatar(), city_tile ) <= om_vision_level::outlines ) {
             continue;   // haven't seen it.
         }
 
@@ -1956,9 +1962,8 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
 
     avatar &player_character = get_avatar();
     // Target of current objective
-    const tripoint_abs_omt target = player_character.get_active_mission_target();
+    const tripoint_abs_omt target = om_debug::displayed_mission_target( player_character );
     const bool has_target = !target.is_invalid();
-    oter_id ccur_ter = oter_str_id::NULL_ID();
     // Debug vision allows seeing everything
     const bool has_debug_vision = player_character.has_trait( trait_DEBUG_NIGHTVISION );
     // sight_points is hoisted for speed reasons.
@@ -2031,7 +2036,8 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
     std::unordered_map<point_abs_omt, int> &player_path_route = oter_opts.player_path_route;
     std::unordered_map<tripoint_abs_omt, oter_display_options::npc_coloring> &npc_color =
         oter_opts.npc_color;
-    auto npcs_near_player = overmap_buffer.get_npcs_near_player( sight_points );
+    auto npcs_near_player = om_debug::npc_markers_for_view( player_character, cursor_pos,
+                            std::max( om_half_width, om_half_height ) + 1, sight_points );
     if( blink ) {
         // get seen NPCs
         for( const auto &np : npcs_near_player ) {
@@ -2041,12 +2047,14 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
 
             // Since most hostiles are "bandits", including *ambushes*, being able to see them in advance makes them largely impotent.
             // This can be revisited when/if we get NPC overmap behavior to act in a more directed hostile fashion.
-            if( np->guaranteed_hostile() ) {
+            const bool debug_traveler = om_debug::shows_random_traveler( player_character, *np );
+            if( np->guaranteed_hostile() && !debug_traveler ) {
                 continue;
             }
 
             const tripoint_abs_omt pos = np->pos_abs_omt();
-            if( has_debug_vision || overmap_buffer.seen_more_than( pos, om_vision_level::details ) ) {
+            if( debug_traveler || has_debug_vision ||
+                overmap_buffer.seen_more_than( pos, om_vision_level::details ) ) {
                 auto iter = npc_color.find( pos );
                 nc_color np_color = np->basic_symbol_color();
                 if( iter == npc_color.end() ) {
@@ -2085,10 +2093,11 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
             player_path_route[ elem.xy() ] = elem.z();
         }
         for( npc * const &np : followers ) {
-            if( np->posz() != cursor_pos.z() ) {
+            const tripoint_abs_omt pos = np->pos_abs_omt();
+            if( pos.z() != cursor_pos.z() ||
+                ( !has_debug_vision && overmap_buffer.seen( pos ) == om_vision_level::unseen ) ) {
                 continue;
             }
-            const tripoint_abs_omt pos = np->pos_abs_omt();
             auto iter = npc_color.find( pos );
             nc_color np_color = np->basic_symbol_color();
             if( iter == npc_color.end() ) {
@@ -2106,16 +2115,11 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
     for( int i = 0; i < om_map_width; ++i ) {
         for( int j = 0; j < om_map_height; ++j ) {
             const tripoint_abs_omt omp = corner + point( i, j );
-            oter_id cur_ter = oter_str_id::NULL_ID();
             nc_color ter_color = c_black;
             std::string ter_sym = " ";
 
             const om_vision_level vision = has_debug_vision ? om_vision_level::full :
-                                           overmap_buffer.seen( omp );
-            if( vision == om_vision_level::unseen ) {
-                // Only load terrain if we can actually see it
-                cur_ter = overmap_buffer.ter( omp );
-            }
+                                           om_debug::displayed_terrain_vision( player_character, omp );
 
             oter_display_args oter_args( vision );
             std::tie( ter_sym, ter_color ) = oter_symbol_and_color( omp, oter_args, oter_opts, &lru_cache );
@@ -2187,7 +2191,6 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
             }
 
             if( omp.xy() == cursor_pos.xy() && !uistate.place_special ) {
-                ccur_ter = cur_ter;
                 mvwputch_hi( w, point( i, j ), ter_color, ter_sym );
             } else {
                 mvwputch( w, point( i, j ), ter_color, ter_sym );
@@ -2261,11 +2264,13 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
         }
     }
 
-    if( has_debug_vision || overmap_buffer.seen_more_than( cursor_pos, om_vision_level::details ) ) {
-        for( const auto &npc : npcs_near_player ) {
-            if( !npc->marked_for_death && npc->pos_abs_omt() == cursor_pos && !npc->guaranteed_hostile() ) {
-                corner_text.emplace_back( npc->basic_symbol_color(), npc->get_name() );
-            }
+    const bool sees_cursor = has_debug_vision ||
+                             overmap_buffer.seen_more_than( cursor_pos, om_vision_level::details );
+    for( const auto &npc : npcs_near_player ) {
+        if( !npc->marked_for_death && npc->pos_abs_omt() == cursor_pos &&
+            ( om_debug::shows_random_traveler( player_character, *npc ) ||
+              ( sees_cursor && !npc->guaranteed_hostile() ) ) ) {
+            corner_text.emplace_back( npc->basic_symbol_color(), npc->get_name() );
         }
     }
 
@@ -4097,7 +4102,7 @@ oter_vision::blended_omt oter_vision::get_blended_omt_info( const tripoint_abs_o
         if( next == omp ) {
             return;
         }
-        om_vision_level local_vision = overmap_buffer.seen( next );
+        const om_vision_level local_vision = om_debug::displayed_terrain_vision( get_avatar(), next );
         if( local_vision == om_vision_level::unseen ) {
             return;
         }
@@ -4256,15 +4261,13 @@ std::pair<std::string, nc_color> oter_symbol_and_color( const tripoint_abs_omt &
         // Display notes in all situations, even when not seen
         std::tie( ret.first, ret.second,
                   std::ignore ) = overmap_ui::get_note_display_info( overmap_buffer.note( omp ) );
-    } else if( args.vision == om_vision_level::unseen ) {
-        // All cases above ignore the seen-status,
-        ret.second = oter_unexplored.obj().get_color( om_vision_level::full );
-        ret.first = oter_unexplored.obj().get_symbol( om_vision_level::full );
-        // All cases below assume that see is true.
     } else if( blink && opts.npc_color.count( omp ) != 0 ) {
-        // Visible NPCs are cached already
+        // The cache includes Super Clairvoyance travelers on unseen terrain.
         ret.second = opts.npc_color.at( omp ).color;
         ret.first = "@";
+    } else if( args.vision == om_vision_level::unseen ) {
+        ret.second = oter_unexplored.obj().get_color( om_vision_level::full );
+        ret.first = oter_unexplored.obj().get_symbol( om_vision_level::full );
     } else if( blink && opts.player_path_route.find( omp.xy() ) != opts.player_path_route.end() ) {
         // player path
         ret.second = c_blue;

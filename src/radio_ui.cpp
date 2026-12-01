@@ -23,6 +23,7 @@
 #include "radio_contacts.h"
 #include "radio_dialogue.h"
 #include "radio_meeting.h"
+#include "radio_memory.h"
 #include "speech.h"
 #include "string_formatter.h"
 #include "translations.h"
@@ -128,8 +129,11 @@ class radio_chat : public cataimgui::window
             ImGui::TextUnformatted( _( "Transcript" ) );
             ImGui::BeginChild( "##radio_transcript", ImVec2( 0.0f, transcript_height ),
                                ImGuiChildFlags_Borders );
-            for( const message &entry : transcript ) {
-                draw_message( entry );
+            for( size_t i = 0; i < transcript.size(); ++i ) {
+                if( callback_divider && *callback_divider == i ) {
+                    ImGui::TextDisabled( "%s", last_spoke.c_str() );
+                }
+                draw_message( transcript[i] );
             }
             if( scroll_to_latest ) {
                 ImGui::SetScrollHereY( 1.0f );
@@ -227,12 +231,13 @@ class radio_chat : public cataimgui::window
         const std::vector<radio_contacts::human_contact> &humans;
         const radio_contacts::human_contact *human_contact = nullptr;
         character_id human_speaker;
-        size_t first_heard = 0;
         std::future<radio_dialogue::reply> human_reply;
         std::optional<radio_meeting::offer> pending_offer;
         bool human_no_reply = false;
         std::string draft;
         std::vector<message> transcript;
+        std::string last_spoke;
+        std::optional<size_t> callback_divider;
         const SpeechBubble *last_migo_line = nullptr;
         using reply_clock = std::chrono::steady_clock;
         std::optional<reply_clock::time_point> reply_due;
@@ -302,7 +307,8 @@ class radio_chat : public cataimgui::window
                     if( speaker ) {
                         human_contact = &candidate;
                         human_speaker = speaker->getID();
-                        first_heard = transcript.size();
+                        last_spoke = radio_memory::last_spoke(
+                                         radio_memory::key_for( candidate, get_avatar().getID() ), frequency );
                         break;
                     }
                 }
@@ -310,13 +316,8 @@ class radio_chat : public cataimgui::window
             if( !speaker ) {
                 return;
             }
-            std::vector<radio_dialogue::turn> history;
-            for( size_t i = first_heard; i < transcript.size(); ++i ) {
-                const message &line = transcript[i];
-                history.push_back( { line.from_player, line.text } );
-            }
-            human_reply = radio_dialogue::request_reply( *speaker, human_contact->role, frequency,
-                          draft, history );
+            human_reply = radio_dialogue::request_reply( *speaker, *human_contact, frequency, draft,
+                          last_spoke );
         }
 
         void finish_reply() {
@@ -324,6 +325,9 @@ class radio_chat : public cataimgui::window
             if( human_reply.valid() &&
                 human_reply.wait_for( std::chrono::seconds( 0 ) ) == std::future_status::ready ) {
                 radio_dialogue::reply reply = human_reply.get();
+                if( reply.recap ) {
+                    radio_memory::apply( std::move( *reply.recap ) );
+                }
                 if( npc *speaker = radio_contacts::find_speaker( *human_contact, source, frequency,
                                     human_speaker ) ) {
                     radio_dialogue::resolve_meeting_reply( reply );
@@ -357,6 +361,13 @@ class radio_chat : public cataimgui::window
         }
 
         void add_voice_line( std::string speech ) {
+            if( human_contact ) {
+                if( !callback_divider && !last_spoke.empty() ) {
+                    callback_divider = transcript.size();
+                }
+                radio_memory::append( radio_memory::key_for( *human_contact, get_avatar().getID() ),
+                                      false, speech, frequency );
+            }
             transcript.push_back( { std::move( speech ), false } );
             human_no_reply = false;
             pending_scroll = 0;
@@ -451,6 +462,9 @@ class radio_chat : public cataimgui::window
                 switch( result ) {
                     case radio_meeting::acceptance::agreed:
                         popup( _( "Meeting agreed. Check your journal for the terms." ) );
+                        break;
+                    case radio_meeting::acceptance::queued:
+                        popup( _( "Meeting agreed. The voice will head out when they’re ready." ) );
                         break;
                     case radio_meeting::acceptance::too_far:
                         add_voice_line( _( "That's farther than I can go. Can we meet somewhere closer?" ) );

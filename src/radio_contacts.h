@@ -27,16 +27,19 @@ struct human_contact {
     std::string site_id;
 };
 
+bool can_reach_camp( const human_contact &contact, const tripoint_abs_omt &center, int channel );
+
 struct scan_result {
     std::bitset<channel_count> voices;
     std::array<std::vector<tripoint_abs_omt>, channel_count> migo_receivers;
     std::array<std::vector<human_contact>, channel_count> humans;
 };
 
+bool is_lone_traveler( const npc &who );
 void assign_traveler_channel( npc &who );
 void assign_nearby_traveler_channels( const tripoint_abs_omt &center );
 scan_result scan_nearby( const tripoint_abs_omt &center );
-bool materialize_camp_speaker( const std::string &site_id );
+int materialize_camp_members( const std::string &site_id, int count );
 npc *find_speaker( const human_contact &contact, const tripoint_abs_omt &center, int channel,
                    character_id current_speaker = {} );
 struct sketch_place {

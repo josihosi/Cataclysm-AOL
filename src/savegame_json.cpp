@@ -2290,6 +2290,8 @@ void npc::load( const JsonObject &data )
 
     pending_home_death.reset();
     data.read( "pending_home_death", pending_home_death );
+    base_location.reset();
+    data.read( "base_location", base_location );
     data.read( "marked_for_death", marked_for_death );
     data.read( "dead", dead );
     data.read( "patience", patience );
@@ -2489,6 +2491,9 @@ void npc::store( JsonOut &json ) const
 
     if( pending_home_death ) {
         json.member( "pending_home_death", *pending_home_death );
+    }
+    if( base_location ) {
+        json.member( "base_location", *base_location );
     }
     json.member( "marked_for_death", marked_for_death );
     json.member( "dead", dead );

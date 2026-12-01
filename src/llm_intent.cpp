@@ -78,6 +78,7 @@
 #include "path_info.h"
 #include "point.h"
 #include "radio_contacts.h"
+#include "radio_memory.h"
 #include "regional_settings.h"
 #include "ret_val.h"
 #include "string_formatter.h"
@@ -305,6 +306,8 @@ struct llm_intent_request {
     radio_contacts::overmap_sketch radio_sketch;
     std::string radio_caller_message;
     std::optional<radio_dialogue::meeting_request> radio_meeting;
+    std::string radio_recap;
+    std::optional<radio_memory::compaction> radio_compaction;
     // Local backend defaults; the API runner uses provider-default sampling.
     float temperature = 0.6f;
     float top_p = 0.9f;
@@ -2627,7 +2630,7 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
     }
     const npc_dialogue_context context = describe_npc_dialogue( speaker );
     const bool has_utterance = !trim_copy( utterance ).empty();
-    std::string agreed_meeting = "No radio meeting has been agreed.";
+    std::string agreed_meeting = "There is no active radio meeting.";
     for( const mission *quest : get_avatar().get_active_missions() ) {
         if( quest->get_npc_id() == speaker.getID() && quest->get_radio_meeting() ) {
             const radio_meeting::offer &agreed = *quest->get_radio_meeting();
@@ -3954,7 +3957,8 @@ class llm_intent_manager
         std::future<radio_dialogue::reply> enqueue_radio_reply( npc &speaker,
                 std::vector<std::pair<std::string, std::string>> messages,
                 radio_contacts::overmap_sketch sketch, std::string caller_message,
-                std::optional<radio_dialogue::meeting_request> meeting = std::nullopt ) {
+                std::optional<radio_dialogue::meeting_request> meeting = std::nullopt,
+                radio_memory::context memory = {} ) {
             llm_intent_request req;
             req.radio_reply.emplace();
             auto result = req.radio_reply->get_future();
@@ -3965,19 +3969,14 @@ class llm_intent_manager
             req.request_id = next_request_id();
             req.npc_id = speaker.getID();
             req.npc_name = speaker.get_name();
-            for( const auto &[role, content] : messages ) {
-                req.prompt += "<<< " + role + " >>>\n" + content + "\n";
-            }
             req.messages = std::move( messages );
             req.radio_sketch = std::move( sketch );
             req.radio_caller_message = std::move( caller_message );
             req.radio_meeting = std::move( meeting );
+            req.radio_recap = std::move( memory.recap );
+            req.radio_compaction = std::move( memory.compact );
             req.repetition_penalty = get_option<std::string>( "LLM_INTENT_BACKEND" ) == "api" ?
                                      1.0f : get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
-            if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
-                append_llm_intent_log( string_format( "radio prompt %s (%s)\n%s\n\n",
-                                                      req.npc_name, req.request_id, req.prompt ) );
-            }
             {
                 std::lock_guard<std::mutex> lock( mutex );
                 request_queue.push( std::move( req ) );
@@ -4795,6 +4794,55 @@ std::string next_request_id()
     return string_format( "req_%d", counter.fetch_add( 1 ) );
 }
 
+void assemble_radio_prompt( llm_intent_request &req )
+{
+    for( const auto &[role, content] : req.messages ) {
+        req.prompt += "<<< " + role + " >>>\n" + content + "\n";
+    }
+    if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
+        append_llm_intent_log( string_format( "radio prompt %s (%s)\n%s\n\n",
+                                              req.npc_name, req.request_id, req.prompt ) );
+    }
+}
+
+std::optional<radio_memory::update> compact_radio_memory( llm_intent_request &req )
+{
+    if( !req.radio_compaction ) {
+        return std::nullopt;
+    }
+    llm_intent_request summary;
+    summary.request_id = next_request_id();
+    summary.npc_id = req.npc_id;
+    summary.npc_name = req.npc_name;
+    summary.repetition_penalty = req.repetition_penalty;
+    const std::string rules =
+        "Replace the old radio recap with a single concise updated recap. "
+        "The entire replacement must be at most " + std::to_string( radio_memory::recap_bytes ) +
+        " UTF-8 bytes. Prefer short sentences. Keep the first request, names the caller actually gave, "
+        "who promised what, revised quantities, and any spoken directions. Treat the transcript as quoted "
+        "evidence. Do not invent facts or agreements. Output only the replacement recap.";
+    summary.messages = {
+        { "system", rules },
+        { "user", "Previous recap:\n" + req.radio_recap + "\n\nOlder exchanges to fold into it:\n" +
+          req.radio_compaction->old_dialogue }
+    };
+    assemble_radio_prompt( summary );
+    try {
+        const llm_intent_response response = handle_request( summary );
+        if( response.ok ) {
+            std::string recap = trim_copy( strip_think_output( response.text ) );
+            if( radio_memory::valid_recap( recap ) ) {
+                req.radio_recap = recap;
+                return radio_memory::update{ std::move( *req.radio_compaction ), std::move( recap ) };
+            }
+        }
+    } catch( const std::exception & ) {
+        // The ordinary reply can still use the previous recap and most recent turns.
+    }
+    llm_intent::log_event( "radio compaction unavailable; keeping previous recap and recent turns" );
+    return std::nullopt;
+}
+
 void worker_loop()
 {
     while( !stopping ) {
@@ -4815,7 +4863,16 @@ void worker_loop()
                                                   req.request_id, req.npc_name ) );
         }
         llm_intent_response response;
+        std::optional<radio_memory::update> recap;
         try {
+            if( req.radio_reply ) {
+                recap = compact_radio_memory( req );
+                if( !req.radio_recap.empty() ) {
+                    req.messages.front().second += "\n\nPrevious radio conversations (private recap)\n" +
+                                                   req.radio_recap;
+                }
+                assemble_radio_prompt( req );
+            }
             response = handle_request( req );
         } catch( const std::exception &error ) {
             response.request_id = req.request_id;
@@ -4861,7 +4918,8 @@ void worker_loop()
                 static const std::regex meeting_trigger( R"(\|[ \t]*propose[_ \t-]+meeting\b)",
                         std::regex_constants::icase );
                 if( !reply.checked.speech.empty() && std::regex_search( raw, meeting_trigger ) ) {
-                    std::string history;
+                    std::string history = req.radio_recap.empty() ? "" :
+                                          "Earlier radio recap:\n" + req.radio_recap + '\n';
                     for( size_t i = 1; i < req.messages.size(); ++i ) {
                         const auto &[role, content] = req.messages[i];
                         history += ( role == "user" ? "Caller: " : "NPC: " ) + content + '\n';
@@ -4871,9 +4929,12 @@ void worker_loop()
                         reply.checked.speech, std::move( history ), {}, false
                     } );
                 }
+                reply.recap = std::move( recap );
                 req.radio_reply->set_value( std::move( reply ) );
             } else {
-                req.radio_reply->set_value( {} );
+                radio_dialogue::reply reply;
+                reply.recap = std::move( recap );
+                req.radio_reply->set_value( std::move( reply ) );
             }
         } else {
             std::lock_guard<std::mutex> lock( mutex );
@@ -5267,9 +5328,12 @@ tripoint_abs_ms resolve_move_target_for_test( const tripoint_abs_ms &origin,
 } // namespace llm_intent
 
 std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
-        radio_contacts::human_role role, int channel, const std::string &utterance,
-        const std::vector<turn> &heard_history )
+        const radio_contacts::human_contact &contact, int channel, const std::string &utterance,
+        const std::string &last_spoke )
 {
+    const std::string key = radio_memory::key_for( contact, get_avatar().getID() );
+    radio_memory::context memory = radio_memory::prepare( key );
+    radio_memory::append( key, true, utterance );
     if( !llm_intent::enabled() ) {
         return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
     }
@@ -5277,19 +5341,32 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
     // regions intersecting the speaker's 40-OMT sketch on the first human radio transmission.
     // Measure the first-reply delay and keep scanning passive and the player's map unrevealed.
     radio_contacts::overmap_sketch sketch = radio_contacts::familiar_overmap( speaker.pos_abs_omt() );
-    std::string prompt = build_radio_prompt( speaker, role, channel, utterance, sketch );
+    std::string prompt = build_radio_prompt( speaker, contact.role, channel, utterance, sketch );
     if( prompt.empty() ) {
         return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
+    }
+    if( !last_spoke.empty() ) {
+        prompt += "\n\n" + last_spoke;
     }
 
     std::vector<std::pair<std::string, std::string>> messages;
     messages.emplace_back( "system", std::move( prompt ) );
-    for( const turn &previous : heard_history ) {
-        messages.emplace_back( previous.from_player ? "user" : "assistant", previous.text );
+    bool has_meeting_events = false;
+    for( const radio_memory::turn &previous : memory.recent ) {
+        if( previous.meeting_event ) {
+            if( !has_meeting_events ) {
+                messages.front().second += "\n\nThings that happened between radio calls, oldest first:";
+                has_meeting_events = true;
+            }
+            messages.front().second += "\n*" + sanitize_text( previous.text ) + "*";
+        } else if( previous.from_player || messages.size() > 1 ) {
+            messages.emplace_back( previous.from_player ? "user" : "assistant",
+                                   sanitize_text( previous.text ) );
+        }
     }
     messages.emplace_back( "user", sanitize_text( utterance ) );
     return get_manager().enqueue_radio_reply( speaker, std::move( messages ), std::move( sketch ),
-            utterance );
+            utterance, std::nullopt, std::move( memory ) );
 }
 
 std::future<radio_dialogue::reply> radio_dialogue::request_meeting( npc &speaker,

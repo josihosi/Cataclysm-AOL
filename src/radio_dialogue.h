@@ -7,16 +7,12 @@
 #include <vector>
 
 #include "radio_contacts.h"
+#include "radio_memory.h"
 
 class npc;
 
 namespace radio_dialogue
 {
-struct turn {
-    bool from_player;
-    std::string text;
-};
-
 struct meeting_request {
     radio_contacts::overmap_sketch sketch;
     std::string caller_message;
@@ -35,11 +31,12 @@ struct reply {
     radio_contacts::checked_reply checked;
     std::optional<meeting_request> meeting;
     std::optional<focused_meeting_reply> focused;
+    std::optional<radio_memory::update> recap;
 };
 
 std::future<reply> request_reply( npc &speaker,
-        radio_contacts::human_role role, int channel, const std::string &utterance,
-        const std::vector<turn> &heard_history );
+        const radio_contacts::human_contact &contact, int channel, const std::string &utterance,
+        const std::string &last_spoke );
 std::future<reply> request_meeting( npc &speaker, meeting_request meeting,
                                    const std::string &previous_offer );
 void resolve_meeting_reply( reply &result );

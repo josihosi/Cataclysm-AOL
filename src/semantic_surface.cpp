@@ -249,6 +249,26 @@ class native_semantic_journal
                 ++discarded_recent_records;
             }
 
+            // Keep the latest authority and bounded diagnostics while the file
+            // is unavailable. A failed replacement must not rewrite them on
+            // each simulation turn or on every redraw.
+            if( retry_after != std::chrono::steady_clock::time_point{} &&
+                std::chrono::steady_clock::now() < retry_after ) {
+                return false;
+            }
+            const bool written = publish( *row, failure, measure );
+            if( written ) {
+                retry_after = {};
+                retry_delay = initial_retry_delay;
+            } else {
+                retry_after = std::chrono::steady_clock::now() + retry_delay;
+                retry_delay = std::min( retry_delay * 2, max_retry_delay );
+            }
+            return written;
+        }
+
+    private:
+        bool publish( const record &row, native_journal_failure &failure, bool measure ) {
             std::size_t pinned_bytes = 0;
             for( const auto &pin : pins ) {
                 pinned_bytes += pin.second->text.size();
@@ -256,7 +276,7 @@ class native_semantic_journal
             // Compact before another write can grow past the live authority
             // plus the diagnostic allowance. Initial publication also replaces
             // any unrelated previous process's file with a fresh generation.
-            if( !published || disk_bytes + row->text.size() > diagnostic_bytes + pinned_bytes + 512 ) {
+            if( !published || disk_bytes + row.text.size() > diagnostic_bytes + pinned_bytes + 512 ) {
                 return compact( failure, measure );
             }
             failure.field = "none";
@@ -272,7 +292,7 @@ class native_semantic_journal
             }
             failure.stage = "append_write";
             errno = 0;
-            output << row->text;
+            output << row.text;
             if( !output ) {
                 failure.error_code = errno;
                 failure.error_category = errno ? "generic" : "unavailable";
@@ -292,11 +312,10 @@ class native_semantic_journal
                 published = false;
                 return false;
             }
-            disk_bytes += row->text.size();
+            disk_bytes += row.text.size();
             return true;
         }
 
-    private:
         bool compact( native_journal_failure &failure, bool measure ) {
             raid_perf_scope diagnostic_scope( raid_perf_stage::native_journal_compact, measure &&
                                               raid_perf_journal_active() );
@@ -378,6 +397,8 @@ class native_semantic_journal
         }
 
         static constexpr std::size_t diagnostic_bytes = 4 * 1024 * 1024;
+        static constexpr std::chrono::seconds initial_retry_delay{ 1 };
+        static constexpr std::chrono::seconds max_retry_delay{ 8 };
         std::string path;
         std::string run;
         std::string current_frame;
@@ -397,6 +418,8 @@ class native_semantic_journal
         std::size_t generation = 0;
         std::size_t sequence = 0;
         std::size_t discarded_recent_records = 0;
+        std::chrono::steady_clock::time_point retry_after;
+        std::chrono::seconds retry_delay = initial_retry_delay;
         bool published = false;
 };
 

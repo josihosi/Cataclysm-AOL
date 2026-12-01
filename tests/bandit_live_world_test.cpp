@@ -4303,7 +4303,7 @@ TEST_CASE( "bandit_live_world_reconciles_materialized_spawns_with_abstract_speci
     REQUIRE( world.sites.size() == 1 );
     const bandit_live_world::site_record &site = world.sites.front();
     CHECK( site.site_id == "overmap_special:bandit_camp@10,20,0" );
-    CHECK( site.living_total == 6 );
+    CHECK( site.living_total == 14 );
     REQUIRE( site.members.size() == 2 );
     CHECK( site.members.front().npc_id == character_id( 203 ) );
     CHECK( site.members.back().npc_id == character_id( 204 ) );

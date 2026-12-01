@@ -742,11 +742,11 @@ struct OutputDebugStreamA : public std::ostream {
 
         // Use the file buffer from DebugFile
         OutputDebugStreamA( const std::shared_ptr<std::ostream> &stream )
-            : std::ostream( &buf ), buf( stream->rdbuf() ) {}
+            : std::ostream( &buf ), buf( stream ) {}
 
         // Intercept stream operations
         struct _Buf : public std::streambuf {
-            _Buf( std::streambuf *buf ) : buf( buf ) {
+            _Buf( const std::shared_ptr<std::ostream> &stream ) : stream( stream ), buf( stream->rdbuf() ) {
                 output_string.reserve( max );
             }
             virtual int overflow( int c ) override {
@@ -801,6 +801,7 @@ struct OutputDebugStreamA : public std::ostream {
             }
             static constexpr std::streamsize max = 4096;
             std::string output_string{};
+            std::shared_ptr<std::ostream> stream;
             std::streambuf *buf = nullptr;
         } buf;
 };
@@ -964,7 +965,6 @@ void DebugFile::init( DebugOutput output_mode, const cata_path &filename )
             return;
     }
 #ifdef _WIN32
-    static auto keep_shared_ptr = file;
     file = std::make_shared<OutputDebugStreamA>( file );
 #endif
     *file << "\n\n-----------------------------------------\n";

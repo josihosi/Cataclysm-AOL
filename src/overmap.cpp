@@ -3434,6 +3434,22 @@ std::optional<tripoint_om_omt> overmap::overmap_special_origin_at( const tripoin
     return it->second;
 }
 
+std::vector<tripoint_om_omt> overmap::overmap_special_footprint_at(
+    const tripoint_om_omt &p ) const
+{
+    std::vector<tripoint_om_omt> footprint;
+    const auto origin = overmap_special_origin_at( p );
+    const auto type = overmap_special_at( p );
+    if( origin && type ) {
+        for( const auto &[tile, placement] : overmap_special_placement_origins ) {
+            if( placement == *origin && overmap_special_at( tile ) == type ) {
+                footprint.push_back( tile );
+            }
+        }
+    }
+    return footprint;
+}
+
 bool overmap::is_river_node( const point_om_omt &p ) const
 {
     return !!get_river_node_at( p );

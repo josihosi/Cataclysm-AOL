@@ -105,6 +105,8 @@
 #include "pimpl.h"
 #include "player_activity.h"
 #include "point.h"
+#include "radio_meeting_handoff.h"
+#include "radio_meeting_travel.h"
 #include "projectile.h"
 #include "ranged.h"
 #include "raid_decision_trace.h"
@@ -3386,10 +3388,17 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         return;
     }
     act_on_danger_assessment();
-    // Escape/combat may have moved us away from the interrupted corpse. Drop
-    // only that non-resumable pulp activity, retaining the ordinary job route.
-    if( activity.id() == ACT_PULP && !peek_destination_activity().is_null() &&
-        !can_do_pulp() ) {
+    if( ( activity.id() == ACT_PULP || pulp_location ) && radio_meeting::has_camp_order( *this ) ) {
+        // A saved pulp detour must yield without clearing the radio travel order.
+        if( activity.id() == ACT_PULP ) {
+            activity = player_activity();
+            current_activity_id = peek_destination_activity().id();
+        }
+        pulp_location.reset();
+        path.clear();
+    } else if( activity.id() == ACT_PULP && !peek_destination_activity().is_null() &&
+               !can_do_pulp() ) {
+        // Escape or combat may have moved us away from the interrupted corpse.
         revert_after_activity();
         pulp_location.reset();
     }
@@ -5758,7 +5767,7 @@ npc_action npc::address_needs( float danger )
         return npc_noop;
     }
 
-    if( !activity || activity.id() == ACT_PULP ) {
+    if( ( !activity || activity.id() == ACT_PULP ) && !radio_meeting::has_camp_order( *this ) ) {
         if( can_do_pulp() ) {
             if( !activity ) {
                 assign_activity( pulp_activity_actor( *pulp_location ) );
@@ -5836,6 +5845,12 @@ npc_action npc::address_player()
     }
 
     if( attitude == NPCATT_MUG && sees( here, player_character ) ) {
+        if( radio_meeting::bandit_under_cover( player_character, *this ) ||
+            radio_meeting::traveler_handoff_for( get_avatar(), *this ) ==
+            radio_meeting::traveler_handoff::pending ) {
+            set_attitude( NPCATT_NULL );
+            return npc_undecided;
+        }
         if( one_in( 3 ) ) {
             say( chat_snippets().snip_mug_dontmove.translated() );
         }
@@ -8574,6 +8589,10 @@ bool npc::has_omt_destination() const
 
 void npc::reach_omt_destination()
 {
+    if( radio_meeting::handle_traveler_arrival( *this ) ||
+        radio_meeting::handle_camp_arrival( *this ) ) {
+        return;
+    }
     if( !omt_path.empty() ) {
         omt_path.clear();
     }
@@ -8639,6 +8658,9 @@ void npc::reach_omt_destination()
 
 void npc::set_omt_destination()
 {
+    if( radio_meeting::has_traveler_order( *this ) || radio_meeting::has_camp_order( *this ) ) {
+        return;
+    }
     /* TODO: Make NPCs' movement more intelligent.
      * Right now this function just makes them attempt to address their needs:
      *  if we need ammo, go to a gun store, if we need food, go to a grocery
@@ -8765,6 +8787,9 @@ void npc::go_to_omt_destination( const std::function<bool(
         // counter happy
         move_pause();
         reach_omt_destination();
+        return;
+    }
+    if( radio_meeting::move_between_floors( *this ) ) {
         return;
     }
     if( prepare_omt_destination_path( path_validator ) ) {
@@ -10282,6 +10307,9 @@ bool npc::has_active_operation_duty() const
 {
     if( is_dead() ) {
         return false;
+    }
+    if( radio_meeting::has_camp_order( *this ) || radio_meeting::has_traveler_order( *this ) ) {
+        return true;
     }
     const auto *site = bandit_live_world::active_operation_duty_site_for(
                            overmap_buffer.global_state.bandit_live_world, getID() );

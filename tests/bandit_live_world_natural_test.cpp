@@ -3,6 +3,7 @@
 #include "bandit_pursuit_handoff.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <set>
 #include <iostream>
@@ -11,25 +12,34 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "activity_actor_definitions.h"
 #include "calendar.h"
+#include "behavior.h"
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
+#include "character_oracle.h"
 #include "avatar.h"
 #include "clzones.h"
 #include "coordinates.h"
+#include "current_map.h"
 #include "do_turn.h"
 #include "faction.h"
 #include "game.h"
 #include "item.h"
+#include "item_group.h"
 #include "json.h"
 #include "json_loader.h"
 #include "live_light.h"
 #include "map.h"
+#include "map_extras.h"
+#include "mapbuffer.h"
 #include "map_helpers.h"
 #include "map_helpers_tests.h"
 #include "map_scale_constants.h"
+#include "mission.h"
 #include "npc.h"
 #include "options.h"
 #include "path_info.h"
@@ -37,8 +47,14 @@
 #include "omdata.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
+#include "pathfinding.h"
 #include "point.h"
 #include "player_helpers.h"
+#include "radio_contacts.h"
+#include "radio_meeting.h"
+#include "radio_meeting_handoff.h"
+#include "radio_meeting_travel.h"
+#include "radio_memory.h"
 #include "rng.h"
 #include "regional_settings.h"
 #include "worldfactory.h"
@@ -47,6 +63,17 @@ static const string_id<npc_template> npc_template_test_talker( "test_talker" );
 
 namespace
 {
+std::vector<std::string> recent_meeting_events( const std::string &key )
+{
+    std::vector<std::string> events;
+    for( const radio_memory::turn &line : radio_memory::prepare( key ).recent ) {
+        if( line.meeting_event ) {
+            events.push_back( line.text );
+        }
+    }
+    return events;
+}
+
 TEST_CASE( "local reality safety preflight rejects thermal hostile contact", "[bandit][observer]" )
 {
     clear_avatar();
@@ -232,13 +259,18 @@ void check_native_camp_registrations( bandit_live_world::world_state &state,
                                       const std::map<std::string, tripoint_abs_omt> &camps )
 {
     for( const auto &camp : camps ) {
+        CAPTURE( camp.first );
         const bandit_live_world::abstract_bootstrap_result registered =
             bandit_live_world::register_abstract_sites_near( state, camp.second, 3,
                     existing_special_lookup );
         CHECK( registered.created_sites == 1 );
-        CHECK( registered.recognized_tiles == 4 );
         const bandit_live_world::site_record *site = find_site_by_source( state, camp.first );
         REQUIRE( site != nullptr );
+        const auto surface_tiles = std::count_if( site->footprint.begin(), site->footprint.end(),
+        []( const tripoint_abs_omt & tile ) {
+            return tile.z() == 0;
+        } );
+        CHECK( registered.recognized_tiles == surface_tiles );
         CHECK( site->anchor == camp.second );
         CHECK( site->profile == ( camp.first == "cannibal_camp" ?
                                   bandit_live_world::hostile_site_profile::cannibal_camp :
@@ -247,11 +279,51 @@ void check_native_camp_registrations( bandit_live_world::world_state &state,
             bandit_live_world::register_abstract_sites_near( state, camp.second, 3,
                     existing_special_lookup );
         CHECK( repeated.created_sites == 0 );
-        CHECK( repeated.recognized_tiles == 4 );
+        CHECK( repeated.recognized_tiles == surface_tiles );
     }
     CHECK( state.sites.size() == camps.size() );
 }
 } // namespace
+
+TEST_CASE( "nearby camp registration preserves casualties across save and reload",
+           "[bandit][live_world][abstract_bootstrap]" )
+{
+    using namespace bandit_live_world;
+    world_state state;
+    const tripoint_abs_omt cabin( 130, 171, 0 );
+    const auto lookup = [&]( const tripoint_abs_omt &point ) -> std::optional<std::string> {
+        return point == cabin ? std::optional<std::string>( "bandit_cabin" ) : std::nullopt;
+    };
+    REQUIRE( register_abstract_sites_near( state, cabin, 3, lookup ).created_sites == 1 );
+    REQUIRE( state.sites.size() == 1 );
+    REQUIRE( state.sites.front().living_total == 2 );
+
+    const tripoint_abs_ms ground = project_to<coords::ms>( cabin );
+    for( int id = 1; id <= 2; ++id ) {
+        REQUIRE( claim_tracked_spawn( state, "bandit", character_id( id ), ground + point( id, 0 ),
+                                      std::string( "bandit_cabin" ), std::nullopt, lookup ) );
+    }
+    const character_id casualty( 2 );
+    REQUIRE( update_member_state( state.sites.front(), casualty, member_state::dead, "test casualty" ) );
+
+    const auto rescan_and_check = [&]( world_state &current ) {
+        const auto scan = register_abstract_sites_near( current, cabin, 3, lookup );
+        CHECK( scan.created_sites == 0 );
+        CHECK( scan.recognized_tiles == 1 );
+        REQUIRE( current.sites.size() == 1 );
+        const site_record &site = current.sites.front();
+        const roster_view roster = site.roster();
+        CHECK( roster.valid );
+        CHECK( roster.living_total == 1 );
+        CHECK( roster.ready_concrete_total == 1 );
+        CHECK( roster.unmaterialized_home_total == 0 );
+        REQUIRE( site.find_member( casualty ) );
+        CHECK( site.find_member( casualty )->state == member_state::dead );
+    };
+    rescan_and_check( state );
+    world_state loaded = round_trip( state );
+    rescan_and_check( loaded );
+}
 
 TEST_CASE( "naturally generated hostile camps register and reconcile their mapgen rosters",
            "[bandit][live_world][natural_worldgen][slow]" )
@@ -303,8 +375,8 @@ TEST_CASE( "naturally generated hostile camps register and reconcile their mapge
     CHECK( cannibal_site->profile == bandit_live_world::hostile_site_profile::cannibal_camp );
     CHECK( bandit_site->footprint.size() == 8 );
     CHECK( cannibal_site->footprint.size() == 8 );
-    CHECK( bandit_site->living_total == 6 );
-    CHECK( cannibal_site->living_total == 5 );
+    CHECK( bandit_site->living_total == 14 );
+    CHECK( cannibal_site->living_total == 14 );
 
     for( const std::pair<const std::string, tripoint_abs_omt> &camp : camps ) {
         const bandit_live_world::abstract_bootstrap_result repeat =
@@ -437,7 +509,7 @@ TEST_CASE( "naturally generated hostile camps register and reconcile their mapge
     CHECK( durable_state_before == serialize_state( state ) );
 }
 
-TEST_CASE( "deterministic Native camp special placement registers both camp factions",
+TEST_CASE( "deterministic Native camp special placement matches all four camp rosters",
            "[bandit][live_world][natural_worldgen][registration]" )
 {
     const bandit_live_world::world_state old_world =
@@ -454,6 +526,7 @@ TEST_CASE( "deterministic Native camp special placement registers both camp fact
                 }
             }
         }
+        MAPBUFFER.clear_outside_reality_bubble();
         overmap_buffer.clear();
         overmap_buffer.global_state.bandit_live_world = old_world;
         g->set_seed( old_seed );
@@ -485,41 +558,58 @@ TEST_CASE( "deterministic Native camp special placement registers both camp fact
             }
             const std::vector<tripoint_om_omt> placed = generated.place_special(
                         special, local, om_direction::type::north, no_city, false, false );
-            for( const tripoint_om_omt tile : placed ) {
-                if( generated.overmap_special_at( tile ) == special_id ) {
-                    const tripoint_om_omt origin = generated.overmap_special_origin_at( tile ).value_or( tile );
-                    return project_combine( generated.pos(), origin );
-                }
+            const auto anchor = std::min_element( placed.begin(), placed.end(),
+            []( const tripoint_om_omt & lhs, const tripoint_om_omt & rhs ) {
+                return std::make_tuple( lhs.z(), lhs.x(), lhs.y() ) <
+                       std::make_tuple( rhs.z(), rhs.x(), rhs.y() );
+            } );
+            if( anchor != placed.end() && generated.overmap_special_at( *anchor ) == special_id ) {
+                return project_combine( generated.pos(), *anchor );
             }
         }
         return std::nullopt;
     };
 
-    const std::map<std::string, tripoint_abs_omt> camps = {
-        {
-            "bandit_camp", place_native_special( overmap_special_id( "bandit_camp" ) ).value_or(
-                tripoint_abs_omt::invalid )
-        },
-        {
-            "cannibal_camp", place_native_special( overmap_special_id( "cannibal_camp" ) ).value_or(
-                tripoint_abs_omt::invalid )
-        }
+    const std::map<std::string, int> expected_headcounts = {
+        { "bandit_cabin", 2 }, { "bandit_camp", 14 }, { "bandit_work_camp", 6 }, { "cannibal_camp", 14 }
     };
-    for( const auto &camp : camps ) {
-        REQUIRE( camp.second != tripoint_abs_omt::invalid );
+    std::map<std::string, tripoint_abs_omt> camps;
+    for( const auto &entry : expected_headcounts ) {
+        const auto anchor = place_native_special( overmap_special_id( entry.first ) );
+        REQUIRE( anchor );
+        camps.emplace( entry.first, *anchor );
     }
     check_native_camp_registrations( state, camps );
-    REQUIRE( state.sites.size() == 2 );
+    REQUIRE( state.sites.size() == expected_headcounts.size() );
     std::set<character_id> all_members;
     for( const auto &camp : camps ) {
+        CAPTURE( camp.first );
+        const int expected = expected_headcounts.at( camp.first );
         const auto *site = find_site_by_source( state, camp.first );
         REQUIRE( site );
-        generate_camp_footprint( *site );
+        CHECK( site->living_total == expected );
+        CHECK( site->members.empty() );
+        std::vector<character_id> cabin_residents;
+        if( camp.first == "bandit_cabin" ) {
+            REQUIRE( radio_contacts::materialize_camp_members( site->site_id, expected ) == expected );
+            REQUIRE( site->members.size() == static_cast<std::size_t>( expected ) );
+            for( const auto &member : site->members ) {
+                REQUIRE( overmap_buffer.find_npc( member.npc_id ) );
+                cabin_residents.push_back( member.npc_id );
+            }
+            smallmap visit;
+            visit.generate( site->anchor, calendar::turn, true );
+        } else {
+            generate_camp_footprint( *site );
+        }
         site = find_site_by_source( state, camp.first );
         REQUIRE( site );
-        REQUIRE( site->members.size() == 14 );
-        CHECK( site->living_total == 14 );
+        REQUIRE( site->members.size() == static_cast<std::size_t>( expected ) );
+        CHECK( site->living_total == expected );
         CHECK( site->roster().valid );
+        for( const character_id id : cabin_residents ) {
+            CHECK( site->has_member( id ) );
+        }
         for( const auto &member : site->members ) {
             REQUIRE( all_members.insert( member.npc_id ).second );
             const auto actor = overmap_buffer.find_npc( member.npc_id );
@@ -532,14 +622,1114 @@ TEST_CASE( "deterministic Native camp special placement registers both camp fact
     for( const auto &camp : camps ) {
         const auto *site = find_site_by_source( loaded, camp.first );
         REQUIRE( site );
-        CHECK( site->members.size() == 14 );
+        CHECK( site->members.size() == static_cast<std::size_t>( expected_headcounts.at( camp.first ) ) );
         CHECK( site->roster().valid );
         const auto repeated = bandit_live_world::register_abstract_sites_near(
                                   state, camp.second, 3, existing_special_lookup );
         CHECK( repeated.created_sites == 0 );
-        CHECK( repeated.recognized_tiles == 4 );
     }
-    CHECK( all_members.size() == 28 );
+
+    using namespace bandit_live_world;
+    const tripoint_abs_omt work_camp = camps.at( "bandit_work_camp" );
+    const tripoint_abs_omt old_corner = work_camp + point( 2, 2 );
+    const auto partial_lookup = [&]( const tripoint_abs_omt &tile ) -> std::optional<std::string> {
+        return tile == old_corner ? std::optional<std::string>( "bandit_work_camp" ) : std::nullopt;
+    };
+    world_state legacy;
+    REQUIRE( register_abstract_site( legacy, anchor_source_kind::overmap_special, "bandit_work_camp",
+                                     old_corner, partial_lookup, 3 ) );
+    const std::string legacy_id = legacy.sites.front().site_id;
+    legacy = round_trip( legacy );
+    CHECK( register_abstract_sites_near( legacy, work_camp, 3,
+                                        existing_special_lookup ).created_sites == 0 );
+    const character_id legacy_member( 401 );
+    REQUIRE( claim_tracked_spawn( legacy, "bandit", legacy_member,
+                                  project_to<coords::ms>( work_camp ), std::string( "bandit_work_camp" ),
+                                  std::nullopt, existing_special_lookup ) );
+    REQUIRE( legacy.sites.size() == 1 );
+    CHECK( legacy.sites.front().site_id == legacy_id );
+    CHECK( legacy.sites.front().anchor == old_corner );
+    CHECK( legacy.sites.front().living_total == 3 );
+    CHECK( legacy.sites.front().has_member( legacy_member ) );
+}
+
+namespace
+{
+class camp_roster_review_fixture
+{
+    public:
+        camp_roster_review_fixture() {
+            overmap_buffer.clear();
+            state.clear();
+            constexpr unsigned int seed = 830205018;
+            g->set_seed( seed );
+            rng_set_engine_seed( seed );
+            overmap_special_batch empty_batch( region );
+            overmap_buffer.create_custom_overmap( region, empty_batch );
+        }
+
+        ~camp_roster_review_fixture() {
+            for( const auto &site : state.sites ) {
+                for( const auto &member : site.members ) {
+                    auto actor = overmap_buffer.remove_npc( member.npc_id );
+                    if( actor && actor->get_faction() ) {
+                        actor->get_faction()->remove_member( member.npc_id );
+                    }
+                }
+            }
+            MAPBUFFER.clear_outside_reality_bubble();
+            overmap_buffer.clear();
+            state = std::move( old_world );
+            g->set_seed( old_seed );
+        }
+
+    protected:
+        tripoint_abs_omt place( const overmap_special_id &type,
+                                om_direction::type direction = om_direction::type::north ) {
+            const tripoint_om_omt local( 26, 10, 0 );
+            overmap &om = overmap_buffer.get( region );
+            om.place_special_forced( type, local, direction );
+            REQUIRE( om.overmap_special_at( local ) == type );
+            return project_combine( region, local );
+        }
+
+        bandit_live_world::world_state &state = overmap_buffer.global_state.bandit_live_world;
+
+    private:
+        bandit_live_world::world_state old_world = state;
+        unsigned int old_seed = g->get_seed();
+        const point_abs_om region{ 2, 1 };
+};
+} // namespace
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a first partial visit seeds the whole bandit camp roster",
+                  "[bandit][live_world][camp_roster]" )
+{
+    using namespace bandit_live_world;
+    const bool work_camp = GENERATE( false, true );
+    const std::string source = work_camp ? "bandit_work_camp" : "bandit_camp";
+    const int expected = work_camp ? 6 : 14;
+    const tripoint_abs_omt anchor = place( overmap_special_id( source ) );
+    const tripoint_abs_omt first_tile = work_camp ? anchor + point( 1, 1 ) : anchor;
+    {
+        smallmap first_visit;
+        first_visit.generate( first_tile, calendar::turn, true );
+    }
+    const tripoint_abs_sm next_tile = project_to<coords::sm>( work_camp ? anchor : anchor + point::east );
+    REQUIRE_FALSE( MAPBUFFER.lookup_submap_cached( next_tile ) );
+    const auto *site = find_site_by_source( state, source );
+    REQUIRE( site );
+    REQUIRE( site->roster().valid );
+    CHECK( site->living_total == expected );
+    if( work_camp ) {
+        CHECK( site->members.empty() );
+    }
+
+    const auto scan = register_abstract_sites_near( state, anchor, 3, existing_special_lookup );
+    CHECK( scan.created_sites == 0 );
+    REQUIRE( scan.recognized_tiles == ( work_camp ? 9 : 4 ) );
+    REQUIRE( state.sites.size() == 1 );
+    CHECK( state.sites.front().living_total == expected );
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a first visit after an offscreen response keeps the authored roster",
+                  "[bandit][live_world][camp_roster]" )
+{
+    using namespace bandit_live_world;
+    const bool cannibals = GENERATE( false, true );
+    const std::string source = cannibals ? "cannibal_camp" : "bandit_camp";
+    const std::string common_role = cannibals ? "cannibal_hunter" : "bandit";
+    const tripoint_abs_omt anchor = place( overmap_special_id( source ) );
+    REQUIRE( register_abstract_sites_near( state, anchor, 3, existing_special_lookup ).created_sites == 1 );
+    auto &before = state.sites.front();
+    REQUIRE( before.living_total == 14 );
+    before.camp_decision.state = camp_decision_state::report_awaiting_assessment;
+    REQUIRE( materialize_live_bandit_response_members_for_test( before.site_id ) > 0 );
+    std::vector<character_id> residents;
+    for( const auto &member : before.members ) {
+        residents.push_back( member.npc_id );
+    }
+    const auto footprint = before.footprint;
+    for( const tripoint_abs_omt &tile : footprint ) {
+        if( tile.z() == 0 ) {
+            smallmap visit;
+            visit.generate( tile, calendar::turn, true );
+        }
+    }
+
+    REQUIRE( state.sites.size() == 1 );
+    const auto &after = state.sites.front();
+    REQUIRE( after.roster().valid );
+    CHECK( after.living_total == 14 );
+    CHECK( after.roster().materialized_living_total == 14 );
+    const auto common_residents = std::count_if( after.members.begin(), after.members.end(),
+    [&]( const member_record & member ) {
+        return member.npc_template_id == common_role;
+    } );
+    CHECK( common_residents == 8 );
+    for( const character_id &id : residents ) {
+        CHECK( after.has_member( id ) );
+    }
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a legacy split work camp keeps one roster and radio contact",
+                  "[bandit][live_world][camp_roster]" )
+{
+    using namespace bandit_live_world;
+    const int active_outings = GENERATE( 0, 1, 2 );
+    const std::string source = "bandit_work_camp";
+    const tripoint_abs_omt center = place( overmap_special_id( source ) );
+    const std::array<character_id, 2> residents = { character_id( 401 ), character_id( 402 ) };
+    std::vector<std::string> active_ids;
+    for( std::size_t i = 0; i < residents.size(); ++i ) {
+        const tripoint_abs_omt former_anchor = i == 0 ? center + point( -1, -1 ) : center;
+        const auto partial_lookup = [&]( const tripoint_abs_omt &tile ) -> std::optional<std::string> {
+            return tile == former_anchor ? std::optional<std::string>( source ) : std::nullopt;
+        };
+        REQUIRE( register_abstract_site( state, anchor_source_kind::overmap_special, source,
+                                         former_anchor, partial_lookup, 4 ) );
+        REQUIRE( claim_tracked_spawn( state, "bandit", residents[i], project_to<coords::ms>( former_anchor ),
+                                      source, std::nullopt, partial_lookup ) );
+        if( active_outings >= static_cast<int>( residents.size() - i ) ) {
+            const tripoint_abs_ms spawn = project_to<coords::ms>( former_anchor );
+            const int extra_id = 500 + static_cast<int>( i ) * 2;
+            for( int id : { extra_id, extra_id + 1 } ) {
+                REQUIRE( claim_tracked_spawn( state, "bandit", character_id( id ), spawn,
+                                              source, std::nullopt, partial_lookup ) );
+            }
+            auto &active = state.sites.back();
+            radio_camp_outing outing;
+            outing.mission_uid = 900 + static_cast<int>( i );
+            outing.members = { residents[i], character_id( extra_id ), character_id( extra_id + 1 ) };
+            outing.split_tile = center + point( 5, 0 );
+            outing.hiding_tile = center + point( 6, 1 );
+            active.radio_outing = outing;
+            for( const auto &id : outing.members ) {
+                REQUIRE( update_member_state( active, id, member_state::outbound, "radio outing" ) );
+            }
+            REQUIRE( active.roster().valid );
+            active_ids.push_back( active.site_id );
+        }
+    }
+    REQUIRE( state.sites.size() == 2 );
+    state = round_trip( state );
+    REQUIRE( register_abstract_sites_near( state, center, 3, existing_special_lookup ).recognized_tiles == 9 );
+
+    const auto contact_count = [&]() {
+        const auto scan = radio_contacts::scan_nearby( center );
+        int count = 0;
+        for( const auto &channel : scan.humans ) {
+            count += static_cast<int>( std::count_if( channel.begin(), channel.end(),
+            []( const radio_contacts::human_contact & contact ) {
+                return contact.role == radio_contacts::human_role::bandit;
+            } ) );
+        }
+        return count;
+    };
+    CHECK( contact_count() == ( active_outings == 0 ? 1 : 0 ) );
+    if( active_outings == 2 ) {
+        REQUIRE( state.sites.size() == 2 );
+        auto *returned = state.find_site( active_ids.front() );
+        REQUIRE( returned );
+        REQUIRE( returned->radio_outing );
+        for( const auto &id : returned->radio_outing->members ) {
+            REQUIRE( update_member_state( *returned, id, member_state::at_home, "returned" ) );
+        }
+        returned->radio_outing.reset();
+        register_abstract_sites_near( state, center, 3, existing_special_lookup );
+        CHECK( contact_count() == 0 );
+    }
+    REQUIRE( state.sites.size() == 1 );
+    const auto &canonical = state.sites.front();
+    for( const character_id &id : residents ) {
+        CHECK( canonical.has_member( id ) );
+    }
+    if( active_outings > 0 ) {
+        CHECK( canonical.site_id == active_ids.back() );
+        REQUIRE( canonical.radio_outing );
+        CHECK( canonical.radio_outing->mission_uid == 901 );
+        CHECK( canonical.count_members_in_state( member_state::outbound ) == 3 );
+    }
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a fixed hostile compound has one shared roster and radio",
+                  "[bandit][live_world][camp_roster][compound][slow]" )
+{
+    using namespace bandit_live_world;
+    struct compound {
+        const char *source;
+        int residents;
+        std::size_t tiles;
+        tripoint corner;
+    };
+    const int index = GENERATE( 0, 1, 2, 3 );
+    const std::array<compound, 4> compounds{ {
+        { "bandit_garage", 9, 4, { 1, 0, 1 } },
+        { "ws_biker_dump", 24, 18, { 3, 3, 0 } },
+        { "o_container_yard_inland_bandit", 46, 51, { 6, 2, 0 } },
+        { "cannibal_camp", 14, 8, { 1, 1, 1 } }
+    } };
+    const auto &spec = compounds[index];
+    CAPTURE( spec.source );
+    const auto direction = om_direction::type::east;
+    const tripoint_abs_omt placement = place( overmap_special_id( spec.source ), direction );
+    const tripoint_abs_omt first_observed = placement + om_direction::rotate( spec.corner, direction );
+    REQUIRE( register_abstract_sites_near( state, first_observed, 0,
+                                         existing_special_lookup ).created_sites == 1 );
+    REQUIRE( state.sites.size() == 1 );
+    auto &site = state.sites.front();
+    CHECK( site.footprint.size() == spec.tiles );
+    const std::string site_id = site.site_id;
+    REQUIRE( site.living_total == spec.residents );
+    CHECK( site.members.empty() );
+    CHECK( register_abstract_sites_near( state, placement, 12,
+                                        existing_special_lookup ).created_sites == 0 );
+    REQUIRE( state.sites.size() == 1 );
+
+    const auto scan = radio_contacts::scan_nearby( placement );
+    int contacts = 0;
+    int frequency = 0;
+    for( const auto &channel : scan.humans ) {
+        ++frequency;
+        for( const auto &contact : channel ) {
+            CHECK( contact.site_id == site_id );
+            CHECK( contact.role == ( index == 3 ? radio_contacts::human_role::cannibal :
+                                    radio_contacts::human_role::bandit ) );
+            npc *speaker = radio_contacts::find_speaker( contact, placement, frequency );
+            REQUIRE( speaker );
+            CHECK( site.has_member( speaker->getID() ) );
+            ++contacts;
+        }
+    }
+    CHECK( contacts == 1 );
+
+    site.camp_decision.state = camp_decision_state::report_awaiting_assessment;
+    REQUIRE( materialize_live_bandit_response_members_for_test( site_id ) > 0 );
+    const int remaining = site.roster().unmaterialized_home_total;
+    REQUIRE( radio_contacts::materialize_camp_members( site_id, remaining ) == remaining );
+    REQUIRE( site.members.size() == static_cast<std::size_t>( spec.residents ) );
+    CHECK( std::count_if( site.members.begin(), site.members.end(), []( const member_record &member ) {
+        return member.home_spawn_tile.z() > 0;
+    } ) == ( index == 2 ? 1 : 0 ) );
+    std::set<character_id> early_residents;
+    for( const auto &member : site.members ) {
+        REQUIRE( early_residents.insert( member.npc_id ).second );
+    }
+    const auto footprint = site.footprint;
+    for( const tripoint_abs_omt &tile : footprint ) {
+        if( tile.z() == 0 ) {
+            smallmap visit;
+            swap_map active_visit( *visit.cast_to_map() );
+            visit.generate( tile, calendar::turn, true );
+        }
+    }
+    const site_record *visited = state.find_site( site_id );
+    REQUIRE( visited );
+    REQUIRE( visited->roster().valid );
+    CHECK( visited->living_total == spec.residents );
+    CHECK( visited->members.size() == static_cast<std::size_t>( spec.residents ) );
+    for( const auto &resident : early_residents ) {
+        REQUIRE( visited->has_member( resident ) );
+        CHECK_FALSE( visited->find_member( resident )->pending_native_spawn );
+    }
+    for( const site_record &encounter : state.sites ) {
+        if( encounter.site_id != site_id ) {
+            CHECK( encounter.source_kind == anchor_source_kind::map_extra );
+            CHECK( encounter.source_id == "mx_looters" );
+        }
+    }
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a container yard keeps map-extra looters off its roster",
+                  "[bandit][live_world][camp_roster][compound]" )
+{
+    using namespace bandit_live_world;
+    const std::string source = "o_container_yard_inland_bandit";
+    const tripoint_abs_omt yard = place( overmap_special_id( source ) );
+    const tripoint_abs_omt fence = yard + point( 0, 2 );
+    smallmap visit;
+    swap_map active_visit( *visit.cast_to_map() );
+    visit.generate( fence, calendar::turn, true );
+    // Give the looter extra passable squares regardless of the random yard fixtures.
+    visit.cast_to_map()->draw_fill_background( ter_str_id( "t_pavement" ) );
+    const auto count_looters = [&]() {
+        const auto *encounter = find_site_by_source( state, "mx_looters" );
+        return encounter ? encounter->members.size() : 0;
+    };
+    const auto before = count_looters();
+    MapExtras::apply_function( map_extra_id( "mx_looters" ), *visit.cast_to_map(),
+                              project_to<coords::sm>( fence ) );
+    CHECK( count_looters() > before );
+    const auto *camp = find_site_by_source( state, source );
+    REQUIRE( camp );
+    CHECK( camp->members.empty() );
+    CHECK( camp->living_total == 46 );
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "an already visited garage adopts saved survivors",
+                  "[bandit][live_world][camp_roster][compound]" )
+{
+    using namespace bandit_live_world;
+    const tripoint_abs_omt garage = place( overmap_special_id( "bandit_garage" ) );
+    for( const point &offset : { point::zero, point::east } ) {
+        smallmap visit;
+        swap_map active_visit( *visit.cast_to_map() );
+        visit.generate( garage + offset, calendar::turn, true );
+    }
+    REQUIRE( state.sites.size() == 1 );
+    const auto &members = state.sites.front().members;
+    REQUIRE( members.size() == 9 );
+    const character_id casualty = members.back().npc_id;
+    std::set<character_id> survivors;
+    for( const auto &member : members ) {
+        if( member.npc_id != casualty ) {
+            survivors.insert( member.npc_id );
+        }
+    }
+    auto dead_npc = overmap_buffer.remove_npc( casualty );
+    REQUIRE( dead_npc );
+    if( dead_npc->get_faction() ) {
+        dead_npc->get_faction()->remove_member( casualty );
+    }
+    // Simulate a save made before garage NPCs were tracked by the overmap.
+    state.sites.clear();
+    REQUIRE( register_abstract_sites_near( state, garage, 3, existing_special_lookup ).created_sites == 1 );
+    REQUIRE( state.sites.size() == 1 );
+    const auto &site = state.sites.front();
+    CHECK( site.roster().valid );
+    CHECK( site.living_total == 8 );
+    CHECK( site.roster().unmaterialized_home_total == 0 );
+    CHECK_FALSE( site.has_member( casualty ) );
+    for( const auto &id : survivors ) {
+        REQUIRE( site.has_member( id ) );
+        const auto resident = overmap_buffer.find_npc( id );
+        REQUIRE( resident );
+        CHECK( site.find_member( id )->npc_template_id == resident->idz.str() );
+    }
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture,
+                  "a partial legacy biker dump keeps survivors and budgets untouched columns",
+                  "[bandit][live_world][camp_roster][compound]" )
+{
+    using namespace bandit_live_world;
+    const std::string source = "ws_biker_dump";
+    const tripoint_abs_omt dump = place( overmap_special_id( source ) );
+    const bool occupied_column_visited = GENERATE( false, true );
+    const std::array<tripoint_abs_omt, 2> occupied_columns{
+        dump + point( 2, 1 ), dump + point( 2, 2 )
+    };
+    {
+        smallmap visit;
+        swap_map active_visit( *visit.cast_to_map() );
+        visit.generate( dump, calendar::turn, true );
+    }
+    REQUIRE( state.sites.size() == 1 );
+    REQUIRE( state.sites.front().members.empty() );
+    const int supply_per_resident = state.sites.front().supply_units / 24;
+    REQUIRE( supply_per_resident > 0 );
+    character_id casualty;
+    std::set<character_id> survivors;
+    if( occupied_column_visited ) {
+        for( const tripoint_abs_omt &tile : occupied_columns ) {
+            smallmap visit;
+            swap_map active_visit( *visit.cast_to_map() );
+            visit.generate( tile, calendar::turn, true );
+        }
+        REQUIRE( state.sites.front().members.size() > 1 );
+        casualty = state.sites.front().members.back().npc_id;
+        for( const member_record &member : state.sites.front().members ) {
+            if( member.npc_id != casualty ) {
+                survivors.insert( member.npc_id );
+            }
+        }
+        auto dead = overmap_buffer.remove_npc( casualty );
+        REQUIRE( dead );
+        if( dead->get_faction() ) {
+            dead->get_faction()->remove_member( casualty );
+        }
+    }
+
+    // The old save has generated submaps and surviving NPCs, but no camp ledger.
+    state.sites.clear();
+    REQUIRE( register_abstract_sites_near( state, dump, 4, existing_special_lookup ).created_sites == 1 );
+    REQUIRE( state.sites.size() == 1 );
+    const int expected = occupied_column_visited ? 23 : 24;
+    REQUIRE( state.sites.front().roster().valid );
+    CHECK( state.sites.front().living_total == expected );
+    CHECK( state.sites.front().supply_accounted_living_total == expected );
+    CHECK( state.sites.front().supply_units == expected * supply_per_resident );
+    CHECK( state.sites.front().members.size() == survivors.size() );
+    for( const character_id &id : survivors ) {
+        CHECK( state.sites.front().has_member( id ) );
+    }
+    const auto scan = radio_contacts::scan_nearby( dump );
+    int contacts = 0;
+    for( const auto &channel : scan.humans ) {
+        for( const radio_contacts::human_contact &contact : channel ) {
+            if( contact.site_id == state.sites.front().site_id ) {
+                ++contacts;
+            }
+        }
+    }
+    CHECK( contacts == 1 );
+    const auto footprint = state.sites.front().footprint;
+    for( const tripoint_abs_omt &tile : footprint ) {
+        if( tile.z() != 0 || tile == dump ||
+            ( occupied_column_visited &&
+              std::find( occupied_columns.begin(), occupied_columns.end(), tile ) != occupied_columns.end() ) ) {
+            continue;
+        }
+        smallmap visit;
+        swap_map active_visit( *visit.cast_to_map() );
+        visit.generate( tile, calendar::turn, true );
+    }
+    REQUIRE( state.sites.size() == 1 );
+    CHECK( state.sites.front().roster().valid );
+    CHECK( state.sites.front().living_total == expected );
+    CHECK( state.sites.front().roster().unmaterialized_home_total == 0 );
+    CHECK_FALSE( state.sites.front().has_member( casualty ) );
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture,
+                  "a partial legacy cannibal camp keeps its survivors and untouched roster",
+                  "[bandit][live_world][camp_roster][compound]" )
+{
+    using namespace bandit_live_world;
+    const std::string source = "cannibal_camp";
+    const tripoint_abs_omt camp = place( overmap_special_id( source ) );
+    {
+        smallmap visit;
+        swap_map active_visit( *visit.cast_to_map() );
+        visit.generate( camp, calendar::turn, true );
+    }
+    REQUIRE( state.sites.size() == 1 );
+    REQUIRE( state.sites.front().members.size() == 4 );
+    std::vector<character_id> survivors;
+    for( const auto &member : state.sites.front().members ) {
+        survivors.push_back( member.npc_id );
+    }
+    const character_id casualty = survivors.back();
+    survivors.pop_back();
+    const auto dead = overmap_buffer.remove_npc( casualty );
+    REQUIRE( dead );
+    if( dead->get_faction() ) {
+        dead->get_faction()->remove_member( casualty );
+    }
+    state.sites.clear();
+    REQUIRE( register_abstract_sites_near( state, camp, 3, existing_special_lookup ).created_sites == 1 );
+    state = round_trip( state );
+    REQUIRE( state.sites.size() == 1 );
+    const auto &site = state.sites.front();
+    CHECK( site.roster().valid );
+    CHECK( site.living_total == 13 );
+    CHECK( site.roster().unmaterialized_home_total == 10 );
+    CHECK( site.supply_accounted_living_total == 13 );
+    CHECK_FALSE( site.has_member( casualty ) );
+    for( const character_id &id : survivors ) {
+        CHECK( site.has_member( id ) );
+    }
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a roof-first legacy placement keeps the garage ground floor",
+                  "[bandit][live_world][camp_roster][compound]" )
+{
+    using namespace bandit_live_world;
+    const tripoint_abs_omt garage = place( overmap_special_id( "bandit_garage" ) );
+    const auto region = overmap_buffer.get_existing_om_global( garage );
+    REQUIRE( region.om );
+    region.om->clear_overmap_special_placements();
+    region.om->unserialize( json_loader::from_string(
+                                R"({"overmap_special_placements":[{"special":"bandit_garage","placements":[{"points":[{"p":[26,10,1]},{"p":[26,10,0]},{"p":[27,10,0]},{"p":[27,10,1]}]}]}]})" )
+                            .get_object() );
+    const tripoint_abs_omt roof( garage.xy(), 1 );
+    REQUIRE( region.om->overmap_special_origin_at( region.local ) ==
+             std::optional<tripoint_om_omt>( tripoint_om_omt( 26, 10, 1 ) ) );
+    const bool existing_roof_roster = GENERATE( false, true );
+    const std::string prior_id = "overmap_special:bandit_garage@" + roof.to_string_writable();
+    if( existing_roof_roster ) {
+        site_record legacy;
+        legacy.site_id = prior_id;
+        legacy.anchor = roof;
+        legacy.footprint = { roof, roof + point::east };
+        legacy.source_id = "bandit_garage";
+        legacy.source_kind = anchor_source_kind::overmap_special;
+        legacy.site_kind = owned_site_kind::bandit_camp;
+        legacy.living_total = 8;
+        state.sites.push_back( legacy );
+    }
+    CHECK( register_abstract_sites_near( state, roof, 0, existing_special_lookup ).created_sites ==
+           ( existing_roof_roster ? 0 : 1 ) );
+    REQUIRE( state.sites.size() == 1 );
+    const auto &site = state.sites.front();
+    CHECK( site.anchor == garage );
+    CHECK( site.living_total == ( existing_roof_roster ? 8 : 9 ) );
+    if( existing_roof_roster ) {
+        CHECK( site.site_id == prior_id );
+    }
+    CHECK( site.footprint.size() == 4 );
+    CHECK( std::count( site.footprint.begin(), site.footprint.end(), garage ) == 1 );
+    CHECK( std::count( site.footprint.begin(), site.footprint.end(), garage + point::east ) == 1 );
+    CHECK( register_abstract_sites_near( state, garage + point::east, 0,
+                                        existing_special_lookup ).created_sites == 0 );
+    CHECK( state.sites.size() == 1 );
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture,
+                  "offscreen garage residents take their authored ground positions",
+                  "[bandit][live_world][camp_roster][compound]" )
+{
+    using namespace bandit_live_world;
+    const tripoint_abs_omt garage = place( overmap_special_id( "bandit_garage" ) );
+    REQUIRE( register_abstract_sites_near( state, garage, 2, existing_special_lookup ).created_sites == 1 );
+    REQUIRE( state.sites.size() == 1 );
+    const std::string site_id = state.sites.front().site_id;
+    REQUIRE( radio_contacts::materialize_camp_members( site_id, 9 ) == 9 );
+    const std::map<point, std::string> expected{
+        { { 4, 9 }, "bandit" }, { { 22, 13 }, "bandit" }, { { 34, 11 }, "thug" },
+        { { 27, 17 }, "thug" }, { { 30, 7 }, "thug" }, { { 21, 6 }, "bandit_mechanic" },
+        { { 22, 18 }, "bandit_mechanic" }, { { 38, 12 }, "bandit_trader" },
+        { { 28, 7 }, "hells_raiders_boss" }
+    };
+    const tripoint_abs_ms origin = project_to<coords::ms>( garage );
+    std::map<character_id, tripoint_abs_ms> positions;
+    std::set<point> occupied;
+    for( const member_record &member : state.sites.front().members ) {
+        const auto resident = overmap_buffer.find_npc( member.npc_id );
+        REQUIRE( resident );
+        const tripoint_abs_ms pos = resident->pos_abs();
+        CHECK( pos.z() == 0 );
+        const point offset = ( pos - origin ).xy().raw();
+        CHECK( occupied.insert( offset ).second );
+        REQUIRE( expected.count( offset ) == 1 );
+        CHECK( resident->idz.str() == expected.at( offset ) );
+        positions.emplace( member.npc_id, pos );
+    }
+    REQUIRE( positions.size() == expected.size() );
+    state = round_trip( state );
+    for( const point &offset : { point::zero, point::east } ) {
+        smallmap visit;
+        swap_map active_visit( *visit.cast_to_map() );
+        visit.generate( garage + offset, calendar::turn, true );
+    }
+    REQUIRE( state.sites.size() == 1 );
+    CHECK( state.sites.front().living_total == 9 );
+    REQUIRE( state.sites.front().members.size() == 9 );
+    for( const auto &[id, pos] : positions ) {
+        const member_record *member = state.sites.front().find_member( id );
+        REQUIRE( member );
+        CHECK_FALSE( member->pending_native_spawn );
+        const auto resident = overmap_buffer.find_npc( id );
+        REQUIRE( resident );
+        CHECK( resident->pos_abs() == pos );
+    }
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture,
+                  "a two-bandit cabin can accept a radio meeting and split its dispatch",
+                  "[bandit][live_world][camp_roster][radio_meeting]" )
+{
+    using namespace bandit_live_world;
+    const tripoint_abs_omt cabin = place( overmap_special_id( "bandit_cabin" ) );
+    const auto region = overmap_buffer.get_existing_om_global( cabin );
+    REQUIRE( region.om );
+    overmap_buffer.clear_mongroups();
+    for( int x = -3; x <= 9; ++x ) {
+        for( int y = -4; y <= 4; ++y ) {
+            if( x != 0 || y != 0 ) {
+                region.om->ter_set( region.local + point( x, y ), oter_id( "field" ) );
+            }
+        }
+    }
+    REQUIRE( register_abstract_sites_near( state, cabin, 0, existing_special_lookup ).created_sites == 1 );
+    REQUIRE( state.sites.size() == 1 );
+    const std::string site_id = state.sites.front().site_id;
+    const tripoint_abs_omt meeting = cabin + point( 5, 0 );
+    avatar &player = get_avatar();
+    player.reset_all_missions();
+    const tripoint_abs_ms previous_player_pos = player.pos_abs();
+    player.set_pos_abs_only( project_to<coords::ms>( meeting ) );
+    REQUIRE( player.pos_abs_omt() == meeting );
+    const auto scan = radio_contacts::scan_nearby( meeting );
+    int channel = 0;
+    for( std::size_t i = 0; i < scan.humans.size(); ++i ) {
+        for( const auto &contact : scan.humans[i] ) {
+            if( contact.site_id == site_id ) {
+                channel = static_cast<int>( i ) + 1;
+            }
+        }
+    }
+    REQUIRE( channel > 0 );
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::bandit, {}, site_id };
+    const std::string memory_key = radio_memory::key_for( contact, player.getID() );
+    const std::size_t old_meeting_events = recent_meeting_events( memory_key ).size();
+    npc *speaker = radio_contacts::find_speaker( contact, meeting, channel );
+    REQUIRE( speaker );
+    const character_id speaker_id = speaker->getID();
+    CHECK( state.sites.front().members.size() == 1 );
+    REQUIRE( mission_type_id( "MISSION_RADIO_MEETING" ).is_valid() );
+    REQUIRE( state.sites.front().roster().ready_total == 2 );
+    REQUIRE( radio_contacts::find_speaker( contact, player.pos_abs_omt(), channel, speaker_id ) == speaker );
+    REQUIRE( overmap_buffer.is_safe( meeting ) );
+    REQUIRE_FALSE( overmap_buffer.get_travel_path( speaker->pos_abs_omt(), meeting,
+                   overmap_path_params::for_npc() ).points.empty() );
+    radio_meeting::offer offer;
+    offer.landmark = meeting;
+    const time_point previous_turn = calendar::turn;
+    mission *quest = nullptr;
+    on_out_of_scope restore( [&quest, &player, previous_player_pos, previous_turn]() {
+        player.reset_all_missions();
+        player.set_pos_abs_only( previous_player_pos );
+        if( quest ) {
+            quest->remove_active_world_mission( *quest );
+        }
+        calendar::turn = previous_turn;
+    } );
+
+    REQUIRE( radio_meeting::accept( player, contact, speaker_id, channel, offer ) ==
+             radio_meeting::acceptance::agreed );
+    REQUIRE( player.get_active_missions().size() == 1 );
+    quest = player.get_active_missions().front();
+    state = round_trip( state );
+    auto &site = state.sites.front();
+    REQUIRE( site.roster().valid );
+    REQUIRE( site.radio_outing );
+    auto &dispatch = *site.radio_outing;
+    REQUIRE( dispatch.members.size() == 2 );
+    CHECK( dispatch.members.front() == speaker_id );
+    CHECK( dispatch.mission_uid == quest->get_id() );
+    CHECK( site.roster().physically_present_total == 0 );
+    CHECK( dispatch.arrival_deadline_turn == to_turn<int>( previous_turn + 6_hours ) );
+    const character_id lookout_id = dispatch.members.back();
+    const auto lookout = overmap_buffer.find_npc( lookout_id );
+    REQUIRE( lookout );
+    CHECK( speaker->goal == dispatch.split_tile );
+    CHECK( lookout->goal == dispatch.split_tile );
+    CHECK( speaker->has_active_operation_duty() );
+    CHECK( lookout->has_active_operation_duty() );
+
+    SECTION( "the visible pair hails once and the split speaker offers a friendly handoff" ) {
+        smallmap approach;
+        map &here = *approach.cast_to_map();
+        swap_map active_approach( here );
+        approach.generate( dispatch.split_tile, calendar::turn, true );
+        for( const tripoint_bub_ms &tile : here.points_in_rectangle(
+                 tripoint_bub_ms( 0, 0, 0 ), tripoint_bub_ms( 23, 23, 0 ) ) ) {
+            here.ter_set( tile, ter_id( "t_floor" ) );
+        }
+        player.set_pos_abs_only( here.get_abs( tripoint_bub_ms( 12, 12, 0 ) ) );
+        speaker->spawn_at_precise( here.get_abs( tripoint_bub_ms( 20, 12, 0 ) ) );
+        lookout->spawn_at_precise( here.get_abs( tripoint_bub_ms( 12, 8, 0 ) ) );
+        g->load_npcs( &here );
+        on_out_of_scope unload( [&]() {
+            g->remove_npc( speaker_id );
+            g->remove_npc( lookout_id );
+        } );
+        REQUIRE( speaker->is_active() );
+        REQUIRE( lookout->is_active() );
+        set_time_to_day();
+        dispatch.arrival_deadline_turn = to_turn<int>( calendar::turn + 6_hours );
+        REQUIRE( player.sees_without_clairvoyance( here, *speaker ) );
+        REQUIRE( player.sees_without_clairvoyance( here, *lookout ) );
+        CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+
+        speaker->setpos( here, tripoint_bub_ms( 15, 12, 0 ), false );
+        const tripoint_bub_ms blocker( 12, 10, 0 );
+        here.ter_set( blocker, ter_id( "t_wall" ) );
+        here.build_map_cache( 0 );
+        CHECK_FALSE( player.sees_without_clairvoyance( here, *lookout ) );
+        CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+        dispatch.split = true;
+        CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+        REQUIRE( speaker->get_faction() );
+        CHECK( speaker->get_faction()->id == faction_id( "hells_raiders" ) );
+        CHECK( lookout->guaranteed_hostile() );
+        CHECK_FALSE( speaker->guaranteed_hostile() );
+        CHECK( speaker->attitude_to( player ) == Creature::Attitude::NEUTRAL );
+        CHECK( speaker->pick_talk_topic( player ) == speaker->chatbin.talk_stranger_friendly );
+        REQUIRE( speaker->sees( here, player ) );
+        speaker->set_moves( to_moves<int>( 1_seconds ) );
+        speaker->move();
+        CHECK_FALSE( speaker->is_enemy() );
+        CHECK( radio_meeting::greet_handoff( player, *speaker ) );
+
+        SECTION( "closing the friendly conversation recalls the lookout even after the handoff" ) {
+            REQUIRE_FALSE( radio_meeting::settle_handoff( player, *speaker ).empty() );
+            REQUIRE_FALSE( quest->in_progress() );
+            const tripoint_abs_omt rendezvous = speaker->pos_abs_omt();
+            lookout->spawn_at_precise( project_to<coords::ms>( dispatch.hiding_tile ) );
+            REQUIRE( lookout->pos_abs_omt() != rendezvous );
+            radio_meeting::note_bandit_conversation_closed( player, *speaker );
+            CHECK( radio_meeting::bandit_regrouping( *speaker, quest->get_id() ) );
+            CHECK( lookout->goal == rendezvous );
+            radio_meeting::service_camp_outings();
+            REQUIRE( site.radio_outing );
+            CHECK_FALSE( dispatch.returning );
+            CHECK( lookout->goal == rendezvous );
+            CHECK_FALSE( lookout->guaranteed_hostile() );
+
+            // Finish the strategic leg and run the actual NPC movement for the local approach.
+            lookout->spawn_at_precise( here.get_abs( tripoint_bub_ms( 12, 8, 0 ) ) );
+            player.set_pos_abs_only( here.get_abs( tripoint_bub_ms( 4, 12, 0 ) ) );
+            here.ter_set( blocker, ter_id( "t_floor" ) );
+            here.build_map_cache( 0 );
+            REQUIRE( rl_dist( lookout->pos_abs(), speaker->pos_abs() ) > 1 );
+            CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+            const tripoint_bub_ms corpse_pos = lookout->pos_bub( here );
+            const item &corpse = here.add_item_or_charges(
+                                     corpse_pos, item::make_corpse( mtype_id( "mon_zombie" ) ) );
+            here.process_items();
+            const int corpse_damage = corpse.damage();
+            // Model a save made while the lookout was pulping on this order.
+            lookout->pulp_location = here.get_abs( corpse_pos );
+            const activity_id pulping( "ACT_PULP" );
+            lookout->activity = player_activity( pulp_activity_actor( *lookout->pulp_location ) );
+            REQUIRE( lookout->activity.id() == pulping );
+            for( int step = 0; step < 20 && rl_dist( lookout->pos_abs(), speaker->pos_abs() ) > 1; ++step ) {
+                calendar::turn += 1_turns;
+                CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+                lookout->set_moves( to_moves<int>( 1_seconds ) );
+                lookout->move();
+                CHECK( lookout->activity.id() != pulping );
+            }
+            CHECK( corpse.damage() == corpse_damage );
+            REQUIRE( rl_dist( lookout->pos_abs(), speaker->pos_abs() ) <= 1 );
+            CHECK_FALSE( lookout->is_enemy() );
+            CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+            player.set_pos_abs_only( here.get_abs( tripoint_bub_ms( 12, 12, 0 ) ) );
+            here.build_map_cache( 0 );
+            CHECK( radio_meeting::take_bandit_hail( player ) == speaker );
+            radio_meeting::note_bandit_conversation_closed( player, *speaker );
+            CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+            return;
+        }
+
+        SECTION( "the unsplit pair hails on sight and can still retaliate" ) {
+            dispatch.split = false;
+            here.ter_set( blocker, ter_id( "t_floor" ) );
+            here.build_map_cache( 0 );
+            REQUIRE( lookout->sees( here, player ) );
+            lookout->set_moves( to_moves<int>( 1_seconds ) );
+            lookout->move();
+            CHECK_FALSE( lookout->is_enemy() );
+            CHECK( radio_meeting::take_bandit_hail( player ) == speaker );
+            CHECK( radio_meeting::take_bandit_hail( player ) == nullptr );
+            speaker->on_attacked( player );
+            CHECK( speaker->is_enemy() );
+        }
+        return;
+    }
+
+    SECTION( "a timed-out outing releases its reservation before the split" ) {
+        calendar::turn = previous_turn + 6_hours;
+        radio_meeting::service_camp_outings();
+        CHECK_FALSE( site.radio_outing );
+        CHECK( site.roster().ready_concrete_total == 2 );
+        CHECK( quest->has_failed() );
+        const auto events = recent_meeting_events( memory_key );
+        REQUIRE( events.size() == old_meeting_events + 1 );
+        CHECK( events.back() == "You never reached the spot." );
+        return;
+    }
+
+    SECTION( "native death cleanup cannot leave a lookout permanently missing" ) {
+        {
+            smallmap visit;
+            swap_map active_visit( *visit.cast_to_map() );
+            visit.generate( dispatch.split_tile, calendar::turn, true );
+            lookout->spawn_at_precise( project_to<coords::ms>( dispatch.split_tile ) + point( 12, 12 ) );
+            g->load_npcs( visit.cast_to_map() );
+            REQUIRE( lookout->is_active() );
+            lookout->set_part_hp_cur( bodypart_id( "torso" ), 0 );
+            g->cleanup_dead();
+        }
+        REQUIRE_FALSE( overmap_buffer.find_npc( lookout_id ) );
+        speaker->spawn_at_precise( project_to<coords::ms>( dispatch.split_tile ) );
+        radio_meeting::service_camp_outings();
+        CHECK( site.find_member( lookout_id )->state == member_state::dead );
+        CHECK( site.living_total == 1 );
+        CHECK( dispatch.split );
+        return;
+    }
+
+    SECTION( "a lost route is rebuilt and an inaccessible hide is replaced" ) {
+        lookout->goal = npc::no_goal_point;
+        lookout->omt_path.clear();
+        radio_meeting::service_camp_outings();
+        CHECK( lookout->goal == dispatch.split_tile );
+        CHECK_FALSE( lookout->omt_path.empty() );
+    }
+
+    speaker->spawn_at_precise( project_to<coords::ms>( dispatch.split_tile ) );
+    radio_meeting::service_camp_outings();
+    CHECK_FALSE( dispatch.split );
+    lookout->spawn_at_precise( project_to<coords::ms>( dispatch.split_tile ) );
+    radio_meeting::service_camp_outings();
+    REQUIRE( dispatch.split );
+    CHECK( speaker->goal == meeting );
+    if( lookout->pos_abs_omt() == dispatch.hiding_tile ) {
+        CHECK_FALSE( lookout->has_omt_destination() );
+    } else {
+        CHECK( lookout->goal == dispatch.hiding_tile );
+    }
+    CHECK( dispatch.hiding_tile != meeting );
+
+    const tripoint_abs_omt first_hide = dispatch.hiding_tile;
+    const auto hide_region = overmap_buffer.get_existing_om_global( first_hide );
+    REQUIRE( hide_region.om );
+    hide_region.om->ter_set( hide_region.local, oter_id( "river_center" ) );
+    if( lookout->pos_abs_omt() == first_hide ) {
+        lookout->spawn_at_precise( project_to<coords::ms>( first_hide + point::south ) );
+    }
+    lookout->goal = npc::no_goal_point;
+    lookout->omt_path.clear();
+    radio_meeting::service_camp_outings();
+    CHECK( dispatch.hiding_tile != first_hide );
+
+    calendar::turn = previous_turn + 5_hours + 55_minutes;
+    speaker->spawn_at_precise( project_to<coords::ms>( meeting ) );
+    lookout->spawn_at_precise( project_to<coords::ms>( dispatch.hiding_tile ) );
+    radio_meeting::service_camp_outings();
+    CHECK( dispatch.departure_turn == to_turn<int>( calendar::turn + 2_hours ) );
+    CHECK( speaker->has_active_operation_duty() );
+    calendar::turn += 2_hours - 1_turns;
+    radio_meeting::service_camp_outings();
+    CHECK_FALSE( dispatch.returning );
+    CHECK( quest->in_progress() );
+
+    calendar::turn += 1_turns;
+    radio_meeting::service_camp_outings();
+    REQUIRE( site.radio_outing );
+    CHECK( dispatch.returning );
+    CHECK( quest->has_failed() );
+    CHECK( player.get_active_missions().empty() );
+    REQUIRE( player.get_failed_missions().size() == 1 );
+    CHECK( player.get_failed_missions().front() == quest );
+    const auto events = recent_meeting_events( memory_key );
+    REQUIRE( events.size() == old_meeting_events + 1 );
+    CHECK( events.back() == "You waited and they didn't show up." );
+    CHECK( speaker->goal == project_to<coords::omt>( site.find_member( speaker_id )->home_spawn_tile ) );
+    CHECK( radio_meeting::has_camp_order( *speaker ) );
+    CHECK( radio_meeting::has_camp_order( *lookout ) );
+
+    // A previous build can leave an ordinary sleeper on an expired outing.
+    lookout->set_sleepiness( sleepiness_levels::TIRED );
+    const behavior::character_oracle_t lookout_needs( lookout.get() );
+    CHECK( lookout_needs.can_sleep( "" ) == behavior::status_t::failure );
+    lookout->fall_asleep( 30_minutes );
+    REQUIRE( lookout->in_sleep_state() );
+    radio_meeting::service_camp_outings();
+    CHECK_FALSE( lookout->in_sleep_state() );
+    CHECK( lookout->get_sleepiness() == static_cast<int>( sleepiness_levels::TIRED ) );
+
+    lookout->fall_asleep_involuntarily( 30_minutes );
+    REQUIRE( lookout->is_involuntarily_asleep() );
+    radio_meeting::service_camp_outings();
+    CHECK( lookout->is_involuntarily_asleep() );
+
+    speaker->spawn_at_precise( site.find_member( speaker_id )->home_spawn_tile );
+    lookout->spawn_at_precise( site.find_member( lookout_id )->home_spawn_tile );
+    radio_meeting::service_camp_outings();
+    CHECK_FALSE( site.radio_outing );
+    CHECK( site.roster().valid );
+    CHECK( site.roster().ready_concrete_total == 2 );
+    CHECK( quest->has_failed() );
+    CHECK( player.get_failed_missions().size() == 1 );
+    CHECK( recent_meeting_events( memory_key ) == events );
+    CHECK_FALSE( lookout->has_active_operation_duty() );
+    CHECK( lookout_needs.can_sleep( "" ) == behavior::status_t::running );
+
+    calendar::turn = previous_turn;
+    REQUIRE( update_member_state( site, lookout_id, member_state::dead, "casualty" ) );
+    REQUIRE( site.roster().ready_total == 1 );
+    REQUIRE( radio_contacts::find_speaker( contact, meeting, channel, speaker_id ) == speaker );
+    offer.landmark += point::east;
+    CHECK( radio_meeting::accept( player, contact, speaker_id, channel, offer ) ==
+           radio_meeting::acceptance::unavailable );
+    CHECK_FALSE( site.radio_outing );
+    CHECK( player.get_active_missions().size() == 1 );
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a busy bandit cabin stays quiet and dispatches its queued meeting",
+                  "[bandit][live_world][camp_roster][radio_meeting]" )
+{
+    using namespace bandit_live_world;
+    const tripoint_abs_omt cabin = place( overmap_special_id( "bandit_cabin" ) );
+    const auto region = overmap_buffer.get_existing_om_global( cabin );
+    REQUIRE( region.om );
+    overmap_buffer.clear_mongroups();
+    for( int x = 1; x <= 8; ++x ) {
+        region.om->ter_set( region.local + point( x, 0 ), oter_id( "field" ) );
+    }
+    REQUIRE( register_abstract_sites_near( state, cabin, 0, existing_special_lookup ).created_sites == 1 );
+    auto &site = state.sites.front();
+    const std::string site_id = site.site_id;
+    const auto camp_channel = [&]() {
+        const auto scan = radio_contacts::scan_nearby( cabin );
+        for( std::size_t i = 0; i < scan.humans.size(); ++i ) {
+            for( const auto &contact : scan.humans[i] ) {
+                if( contact.site_id == site_id ) {
+                    return static_cast<int>( i ) + 1;
+                }
+            }
+        }
+        return 0;
+    };
+    const int channel = camp_channel();
+    REQUIRE( channel > 0 );
+    CHECK( site.members.empty() );
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::bandit, {}, site_id };
+    npc *speaker = radio_contacts::find_speaker( contact, cabin, channel );
+    REQUIRE( speaker );
+    const character_id speaker_id = speaker->getID();
+    REQUIRE( radio_contacts::materialize_camp_members( site_id, 1 ) == 1 );
+
+    // A real structural outing claims both bandits after the speaker makes the offer.
+    const tripoint_abs_omt bounty = cabin + point( 0, 4 );
+    const structural_bounty_read read = classify_structural_bounty_terrain( "forest" );
+    REQUIRE( upsert_structural_bounty_lead( site, bounty, read, 0 ) );
+    const auto *lead = site.intelligence_map.find_lead(
+                           make_structural_bounty_lead_id( site_id, bounty, read.terrain_class ) );
+    REQUIRE( lead );
+    const auto plan = plan_structural_bounty_outing( site, *lead, 100 );
+    REQUIRE( plan.valid );
+    REQUIRE( apply_structural_bounty_outing_plan( site, plan, 100 ) );
+    REQUIRE( site.active_outing.is_active() );
+    REQUIRE( site.roster().ready_total == 0 );
+    CHECK( camp_channel() == 0 );
+
+    avatar player;
+    player.setID( character_id( 957003 ), true );
+    player.set_pos_abs_only( project_to<coords::ms>( cabin + point::east ) );
+    radio_meeting::offer offer;
+    offer.landmark = cabin + point( 5, 0 );
+    const time_point accepted = calendar::turn;
+    mission *quest = nullptr;
+    on_out_of_scope restore( [&]() {
+        if( quest && quest->in_progress() ) {
+            quest->remove_active_world_mission( *quest );
+        }
+        calendar::turn = accepted;
+    } );
+    REQUIRE( radio_meeting::accept( player, contact, speaker_id, channel, offer ) ==
+             radio_meeting::acceptance::queued );
+    REQUIRE( player.get_active_missions().size() == 1 );
+    quest = player.get_active_missions().front();
+    CHECK( site.queued_radio_mission_uid == quest->get_id() );
+    CHECK( radio_meeting::accept( player, contact, speaker_id, channel, offer ) ==
+           radio_meeting::acceptance::queued );
+    CHECK( player.get_active_missions().size() == 1 );
+    state = round_trip( state );
+    auto &loaded = state.sites.front();
+    calendar::turn = accepted + 7_hours;
+    radio_meeting::service_camp_outings();
+    CHECK_FALSE( loaded.radio_outing );
+    CHECK( loaded.queued_radio_mission_uid == quest->get_id() );
+    CHECK( quest->in_progress() );
+
+    const auto scouts = loaded.active_outing.member_ids;
+    loaded.active_outing = {};
+    for( const character_id &id : scouts ) {
+        REQUIRE( update_member_state( loaded, id, member_state::at_home, "scout returned" ) );
+    }
+    CHECK( camp_channel() == 0 );
+    radio_meeting::service_camp_outings();
+    REQUIRE( loaded.radio_outing );
+    CHECK( loaded.queued_radio_mission_uid < 0 );
+    CHECK( loaded.radio_outing->mission_uid == quest->get_id() );
+    CHECK( loaded.radio_outing->members.front() == speaker_id );
+    CHECK( loaded.radio_outing->members.size() == 2 );
+    CHECK( loaded.radio_outing->arrival_deadline_turn == to_turn<int>( calendar::turn + 6_hours ) );
+    CHECK( camp_channel() == 0 );
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture, "a lone traveler keeps its radio deadlines beyond 40 OMTs",
+                  "[bandit][live_world][camp_roster][radio_meeting]" )
+{
+    const tripoint_abs_omt origin = place( overmap_special_id( "bandit_cabin" ) ) + point::east;
+    const tripoint_abs_omt meeting = origin + point( 3, 0 );
+    const auto region = overmap_buffer.get_existing_om_global( origin );
+    REQUIRE( region.om );
+    overmap_buffer.clear_mongroups();
+    for( int x = 0; x <= 3; ++x ) {
+        region.om->ter_set( region.local + point( x, 0 ), oter_id( "field" ) );
+    }
+    auto traveler = make_shared_fast<npc>();
+    traveler->normalize();
+    traveler->load_npc_template( npc_template_test_talker );
+    const character_id id = traveler->getID();
+    const faction_id solo( "solo_radio_travel_test_" + std::to_string( id.get_value() ) );
+    REQUIRE( g->faction_manager_ptr->add_new_faction( "Radio traveler", solo, faction_id( "no_faction" ) ) );
+    traveler->set_fac( solo );
+    traveler->set_wielded_item( item_group::item_from( item_group_id( "charged_two_way_radio" ),
+                               calendar::turn ) );
+    traveler->spawn_at_precise( project_to<coords::ms>( origin ) );
+    overmap_buffer.insert_npc( traveler );
+    radio_contacts::assign_traveler_channel( *traveler );
+
+    avatar player;
+    player.setID( character_id( 957002 ), true );
+    player.set_pos_abs_only( project_to<coords::ms>( meeting ) );
+    const auto scan = radio_contacts::scan_nearby( meeting );
+    int channel = 0;
+    for( std::size_t i = 0; i < scan.humans.size(); ++i ) {
+        for( const auto &contact : scan.humans[i] ) {
+            if( contact.traveler == id ) {
+                channel = static_cast<int>( i ) + 1;
+            }
+        }
+    }
+    const time_point start = calendar::turn;
+    mission *quest = nullptr;
+    on_out_of_scope restore( [&]() {
+        if( quest && quest->in_progress() ) {
+            quest->remove_active_world_mission( *quest );
+        }
+        overmap_buffer.remove_npc( id );
+        g->faction_manager_ptr->remove_faction( solo );
+        calendar::turn = start;
+    } );
+    REQUIRE( channel > 0 );
+    radio_meeting::offer offer;
+    offer.landmark = meeting;
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, id, {} };
+    REQUIRE( radio_meeting::accept( player, contact, id, channel, offer ) ==
+             radio_meeting::acceptance::agreed );
+    REQUIRE( player.get_active_missions().size() == 1 );
+    quest = player.get_active_missions().front();
+
+    player.set_pos_abs_only( project_to<coords::ms>( meeting + point( 41, 0 ) ) );
+    auto candidates = overmap_buffer.get_npcs_near_omt( player.pos_abs_omt(), 40 );
+    CHECK( std::find( candidates.begin(), candidates.end(), traveler ) == candidates.end() );
+    radio_meeting::append_travel_candidates( player, candidates );
+    REQUIRE( std::find( candidates.begin(), candidates.end(), traveler ) != candidates.end() );
+    CHECK( traveler->has_active_operation_duty() );
+    traveler->set_sleepiness( sleepiness_levels::TIRED );
+    traveler->fall_asleep( 30_minutes );
+    REQUIRE( traveler->in_sleep_state() );
+    SECTION( "expires in transit" ) {
+        traveler->spawn_at_precise( project_to<coords::ms>( origin + point::east ) );
+        calendar::turn = start + 6_hours;
+    }
+    SECTION( "gets a full wait after arriving near the deadline" ) {
+        calendar::turn = start + 5_hours + 55_minutes;
+        traveler->spawn_at_precise( project_to<coords::ms>( meeting ) );
+        radio_meeting::service_traveler( *traveler );
+        calendar::turn = start + 6_hours;
+        radio_meeting::service_traveler( *traveler );
+        CHECK_FALSE( traveler->has_omt_destination() );
+        CHECK( quest->in_progress() );
+        calendar::turn = start + 7_hours + 55_minutes;
+    }
+    radio_meeting::service_traveler( *traveler );
+    CHECK( traveler->goal == origin );
+    CHECK_FALSE( traveler->in_sleep_state() );
+    CHECK( traveler->has_active_operation_duty() );
+    traveler->spawn_at_precise( project_to<coords::ms>( origin ) );
+    radio_meeting::service_traveler( *traveler );
+    CHECK_FALSE( radio_meeting::has_traveler_order( *traveler ) );
+    CHECK_FALSE( traveler->has_active_operation_duty() );
+    CHECK( quest->has_failed() );
 }
 
 TEST_CASE( "signal residents followed by native camp generation preserve ownership",
@@ -1466,4 +2656,268 @@ TEST_CASE( "natural hunting blind watch uses the production selector and exact p
     CHECK( live_site.applied_return_generation == dispatched_generation );
     CHECK( live_site.acted_reports.size() == accepted_report_count );
     CHECK_FALSE( live_site.active_hostile_operation.is_active() );
+}
+
+TEST_CASE( "frontier scouts use a walking waypoint around deep water",
+           "[bandit_live_world][structural_bounty][frontier][river_detour]" )
+{
+    using namespace bandit_live_world;
+    enum class route_case { detour, old_flooded, casualty, bridge };
+    const auto scenario = GENERATE( route_case::detour, route_case::old_flooded,
+                                    route_case::casualty, route_case::bridge );
+    const bool bridge = scenario == route_case::bridge;
+    const bool casualty = scenario == route_case::casualty;
+    const bool flooded = scenario == route_case::old_flooded || casualty;
+    world_state world;
+    const tripoint_abs_omt anchor = get_player_character().pos_abs_omt() + tripoint( 20, 20, 0 );
+    const tripoint_abs_ms home = project_to<coords::ms>( anchor );
+    for( int i = 0; i < 3; ++i ) {
+        REQUIRE( claim_tracked_spawn( world, "bandit", character_id( 87010 + i ),
+                                     home + point( i, 0 ), std::string( "bandit_camp" ), std::nullopt,
+        [anchor]( const tripoint_abs_omt & omt ) {
+            return omt == anchor ? std::optional<std::string>( "bandit_camp" ) : std::nullopt;
+        } ) );
+    }
+    site_record &site = world.sites.front();
+    site.supply_units = 0;
+    site.supply_last_update_minutes = 100;
+    site.routine_unmet_need_since_minutes = 0;
+    auto plan = plan_frontier_outing( site, 100 );
+    REQUIRE( plan.valid );
+    REQUIRE( plan.shared_route.size() == 4 );
+    const tripoint_abs_omt flooded_approach = plan.shared_route[1];
+    const tripoint_abs_omt target = plan.target_omt;
+    const tripoint_abs_omt far_bank = flooded_approach + point::north;
+    std::vector<std::pair<tripoint_abs_omt, oter_id>> previous_terrain;
+    const auto set_terrain = [&previous_terrain]( const tripoint_abs_omt &omt, const oter_id &terrain ) {
+        previous_terrain.emplace_back( omt, overmap_buffer.ter( omt ) );
+        overmap_buffer.ter_set( omt, terrain );
+    };
+    for( int y = target.y() - 2; y <= anchor.y() + 2; ++y ) {
+        for( int x = anchor.x() - 3; x <= anchor.x() + 3; ++x ) {
+            const tripoint_abs_omt omt( x, y, anchor.z() );
+            if( bridge && ( x == anchor.x() - 3 || x == anchor.x() + 3 ||
+                            y == target.y() - 2 || y == anchor.y() + 2 ) ) {
+                set_terrain( omt, oter_id( "solid_earth" ) );
+            } else if( bridge && y == flooded_approach.y() ) {
+                set_terrain( omt, oter_id( "river_center" ) );
+            } else {
+                set_terrain( omt, oter_id( "road_nesw" ) );
+            }
+        }
+    }
+    on_out_of_scope restore_terrain( [&previous_terrain]() {
+        for( const auto &entry : previous_terrain ) {
+            overmap_buffer.ter_set( entry.first, entry.second );
+        }
+    } );
+    overmap_buffer.ter_set( flooded_approach, oter_id( "river_center" ) );
+    if( bridge ) {
+        const tripoint up( 0, 0, 1 );
+        const tripoint_abs_omt near_bank = flooded_approach + point::south;
+        for( const auto &bank : { near_bank, far_bank } ) {
+            overmap_buffer.ter_set( bank, oter_id( "bridgehead_ground_north" ) );
+            set_terrain( bank + up, oter_id( "bridgehead_ramp_north" ) );
+        }
+        set_terrain( flooded_approach + up, oter_id( "bridge_road_north" ) );
+        REQUIRE_FALSE( get_map().inbounds( project_to<coords::ms>( near_bank ) ) );
+    }
+    int watch_budget = 8;
+    const auto read = live_bandit_structural_route_read_for_test( site, plan, watch_budget );
+    CAPTURE( read.summary );
+    REQUIRE( read.reachable );
+    REQUIRE( refine_structural_outing_route( site, 100, read, plan ) );
+    CHECK( plan.shared_route[1] != flooded_approach );
+    CHECK( plan.shared_route[2] == target );
+    CHECK( std::count( plan.preflight_outbound_path.begin(), plan.preflight_outbound_path.end(),
+                       plan.shared_route[1] ) == 1 );
+    CHECK( std::none_of( plan.preflight_outbound_path.begin(), plan.preflight_outbound_path.end(),
+    [flooded_approach]( const tripoint_abs_omt & omt ) {
+        return omt == flooded_approach;
+    } ) );
+
+    overmap_buffer.ter_set( target, oter_id( "river_center" ) );
+    CHECK_FALSE( live_bandit_structural_route_read_for_test( site, plan, watch_budget ).reachable );
+    overmap_buffer.ter_set( target, oter_id( "road_nesw" ) );
+    REQUIRE( apply_structural_bounty_outing_plan( site, plan, 100 ) );
+
+    if( !flooded ) {
+        CHECK( round_trip( world ).sites.front().active_outing.shared_route == plan.shared_route );
+    } else {
+        site.active_outing.shared_route[1] = flooded_approach;
+        site.active_outing.actor_route_waypoint = casualty ? -1 : 0;
+    }
+
+    const time_point old_turn = calendar::turn;
+    calendar::turn = calendar::start_of_cataclysm + 105_minutes;
+    auto &live_world = overmap_buffer.global_state.bandit_live_world;
+    world_state previous_world = std::move( live_world );
+    live_world = round_trip( world );
+    std::vector<character_id> inserted;
+    on_out_of_scope restore_world( [&]() {
+        for( const character_id id : inserted ) {
+            const auto body = overmap_buffer.remove_npc( id );
+            if( body && body->get_faction() ) {
+                body->get_faction()->remove_member( id );
+            }
+        }
+        live_world = std::move( previous_world );
+        calendar::turn = old_turn;
+    } );
+    site_record &live_site = live_world.sites.front();
+    const auto member_ids = live_site.active_outing.member_ids;
+    for( const character_id id : member_ids ) {
+        REQUIRE_FALSE( overmap_buffer.find_npc( id ) );
+        auto member = make_shared_fast<npc>();
+        member->normalize();
+        member->load_npc_template( npc_template_test_talker );
+        member->setID( id, true );
+        member->spawn_at_precise( live_site.find_member( id )->home_spawn_tile );
+        if( casualty && id == member_ids.front() ) {
+            member->spawn_at_precise( project_to<coords::ms>( target ) );
+            member->set_part_hp_cur( bodypart_id( "torso" ), 0 );
+            REQUIRE( member->is_dead() );
+        }
+        overmap_buffer.insert_npc( member );
+        inserted.push_back( id );
+    }
+
+    prepare_live_bandit_abstract_scout_travel_for_test();
+    if( casualty ) {
+        REQUIRE( live_site.active_outing.is_active() );
+        CHECK( live_site.active_outing.casualty_ids == std::vector<character_id>{ member_ids.front() } );
+        CHECK( live_site.find_member( member_ids.front() )->state == member_state::dead );
+        CHECK( live_site.find_member( member_ids.back() )->state == member_state::outbound );
+        CHECK( live_site.intelligence_map.find_lead( plan.lead_id )->status == camp_lead_status::active );
+        return;
+    }
+    CHECK( live_site.active_outing.is_active() == !flooded );
+    for( const character_id id : member_ids ) {
+        const auto member = overmap_buffer.find_npc( id );
+        REQUIRE( member );
+        if( flooded ) {
+            CHECK( member->pos_abs_omt() == anchor );
+            CHECK( live_site.find_member( id )->state == member_state::at_home );
+        } else {
+            CHECK( member->goal == plan.shared_route[1] );
+            CHECK_FALSE( member->omt_path.empty() );
+        }
+    }
+    if( flooded ) {
+        CHECK( live_site.can_start_radio_dispatch() );
+        CHECK_FALSE( live_site.current_scout_report.is_present() );
+    }
+    if( bridge ) {
+        std::set<character_id> seen_on_bridge;
+        bool crossed = false;
+        for( int step = 0; step < 72 && !crossed; ++step ) {
+            calendar::turn += 5_minutes;
+            process_overmap_npc_move_for_test();
+            crossed = true;
+            for( const character_id id : member_ids ) {
+                const auto member = overmap_buffer.find_npc( id );
+                REQUIRE( member );
+                const tripoint_abs_omt pos = member->pos_abs_omt();
+                if( pos.z() == 1 ) {
+                    seen_on_bridge.insert( id );
+                }
+                crossed &= pos.z() == 0 && pos.y() <= far_bank.y();
+            }
+        }
+        CHECK( seen_on_bridge.size() == member_ids.size() );
+        CHECK( crossed );
+    }
+}
+
+TEST_CASE( "NPC overmap waypoints cross a loaded road ramp",
+           "[bandit][pathfinding][bridge_waypoint]" )
+{
+    const int lower_z = GENERATE( -1, 0 );
+    const int upper_z = lower_z + 1;
+    const bool ascending = GENERATE( false, true );
+    const int departure_z = ascending ? lower_z : upper_z;
+    const int arrival_z = ascending ? upper_z : lower_z;
+    CAPTURE( departure_z, arrival_z );
+    small_fake_map bridge( ter_str_id( "t_pavement" ) );
+    map &here = *bridge.cast_to_map();
+    swap_map active_bridge( here );
+    // Match the east bridgehead's ground ramp and the open air east of its deck.
+    for( int y = 0; y < SEEY * 2; ++y ) {
+        here.ter_set( tripoint_bub_ms( 9, y, lower_z ), ter_id( "t_ramp_up_high" ) );
+        here.ter_set( tripoint_bub_ms( 10, y, lower_z ), ter_id( "t_ramp_up_low" ) );
+        here.ter_set( tripoint_bub_ms( 9, y, upper_z ), ter_id( "t_ramp_down_high" ) );
+        here.ter_set( tripoint_bub_ms( 10, y, upper_z ), ter_id( "t_ramp_down_low" ) );
+        for( int x = 11; x < SEEX * 2; ++x ) {
+            here.ter_set( tripoint_bub_ms( x, y, upper_z ), ter_id( "t_open_air" ) );
+        }
+    }
+
+    npc scout;
+    scout.normalize();
+    scout.load_npc_template( npc_template_test_talker );
+    const tripoint_bub_ms start( ascending ? 12 : 10, SEEY, departure_z );
+    const tripoint_bub_ms center( SEEX, SEEY, arrival_z );
+    scout.setpos( here, start, false );
+    scout.goal = project_to<coords::omt>( here.get_abs( center ) );
+    const tripoint_abs_omt goal = scout.goal;
+    REQUIRE( goal.xy() == scout.pos_abs_omt().xy() );
+    scout.omt_path = { goal, scout.pos_abs_omt() };
+    scout.set_mission( NPC_MISSION_TRAVELLING );
+
+    const auto target = pathfinding_target::radius( center, 2 );
+    CHECK_FALSE( target.contains( start ) );
+    const auto path = here.route( scout, target );
+    REQUIRE_FALSE( path.empty() );
+    CHECK( path.back().z() == arrival_z );
+    CHECK( target.contains( path.back() ) );
+
+    for( std::size_t i = 0; i < path.size(); ++i ) {
+        scout.set_moves( 100 );
+        scout.go_to_omt_destination();
+    }
+    CHECK( scout.pos_abs_omt() == goal );
+}
+
+TEST_CASE( "radio meeting events age out with the chat log",
+           "[radio_meeting][radio_memory]" )
+{
+    const auto snapshot = []() {
+        std::ostringstream data;
+        JsonOut json( data );
+        radio_memory::serialize( json );
+        return data.str();
+    };
+    const auto original = snapshot();
+    on_out_of_scope restore( [&]() {
+        radio_memory::clear();
+        radio_memory::deserialize( json_loader::from_string( original ) );
+    } );
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::bandit, {}, "radio-memory-test" };
+    const std::string key = radio_memory::key_for( contact, character_id( 957001 ) );
+    radio_memory::append( key, true, "See you there." );
+    radio_memory::append( key, false, "I'll wait.", 19 );
+    const std::string last_spoke = radio_memory::last_spoke( key, 27 );
+    REQUIRE_FALSE( last_spoke.empty() );
+    const std::string event = "You waited and they didn't show up.";
+    radio_memory::append_meeting_event( key, event );
+
+    const auto saved = snapshot();
+    radio_memory::clear();
+    radio_memory::deserialize( json_loader::from_string( saved ) );
+    CHECK( radio_memory::last_spoke( key, 27 ) == last_spoke );
+    auto memory = radio_memory::prepare( key );
+    REQUIRE( memory.recent.size() == 3 );
+    CHECK_FALSE( memory.recent.front().meeting_event );
+    CHECK( memory.recent.back().meeting_event );
+    CHECK( recent_meeting_events( key ) == std::vector<std::string>{ event } );
+
+    for( int exchange = 0; exchange < 4; ++exchange ) {
+        radio_memory::append( key, true, std::string( 500, 'a' ) );
+        radio_memory::append( key, false, std::string( 500, 'b' ), 27 );
+    }
+    memory = radio_memory::prepare( key );
+    REQUIRE( memory.compact );
+    CHECK_THAT( memory.compact->old_dialogue, Catch::Contains( "Meeting event: " + event ) );
+    radio_memory::apply( { *memory.compact, "Earlier calls discussed a meeting." } );
+    CHECK( recent_meeting_events( key ).empty() );
 }

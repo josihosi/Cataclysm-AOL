@@ -21,6 +21,7 @@
 
 #include "all_enum_values.h"
 #include "avatar.h"
+#include "bandit_camp_population.h"
 #include "bandit_live_world.h"
 #include "calendar.h"
 #include "cata_assert.h"
@@ -209,6 +210,21 @@ void map::generate( const tripoint_abs_omt &p, const time_point &when, bool save
                     setsubmap( grid_pos, MAPBUFFER.lookup_submap( p_sm_base.xy() + pos ) );
                     // Apply historical ice conversion for submaps loaded from disk as well
                 }
+            }
+        }
+    }
+
+    if( save_results ) {
+        const tripoint_abs_omt ground( p.xy(), 0 );
+        if( const auto special = overmap_buffer.overmap_special_at_existing( ground ) ) {
+            const auto source_kind = bandit_live_world::anchor_source_kind::overmap_special;
+            if( const auto kind = bandit_live_world::classify_tracked_source( source_kind, special->str() ) ) {
+                bandit_live_world::register_abstract_site( overmap_buffer.global_state.bandit_live_world,
+                        source_kind, special->str(), ground,
+                []( const tripoint_abs_omt &tile ) -> std::optional<std::string> {
+                    const auto source = overmap_buffer.overmap_special_at_existing( tile );
+                    return source ? std::optional<std::string>( source->str() ) : std::nullopt;
+                }, bandit_live_world::abstract_camp_population( *kind, special->str() ) );
             }
         }
     }
@@ -582,6 +598,13 @@ class mapgen_basic_container
             for( const auto &mapgen_function_ptr : weights_ ) {
                 mapgen_function_ptr.first->check_consistent_with( ter );
             }
+        }
+
+        const mapgen_function_json *fixed_json_mapgen() const {
+            if( weights_.size() != 1 || !mapgens_to_recalc_.empty() ) {
+                return nullptr;
+            }
+            return dynamic_cast<const mapgen_function_json *>( weights_.begin()->first.get() );
         }
 
         mapgen_parameters get_mapgen_params( mapgen_parameter_scope scope,
@@ -2045,6 +2068,20 @@ class jmapgen_field : public jmapgen_piece
             ftype.check( oter_name, parameters );
         }
 };
+static std::optional<int> fixed_mapgen_rotation( const oter_id &terrain )
+{
+    const auto *mapgens = oter_mapgen.find( terrain->get_mapgen_id() );
+    const auto *mapgen = mapgens ? mapgens->fixed_json_mapgen() : nullptr;
+    return mapgen ? mapgen->fixed_rotation( *terrain ) : std::nullopt;
+}
+
+static tripoint_abs_ms rotated_npc_spawn( const tripoint_abs_omt &omt,
+        const tripoint_rel_ms &local, int rotation )
+{
+    const point rotated = local.xy().raw().rotate( rotation, { SEEX * 2, SEEY * 2 } );
+    return project_to<coords::ms>( omt ) + tripoint_rel_ms( rotated.x, rotated.y, local.z() );
+}
+
 /**
  * Place an NPC.
  * "class": the npc class, see @ref map::place_npc
@@ -2084,9 +2121,16 @@ class jmapgen_npc : public jmapgen_piece
                 !target && traits.empty() && unique_id.empty() ) {
                 const tripoint_abs_omt omt = project_to<coords::omt>( dat.m.get_abs( dst ) );
                 if( const auto special = overmap_buffer.overmap_special_at_existing( omt ) ) {
+                    std::optional<tripoint_abs_ms> authored_spawn;
+                    if( bandit_live_world::has_authored_camp_slots( special->str() ) ) {
+                        if( const auto rotation = fixed_mapgen_rotation( dat.terrain_type() ) ) {
+                            authored_spawn = rotated_npc_spawn( omt,
+                                             tripoint_rel_ms( dst.x(), dst.y(), 0 ), *rotation );
+                        }
+                    }
                     if( bandit_live_world::consume_pending_native_spawn(
                             overmap_buffer.global_state.bandit_live_world, special->str(), omt,
-                            chosen_id.str() ) ) {
+                            chosen_id.str(), authored_spawn ) ) {
                         if( reality_bubble().inbounds( dat.m.get_abs( dst ) ) ) {
                             dat.m.queue_main_cleanup();
                         }
@@ -2119,9 +2163,10 @@ class jmapgen_npc : public jmapgen_piece
             npc_class.check( oter_name, parameters );
         }
 };
+
 /**
-* Place ownership area
-*/
+ * Place ownership area
+ */
 class jmapgen_faction : public jmapgen_piece
 {
     public:
@@ -6404,6 +6449,14 @@ bool mapgen_function_json::expects_predecessor() const
     return fallback_predecessor_mapgen_ != oter_str_id::NULL_ID();
 }
 
+std::optional<int> mapgen_function_json::fixed_rotation( const oter_t &ter ) const
+{
+    if( rotation.val != rotation.valmax ) {
+        return std::nullopt;
+    }
+    return ( rotation.val + ( ter.is_rotatable() || ter.is_linear() ? ter.get_rotation() : 0 ) ) % 4;
+}
+
 mapgen_parameters mapgen_function_json::get_mapgen_params( mapgen_parameter_scope scope ) const
 {
     return parameters.params_for_scope( scope );
@@ -6421,6 +6474,44 @@ void mapgen_function_json_nested::nest( const mapgendata &md, const tripoint_rel
     context += " in ";
     context += outer_context;
     apply_mapgen_in_phases( md_with_params, setmap_points, objects, offset, context );
+}
+
+std::vector<std::pair<tripoint_rel_ms, npc_template_id>> jmapgen_objects::fixed_npc_spawns(
+            const mapgen_parameters &params ) const
+{
+    std::vector<std::pair<tripoint_rel_ms, npc_template_id>> result;
+    for( const auto &[where, what] : objects ) {
+        const auto *npc_piece = dynamic_cast<const jmapgen_npc *>( what.get() );
+        if( !npc_piece || npc_piece->target || !npc_piece->traits.empty() ||
+            !npc_piece->unique_id.empty() || where.x.val != where.x.valmax ||
+            where.y.val != where.y.valmax || where.z.val != 0 || where.z.valmax != 0 ||
+            std::max( where.repeat.val, what->repeat.val ) != 1 ||
+            std::max( where.repeat.valmax, what->repeat.valmax ) != 1 ) {
+            continue;
+        }
+        const auto roles = npc_piece->npc_class.all_possible_results( params );
+        if( roles.size() == 1 && !roles.front().is_null() ) {
+            result.emplace_back( tripoint_rel_ms( tripoint( where.x.val, where.y.val, 0 ) ), roles.front() );
+        }
+    }
+    return result;
+}
+
+std::vector<std::pair<tripoint_abs_ms, npc_template_id>> fixed_mapgen_npc_spawns(
+            const tripoint_abs_omt &omt )
+{
+    const oter_id &terrain = overmap_buffer.ter_existing( omt );
+    const auto *mapgens = oter_mapgen.find( terrain->get_mapgen_id() );
+    const auto *mapgen = mapgens ? mapgens->fixed_json_mapgen() : nullptr;
+    const auto rotation = mapgen ? mapgen->fixed_rotation( *terrain ) : std::nullopt;
+    std::vector<std::pair<tripoint_abs_ms, npc_template_id>> result;
+    if( rotation ) {
+        for( const auto &[pos, role] : mapgen->jmapgen_objects_for_check().fixed_npc_spawns(
+                 mapgen->get_parameters() ) ) {
+            result.emplace_back( rotated_npc_spawn( omt, pos, *rotation ), role );
+        }
+    }
+    return result;
 }
 
 /*
@@ -6708,6 +6799,12 @@ void map::place_vending( const tripoint_bub_ms &p, const item_group_id &type, bo
 
 character_id map::place_npc( const point_bub_ms &p, const string_id<npc_template> &type )
 {
+    return place_npc( p, type, map_extra_id::NULL_ID() );
+}
+
+character_id map::place_npc( const point_bub_ms &p, const string_id<npc_template> &type,
+                            const map_extra_id &source_extra )
+{
     shared_ptr_fast<npc> temp = make_shared_fast<npc>();
     temp->normalize();
     temp->load_npc_template( type );
@@ -6723,7 +6820,12 @@ character_id map::place_npc( const point_bub_ms &p, const string_id<npc_template
     }
 
     std::optional<std::string> map_extra_id;
-    if( overmap_buffer.has_extra( spawn_omt ) ) {
+    if( !source_extra.is_null() && overmap_special_string &&
+        bandit_live_world::has_authored_camp_slots( *overmap_special_string ) ) {
+        // A random looter encounter is separate from the compound's fixed residents.
+        overmap_special_string.reset();
+        map_extra_id = source_extra.str();
+    } else if( overmap_buffer.has_extra( spawn_omt ) ) {
         map_extra_id = overmap_buffer.extra( spawn_omt ).str();
     }
 

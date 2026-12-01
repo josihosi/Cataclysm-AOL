@@ -25,6 +25,14 @@ enum class boundary_action { refused, spent, moved };
 // One already-authorized local step, using existing physical geometry. This
 // does not acquire missing geometry or select a destination.
 boundary_action step_npc_boundary( npc &body, const tripoint_abs_ms &destination );
+// Load one building level through the native map loader for a confirmed trip.
+void load_npc_floor_geometry( const tripoint_abs_omt &tile );
+bool npc_can_change_floor( const npc &body, const tripoint_abs_omt &from,
+                           const tripoint_abs_omt &to );
+std::optional<tripoint_abs_ms> npc_floor_approach_entry( const npc &body,
+        const tripoint_abs_omt &from, const tripoint_abs_omt &to );
+// Loaded actors spend their normal moves. Unloaded actors use their travel cadence.
+void move_npc_toward_floor( npc &body, const tripoint_abs_omt &to, int funded_moves );
 struct npc_entry_result {
     bool interrupted = false;
     bool acted = false;

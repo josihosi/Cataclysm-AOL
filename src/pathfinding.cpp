@@ -1365,8 +1365,5 @@ std::vector<tripoint_bub_ms> route_with_grab(
 
 bool pathfinding_target::contains( const tripoint_bub_ms &p ) const
 {
-    if( r == 0 ) {
-        return center == p;
-    }
-    return square_dist( center, p ) <= r;
+    return p.z() == center.z() && square_dist( center.xy(), p.xy() ) <= r;
 }

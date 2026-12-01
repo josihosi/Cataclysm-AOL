@@ -1,0 +1,8 @@
+[
+  {
+    "type": "talk_topic",
+    "id": "TALK_RADIO_BANDIT_HAIL",
+    "dynamic_line": "Hold it right there.  We're taking your gear.",
+    "responses": [ { "text": "…", "topic": "TALK_DONE" } ]
+  }
+]

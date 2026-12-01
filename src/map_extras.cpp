@@ -1014,7 +1014,8 @@ static bool mx_looters( map &m, const tripoint_abs_sm &abs_sub )
             return m.passable_through( p );
         } );
         if( pos_ ) {
-            m.place_npc( pos_->xy(), string_id<npc_template>( one_in( 2 ) ? "thug" : "bandit" ) );
+            m.place_npc( pos_->xy(), string_id<npc_template>( one_in( 2 ) ? "thug" : "bandit" ),
+                         map_extra_mx_looters );
         }
     }
 

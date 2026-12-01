@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "bandit_live_world.h"
+#include "bandit_camp_population.h"
 #include "calendar.h"
 #include "catacharset.h"
 #include "city.h"
@@ -78,13 +79,6 @@ unsigned int site_channel_index( const std::string &site_id, time_point now )
                                     calendar::start_of_game, now );
 }
 
-bool is_lone_traveler( const npc &who )
-{
-    // The native random overmap spawn gives each traveler a solo faction.
-    return who.get_fac_id().str().compare( 0, 5, "solo_" ) == 0 && !who.is_dead() &&
-           !who.is_hallucination() && !who.has_companion_mission();
-}
-
 bool has_powered_radio( const npc &who )
 {
     return who.has_item_with( []( const item & it ) {
@@ -142,6 +136,13 @@ bool in_range( const tripoint_abs_omt &center, const tripoint_abs_omt &position 
 }
 } // namespace
 
+bool radio_contacts::is_lone_traveler( const npc &who )
+{
+    // The native random overmap spawn gives each traveler a solo faction.
+    return who.get_fac_id().str().compare( 0, 5, "solo_" ) == 0 && !who.is_dead() &&
+           !who.is_hallucination() && !who.has_companion_mission();
+}
+
 void radio_contacts::assign_traveler_channel( npc &who )
 {
     if( is_lone_traveler( who ) && !saved_channel( who ) && has_powered_radio( who ) ) {
@@ -197,9 +198,8 @@ radio_contacts::scan_result radio_contacts::scan_nearby( const tripoint_abs_omt 
         if( !role || !in_range( center, site.anchor ) ) {
             continue;
         }
-        // Ready abstract residents already belong to the camp's roster.
-        const bandit_live_world::roster_view roster = site.roster();
-        if( roster.valid && roster.ready_total > 0 ) {
+        if( site.queued_radio_mission_uid <= 0 && site.can_start_radio_dispatch() &&
+            bandit_live_world::owns_camp_radio( overmap_buffer.global_state.bandit_live_world, site ) ) {
             const unsigned int frequency = site_channel_index( site.site_id, now );
             result.voices.set( frequency );
             result.humans[frequency].push_back( { *role, {}, site.site_id } );
@@ -212,6 +212,15 @@ radio_contacts::scan_result radio_contacts::scan_nearby( const tripoint_abs_omt 
         } );
     }
     return result;
+}
+
+bool radio_contacts::can_reach_camp( const human_contact &contact, const tripoint_abs_omt &center,
+                                    int channel )
+{
+    const auto *site = overmap_buffer.global_state.bandit_live_world.find_site( contact.site_id );
+    return site && camp_role( *site ) == contact.role && in_range( center, site->anchor ) &&
+           site_channel_index( contact.site_id, calendar::turn ) + 1 ==
+           static_cast<unsigned int>( channel );
 }
 
 npc *radio_contacts::find_speaker( const human_contact &contact, const tripoint_abs_omt &center,
@@ -230,12 +239,10 @@ npc *radio_contacts::find_speaker( const human_contact &contact, const tripoint_
     }
 
     auto &world = overmap_buffer.global_state.bandit_live_world;
-    const bandit_live_world::site_record *site = world.find_site( contact.site_id );
-    if( !site || camp_role( *site ) != contact.role || !in_range( center, site->anchor ) ||
-        site_channel_index( contact.site_id, calendar::turn ) + 1 !=
-        static_cast<unsigned int>( channel ) ) {
+    if( !can_reach_camp( contact, center, channel ) ) {
         return nullptr;
     }
+    const bandit_live_world::site_record *site = world.find_site( contact.site_id );
     const auto ready_speaker = [&]( const bandit_live_world::roster_view & roster ) -> npc * {
         if( !roster.valid ) {
             return nullptr;
@@ -257,7 +264,7 @@ npc *radio_contacts::find_speaker( const human_contact &contact, const tripoint_
     const bandit_live_world::roster_view roster = site->roster();
     npc *speaker = ready_speaker( roster );
     if( !speaker && !current_speaker.is_valid() && roster.valid && roster.unmaterialized_home_total > 0 &&
-        materialize_camp_speaker( contact.site_id ) ) {
+        materialize_camp_members( contact.site_id, 1 ) == 1 ) {
         speaker = ready_speaker( site->roster() );
     }
     return speaker;
@@ -271,6 +278,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
     };
     struct sketch_cell {
         bool urban = false;
+        bool deep_water = false;
         bool road = false;
         bool east_west = false;
         bool north_south = false;
@@ -333,8 +341,19 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
             }
             const oter_id &terrain = region->ter( local );
             sketch_cell &cell = cell_at( position );
+            using om_direction::type;
+            if( terrain->get_travel_cost_type() == oter_travel_cost_type::water ) {
+                cell.deep_water = true;
+                const oter_id &overhead = region->ter( local + tripoint::above );
+                if( overhead->has_flag( oter_flags::bridge ) &&
+                    overhead->get_travel_cost_type() == oter_travel_cost_type::road ) {
+                    const type direction = overhead->get_dir();
+                    cell.road = true;
+                    cell.east_west |= direction == type::east || direction == type::west;
+                    cell.north_south |= direction == type::north || direction == type::south;
+                }
+            }
             if( is_road( terrain ) ) {
-                using om_direction::type;
                 cell.road = true;
                 cell.east_west |= terrain->has_connection( type::east ) ||
                                   terrain->has_connection( type::west );
@@ -418,6 +437,9 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
             if( !cell.label.empty() ) {
                 line += cell.label;
                 line.append( column_widths[i] - cell.label.size(), ' ' );
+            } else if( !cell.road && cell.deep_water ) {
+                line += 'X';
+                line.append( column_widths[i] - 1, ' ' );
             } else if( !cell.road ) {
                 line.append( column_widths[i], cell.urban ? ':' : ' ' );
             } else if( cell.east_west && !cell.north_south ) {
@@ -446,6 +468,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
         << "-       East-west road.\n"
         << "|       North-south road.\n"
         << "+       Road bend, junction, or road segments sharing one cell.\n"
+        << "X       Deep water. Impassable on foot.\n"
         << "blank   Open terrain, meadow, field.\n"
         << "\nFamiliar landmarks\n";
     if( keys.empty() ) {

@@ -1873,6 +1873,8 @@ class map
                             bool lootable = false, bool powered = false, bool networked = false );
         // places an NPC, if static NPCs are enabled or if force is true
         character_id place_npc( const point_bub_ms &p, const string_id<npc_template> &type );
+        character_id place_npc( const point_bub_ms &p, const string_id<npc_template> &type,
+                                const map_extra_id &source_extra );
         void apply_faction_ownership( const point_bub_ms &p1, const point_bub_ms &p2,
                                       const faction_id &id );
         void do_vehicle_caching( int z );

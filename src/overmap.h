@@ -950,6 +950,7 @@ class overmap
                                          const tripoint_om_omt &location ) const;
         std::optional<overmap_special_id> overmap_special_at( const tripoint_om_omt &p ) const;
         std::optional<tripoint_om_omt> overmap_special_origin_at( const tripoint_om_omt &p ) const;
+        std::vector<tripoint_om_omt> overmap_special_footprint_at( const tripoint_om_omt &p ) const;
 
         //gets border OMT points of this overmap in cardinal direction
         std::vector<tripoint_om_omt> get_border( const point_rel_om &direction, int z,

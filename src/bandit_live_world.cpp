@@ -1,4 +1,5 @@
 #include "bandit_live_world.h"
+#include "bandit_camp_population.h"
 #include "semantic_surface.h"
 #include "scout_observation.h"
 
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <iterator>
 #include <map>
@@ -20,6 +22,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -28,7 +31,11 @@
 #include "calendar.h"
 #include "game_constants.h"
 #include "json.h"
+#include "mapbuffer.h"
+#include "mapgen.h"
 #include "npc.h"
+#include "omdata.h"
+#include "overmap.h"
 #include "overmapbuffer.h"
 
 namespace
@@ -402,12 +409,13 @@ std::vector<tripoint_abs_omt> make_frontier_radial_route(
 bool frontier_route_is_canonical( const std::vector<tripoint_abs_omt> &route,
                                   const tripoint_abs_omt &anchor, const int sector )
 {
-    if( route.size() != 4 ) {
+    if( route.size() != 4 || route.front() != anchor || route.back() != anchor ||
+        route[1].is_invalid() ) {
         return false;
     }
     const int radius = omt_chebyshev_distance( anchor, route[2] );
     return radius >= 2 && radius < std::numeric_limits<int>::max() / 2 &&
-           route == make_frontier_radial_route( anchor, sector, radius ) &&
+           frontier_outer_target( anchor, sector, radius ) == route[2] &&
            structural_route_cost( route ) < std::numeric_limits<int>::max();
 }
 
@@ -2529,10 +2537,36 @@ shakedown_opening_beat choose_shakedown_opening_beat( const bandit_live_world::s
              "Road's taxed now.  Pay the toll or fight for the privilege." };
 }
 
+using authored_roles = std::vector<std::pair<std::string_view, int>>;
+
+static const authored_roles *authored_compound_roles( std::string_view source_id )
+{
+    // Fixed NPC placements in the special's mapgen, including upper floors.
+    static const std::array<std::pair<std::string_view, authored_roles>, 4> compounds{ {
+        { "bandit_garage", {
+            { "bandit", 2 }, { "thug", 3 }, { "bandit_mechanic", 2 },
+            { "bandit_trader", 1 }, { "hells_raiders_boss", 1 }
+        } },
+        // The placement at (25, 41) is outside the 24-tile mapgen strip.
+        { "ws_biker_dump", { { "bandit", 10 }, { "thug", 14 } } },
+        { "o_container_yard_inland_bandit", { { "bandit", 45 }, { "hells_raiders_boss", 1 } } },
+        { "cannibal_camp", {
+            { "cannibal_hunter", 8 }, { "cannibal_butcher", 5 }, { "cannibal_camp_leader", 1 }
+        } }
+    } };
+    const auto found = std::find_if( compounds.begin(), compounds.end(), [source_id]( const auto &entry ) {
+        return entry.first == source_id;
+    } );
+    return found != compounds.end() ? &found->second : nullptr;
+}
+
 int special_footprint_radius( const std::string &special_id )
 {
-    if( special_id == "bandit_camp" || special_id == "bandit_work_camp" ||
-        special_id == "cannibal_camp" ) {
+    if( special_id == "bandit_work_camp" ) {
+        // Registration and mapgen can enter the 3x3 site from any corner.
+        return 2;
+    }
+    if( special_id == "bandit_camp" || special_id == "cannibal_camp" ) {
         return 1;
     }
     return 0;
@@ -8970,6 +9004,9 @@ void member_record::serialize( JsonOut &json ) const
     json.member( "home_spawn_tile", home_spawn_tile );
     if( pending_native_spawn ) {
         json.member( "pending_native_spawn", true );
+        if( pending_native_spawn_at_home_tile ) {
+            json.member( "pending_native_spawn_at_home_tile", true );
+        }
     }
     json.member( "state", to_string( state ) );
     json.member( "wounded_or_unready", wounded_or_unready );
@@ -8989,6 +9026,8 @@ void member_record::deserialize( const JsonObject &jo )
     jo.read( "home_spawn_tile", home_spawn_tile );
     pending_native_spawn = false;
     jo.read( "pending_native_spawn", pending_native_spawn );
+    pending_native_spawn_at_home_tile = false;
+    jo.read( "pending_native_spawn_at_home_tile", pending_native_spawn_at_home_tile );
     std::string state_string = "at_home";
     jo.read( "state", state_string );
     state = member_state_from_string( state_string ).value_or( member_state::at_home );
@@ -12231,6 +12270,32 @@ void hostile_operation_state::deserialize( const JsonObject &jo )
     *this = std::move( candidate );
 }
 
+void radio_camp_outing::serialize( JsonOut &json ) const
+{
+    json.start_object();
+    json.member( "mission_uid", mission_uid );
+    json.member( "arrival_deadline_turn", arrival_deadline_turn );
+    json.member( "members", members );
+    json.member( "split_tile", split_tile );
+    json.member( "hiding_tile", hiding_tile );
+    json.member( "departure_turn", departure_turn );
+    json.member( "split", split );
+    json.member( "returning", returning );
+    json.end_object();
+}
+
+void radio_camp_outing::deserialize( const JsonObject &jo )
+{
+    jo.read( "mission_uid", mission_uid );
+    jo.read( "arrival_deadline_turn", arrival_deadline_turn );
+    jo.read( "members", members );
+    jo.read( "split_tile", split_tile );
+    jo.read( "hiding_tile", hiding_tile );
+    jo.read( "departure_turn", departure_turn );
+    jo.read( "split", split );
+    jo.read( "returning", returning );
+}
+
 void site_record::serialize( JsonOut &json ) const
 {
     site_record bounded = *this;
@@ -12283,6 +12348,12 @@ void site_record::serialize( JsonOut &json ) const
     json.member( "returned_cargo_stock", returned_cargo_stock );
     json.member( "active_outing", bounded.active_outing );
     json.member( "active_hostile_operation", bounded.active_hostile_operation );
+    if( radio_outing ) {
+        json.member( "radio_outing", *radio_outing );
+    }
+    if( queued_radio_mission_uid > 0 ) {
+        json.member( "queued_radio_mission_uid", queued_radio_mission_uid );
+    }
     json.member( "remembered_target_or_mark", remembered_target_or_mark );
     json.member( "remembered_threat_estimate", remembered_threat_estimate );
     json.member( "remembered_bounty_estimate", remembered_bounty_estimate );
@@ -12412,6 +12483,10 @@ void site_record::deserialize( const JsonObject &jo,
     returned_cargo_stock = sortie_cargo();
     active_outing.clear();
     active_hostile_operation.clear();
+    radio_outing.reset();
+    jo.read( "radio_outing", radio_outing );
+    queued_radio_mission_uid = -1;
+    jo.read( "queued_radio_mission_uid", queued_radio_mission_uid );
     origin = origin_disposition::active_hostile;
     origin_changed_minutes = -1;
     origin_summary.clear();
@@ -13526,6 +13601,18 @@ int site_record::count_live_members() const
     } ) );
 }
 
+int site_record::radio_dispatch_size() const
+{
+    return site_kind == owned_site_kind::bandit_cabin ? 2 : 3;
+}
+
+bool site_record::can_start_radio_dispatch() const
+{
+    const roster_view crew = roster();
+    return !retired_empty_site && crew.valid && !has_active_outside_pressure() &&
+           crew.ready_total >= radio_dispatch_size();
+}
+
 roster_view site_record::roster() const
 {
     roster_view result;
@@ -13562,6 +13649,21 @@ roster_view site_record::roster() const
     const bool hostile_present = active_hostile_operation.is_active() ||
                                  !active_hostile_operation.reservation.member_ids.empty();
     result.valid &= outing_present != hostile_present || ( !outing_present && !hostile_present );
+    if( radio_outing ) {
+        result.valid &= !outing_present && !hostile_present && radio_outing->mission_uid > 0 &&
+                        radio_outing->members.size() == static_cast<std::size_t>( radio_dispatch_size() ) &&
+                        !radio_outing->split_tile.is_invalid() &&
+                        !radio_outing->hiding_tile.is_invalid();
+        std::set<character_id> ids;
+        for( const character_id id : radio_outing->members ) {
+            const member_record *member = find_member( id );
+            if( !id.is_valid() || !ids.insert( id ).second || !member ) {
+                result.valid = false;
+            } else if( member->state == member_state::outbound ) {
+                result.reserved_unresolved_ids.push_back( id );
+            }
+        }
+    }
 
     const active_outing_state *reservation = nullptr;
     bool hostile_assembling = false;
@@ -13960,7 +14062,7 @@ int site_record::dispatchable_member_capacity() const
 
 bool site_record::has_active_outside_pressure() const
 {
-    return active_outing.is_active() || !active_outing.member_ids.empty() ||
+    return radio_outing || active_outing.is_active() || !active_outing.member_ids.empty() ||
            active_hostile_operation.is_active() ||
            !active_hostile_operation.reservation.member_ids.empty() ||
            count_members_in_state( member_state::outbound ) > 0 ||
@@ -15170,7 +15272,10 @@ std::optional<owned_site_kind> classify_tracked_source( anchor_source_kind sourc
 {
     switch( source_kind ) {
         case anchor_source_kind::overmap_special:
-            if( source_id == "bandit_camp" ) {
+            if( source_id == "cannibal_camp" ) {
+                return owned_site_kind::cannibal_camp;
+            }
+            if( source_id == "bandit_camp" || authored_compound_roles( source_id ) ) {
                 return owned_site_kind::bandit_camp;
             }
             if( source_id == "bandit_work_camp" ) {
@@ -15178,9 +15283,6 @@ std::optional<owned_site_kind> classify_tracked_source( anchor_source_kind sourc
             }
             if( source_id == "bandit_cabin" ) {
                 return owned_site_kind::bandit_cabin;
-            }
-            if( source_id == "cannibal_camp" ) {
-                return owned_site_kind::cannibal_camp;
             }
             break;
         case anchor_source_kind::map_extra:
@@ -15223,14 +15325,30 @@ footprint_snapshot make_special_footprint( const std::string &special_id,
 {
     footprint_snapshot snapshot;
     snapshot.anchor = origin;
-    snapshot.footprint.push_back( origin );
 
+    if( has_authored_camp_slots( special_id ) ) {
+        const auto location = overmap_buffer.get_existing_om_global( origin );
+        const overmap_special_id type( special_id );
+        if( location && location.om->overmap_special_at( location.local ) == type ) {
+            for( const auto &tile : location.om->overmap_special_footprint_at( location.local ) ) {
+                snapshot.footprint.push_back( project_combine( location.om->pos(), tile ) );
+            }
+        }
+        if( !snapshot.footprint.empty() ) {
+            std::sort( snapshot.footprint.begin(), snapshot.footprint.end(), omt_less );
+            snapshot.footprint.erase( std::unique( snapshot.footprint.begin(), snapshot.footprint.end() ),
+                                      snapshot.footprint.end() );
+            snapshot.anchor = snapshot.footprint.front();
+            return snapshot;
+        }
+    }
     if( !special_lookup ) {
+        snapshot.footprint.push_back( origin );
         return snapshot;
     }
 
-    snapshot.footprint.clear();
-    const int radius = special_footprint_radius( special_id );
+    const int radius = has_authored_camp_slots( special_id ) && special_id != "cannibal_camp" ?
+                       overmap_special_id( special_id )->longest_side() : special_footprint_radius( special_id );
     for( const int z : special_footprint_z_levels( origin ) ) {
         for( int dx = -radius; dx <= radius; dx++ ) {
             for( int dy = -radius; dy <= radius; dy++ ) {
@@ -15262,24 +15380,248 @@ std::string make_site_id( anchor_source_kind source_kind, const std::string &sou
     return out.str();
 }
 
-int abstract_roster_seed_for_site_kind( owned_site_kind site_kind )
+static bool work_camp_footprint_contains( const std::vector<tripoint_abs_omt> &footprint,
+        const site_record &site )
 {
-    switch( site_kind ) {
-        case owned_site_kind::bandit_camp:
-        case owned_site_kind::bandit_work_camp:
-            return 6;
-        case owned_site_kind::cannibal_camp:
-            return 5;
-        case owned_site_kind::bandit_cabin:
-            return 3;
-        case owned_site_kind::looters:
-        case owned_site_kind::bandits_block:
-            return 2;
-        case owned_site_kind::none:
-            return 0;
+    return site.site_kind == owned_site_kind::bandit_work_camp &&
+           site.source_kind == anchor_source_kind::overmap_special &&
+           std::find( footprint.begin(), footprint.end(), site.anchor ) != footprint.end();
+}
+
+static auto work_camp_owner_priority( const site_record &site )
+{
+    return std::make_tuple( !site.radio_outing, !site.has_active_outside_pressure(),
+                            site.queued_radio_mission_uid <= 0,
+                            site.retired_empty_site, site.anchor.z(), site.anchor.x(),
+                            site.anchor.y(), std::cref( site.site_id ) );
+}
+
+bool owns_camp_radio( const world_state &state, const site_record &site )
+{
+    if( site.site_kind != owned_site_kind::bandit_work_camp ) {
+        return true;
+    }
+    const auto priority = work_camp_owner_priority( site );
+    return std::none_of( state.sites.begin(), state.sites.end(),
+    [&]( const site_record & candidate ) {
+        return !candidate.retired_empty_site &&
+               ( work_camp_footprint_contains( site.footprint, candidate ) ||
+                 work_camp_footprint_contains( candidate.footprint, site ) ) &&
+               work_camp_owner_priority( candidate ) < priority;
+    } );
+}
+
+static site_record *find_footprint_site( world_state &state, const std::string &id,
+        owned_site_kind kind, const std::string &source_id, const footprint_snapshot &footprint )
+{
+    if( kind != owned_site_kind::bandit_work_camp ) {
+        site_record *site = state.find_site( id );
+        if( !site && has_authored_camp_slots( source_id ) ) {
+            // A legacy roof-only record may have used a different anchor to form its ID.
+            const auto legacy = std::find_if( state.sites.begin(), state.sites.end(),
+            [&]( const site_record &candidate ) {
+                return candidate.source_kind == anchor_source_kind::overmap_special &&
+                       candidate.source_id == source_id &&
+                       std::find( footprint.footprint.begin(), footprint.footprint.end(), candidate.anchor ) !=
+                       footprint.footprint.end();
+            } );
+            if( legacy != state.sites.end() ) {
+                site = &*legacy;
+            }
+        }
+        return site;
     }
 
-    return 0;
+    site_record *owner = nullptr;
+    std::vector<const site_record *> aliases;
+    int active = 0;
+    for( site_record &candidate : state.sites ) {
+        if( !work_camp_footprint_contains( footprint.footprint, candidate ) ) {
+            continue;
+        }
+        aliases.push_back( &candidate );
+        active += candidate.has_active_outside_pressure();
+        if( !owner || work_camp_owner_priority( candidate ) < work_camp_owner_priority( *owner ) ) {
+            owner = &candidate;
+        }
+    }
+    // Two active outfits need their original owners until one finishes.
+    if( aliases.size() < 2 || active > 1 ) {
+        return owner;
+    }
+    if( std::any_of( aliases.begin(), aliases.end(), []( const site_record * candidate ) {
+        return !candidate->roster().valid;
+    } ) ) {
+        return owner;
+    }
+
+    site_record merged = *owner;
+    merged.footprint = footprint.footprint;
+    long long starting_population = 0;
+    for( const site_record *alias : aliases ) {
+        if( merged.queued_radio_mission_uid <= 0 ) {
+            merged.queued_radio_mission_uid = alias->queued_radio_mission_uid;
+        }
+        const long long casualties = static_cast<long long>( alias->members.size() ) -
+                                     alias->count_live_members();
+        starting_population = std::max( starting_population, alias->living_total + casualties );
+        if( alias != owner ) {
+            for( const member_record &member : alias->members ) {
+                if( !merged.has_member( member.npc_id ) ) {
+                    merged.members.push_back( member );
+                }
+            }
+        }
+    }
+
+    // The partial records shared one abstract population. Count it once,
+    // subtract recorded losses once, and keep every concrete survivor.
+    const int living_members = merged.count_live_members();
+    const long long casualties = static_cast<long long>( merged.members.size() ) - living_members;
+    merged.living_total = static_cast<int>( std::clamp<long long>(
+                             starting_population - casualties, living_members, INT_MAX ) );
+    merged.spawn_tiles.clear();
+    for( const member_record &member : merged.members ) {
+        auto *spawn = merged.find_spawn_tile( member.home_spawn_tile );
+        const int living = counts_toward_live_headcount( member.state );
+        if( spawn ) {
+            spawn->assigned_living_total += living;
+        } else {
+            merged.spawn_tiles.push_back( { member.home_spawn_tile, living } );
+        }
+    }
+    merged.supply_units = std::min( merged.supply_units, camp_supply_cap( merged ) );
+    if( !merged.roster().valid ) {
+        return owner;
+    }
+
+    const std::string owner_id = merged.site_id;
+    *owner = std::move( merged );
+    state.sites.erase( std::remove_if( state.sites.begin(), state.sites.end(),
+    [&]( const site_record & candidate ) {
+        return candidate.site_id != owner_id &&
+               work_camp_footprint_contains( footprint.footprint, candidate );
+    } ), state.sites.end() );
+    return state.find_site( owner_id );
+}
+
+static const authored_roles &authored_camp_roster( owned_site_kind site_kind,
+        std::string_view source_id )
+{
+    if( const auto *roles = authored_compound_roles( source_id ) ) {
+        return *roles;
+    }
+    // The fixed NPC placements in data/json/mapgen/hells_raiders.
+    static const std::vector<std::pair<std::string_view, int>> cabin{ { "bandit", 2 } };
+    static const std::vector<std::pair<std::string_view, int>> camp{
+        { "bandit", 8 }, { "thug", 2 }, { "bandit_mechanic", 1 }, { "bandit_trader", 1 },
+        { "bandit_quartermaster", 1 }, { "hells_raiders_boss", 1 }
+    };
+    static const std::vector<std::pair<std::string_view, int>> work_camp{
+        { "bandit", 5 }, { "bandit_quartermaster", 1 }
+    };
+    static const std::vector<std::pair<std::string_view, int>> empty;
+    switch( site_kind ) {
+        case owned_site_kind::bandit_cabin:
+            return cabin;
+        case owned_site_kind::bandit_camp:
+            return camp;
+        case owned_site_kind::bandit_work_camp:
+            return work_camp;
+        case owned_site_kind::cannibal_camp:
+            return *authored_compound_roles( "cannibal_camp" );
+        case owned_site_kind::looters:
+        case owned_site_kind::bandits_block:
+        case owned_site_kind::none:
+            return empty;
+    }
+    return empty;
+}
+
+std::string_view available_camp_template( const site_record &site )
+{
+    for( const auto &[role, slots] : authored_camp_roster( site.site_kind, site.source_id ) ) {
+        // A dead or missing resident still owns their authored slot.
+        const auto used = std::count_if( site.members.begin(), site.members.end(),
+        [role]( const member_record &member ) {
+            return member.npc_template_id == role;
+        } );
+        if( used < slots ) {
+            return role;
+        }
+    }
+    return {};
+}
+
+int abstract_camp_population( owned_site_kind site_kind, std::string_view source_id )
+{
+    const auto &roster = authored_camp_roster( site_kind, source_id );
+    if( site_kind == owned_site_kind::looters || site_kind == owned_site_kind::bandits_block ) {
+        return 2;
+    }
+    return std::accumulate( roster.begin(), roster.end(), 0, []( int total, const auto &entry ) {
+        return total + entry.second;
+    } );
+}
+
+bool has_authored_camp_slots( std::string_view source_id )
+{
+    return authored_compound_roles( source_id ) != nullptr;
+}
+
+static bool camp_column_generated( const point_abs_omt &column )
+{
+    return MAPBUFFER.submap_exists_approx( project_to<coords::sm>( tripoint_abs_omt( column, 0 ) ) );
+}
+
+std::optional<std::vector<std::pair<tripoint_abs_ms, npc_template_id>>>
+unmaterialized_camp_spawns( const site_record &site )
+{
+    if( !has_authored_camp_slots( site.source_id ) ) {
+        return std::nullopt;
+    }
+    std::vector<std::pair<tripoint_abs_ms, npc_template_id>> result;
+    std::map<point_abs_omt, bool> generated_columns;
+    for( const tripoint_abs_omt &tile : site.footprint ) {
+        auto [column, inserted] = generated_columns.try_emplace( tile.xy(), false );
+        if( inserted ) {
+            column->second = camp_column_generated( tile.xy() );
+        }
+        if( column->second ) {
+            continue;
+        }
+        for( const auto &[position, role] : fixed_mapgen_npc_spawns( tile ) ) {
+            if( std::none_of( site.members.begin(), site.members.end(), [&]( const member_record &member ) {
+                return member.pending_native_spawn_at_home_tile && member.home_spawn_tile == position &&
+                       member.npc_template_id == role.str();
+            } ) ) {
+                result.emplace_back( position, role );
+            }
+        }
+    }
+    // Older allocations recorded a pending role without reserving a precise mapgen slot.
+    for( const member_record &member : site.members ) {
+        if( member.pending_native_spawn && !member.pending_native_spawn_at_home_tile ) {
+            const auto slot = std::find_if( result.begin(), result.end(), [&]( const auto &entry ) {
+                return entry.second.str() == member.npc_template_id;
+            } );
+            if( slot != result.end() ) {
+                result.erase( slot );
+            }
+        }
+    }
+    if( site.site_kind == owned_site_kind::cannibal_camp ) {
+        // The routine scout pair previously drew hunters first.
+        std::stable_partition( result.begin(), result.end(), []( const auto &entry ) {
+            return entry.second.str() == "cannibal_hunter";
+        } );
+    }
+    return result;
+}
+
+int abstract_roster_seed_for_site_kind( owned_site_kind site_kind )
+{
+    return abstract_camp_population( site_kind, {} );
 }
 
 bool register_abstract_site( world_state &state, anchor_source_kind source_kind,
@@ -15301,8 +15643,13 @@ bool register_abstract_site( world_state &state, anchor_source_kind source_kind,
     }
 
     const std::string site_id = make_site_id( source_kind, source_id, footprint.anchor );
-    site_record *site = state.find_site( site_id );
+    site_record *site = find_footprint_site( state, site_id, *site_kind, source_id, footprint );
     if( site == nullptr ) {
+        const authored_roles *const compound = authored_compound_roles( source_id );
+        const bool previously_visited = compound && std::any_of( footprint.footprint.begin(),
+        footprint.footprint.end(), []( const tripoint_abs_omt &tile ) {
+            return camp_column_generated( tile.xy() );
+        } );
         site_record new_site;
         new_site.site_id = site_id;
         new_site.source_kind = source_kind;
@@ -15311,9 +15658,36 @@ bool register_abstract_site( world_state &state, anchor_source_kind source_kind,
         new_site.source_id = source_id;
         new_site.anchor = footprint.anchor;
         new_site.footprint = footprint.footprint;
-        new_site.living_total = std::max( 0, abstract_headcount );
+        new_site.living_total = previously_visited ? 0 : std::max( 0, abstract_headcount );
         seed_uninitialized_camp_supply( new_site );
         state.sites.push_back( new_site );
+        if( previously_visited ) {
+            // Sites generated before they were tracked may already have lost residents.
+            // Claim surviving saved NPCs before adding the budget for untouched columns.
+            const auto location = overmap_buffer.get_existing_om_global( footprint.anchor );
+            if( location ) {
+                const std::string_view faction = *site_kind == owned_site_kind::cannibal_camp ?
+                                                 "cannibal_camp" : "hells_raiders";
+                for( const auto &resident : location.om->get_npcs() ) {
+                    const tripoint_abs_omt tile = resident->pos_abs_omt();
+                    if( resident->is_dead() || resident->is_player_ally() ||
+                        resident->get_fac_id().str() != faction ||
+                        std::find( footprint.footprint.begin(), footprint.footprint.end(), tile ) ==
+                        footprint.footprint.end() ) {
+                        continue;
+                    }
+                    if( std::any_of( compound->begin(), compound->end(), [&]( const auto &role ) {
+                    return resident->idz.str() == role.first;
+                    } ) ) {
+                        claim_tracked_spawn( state, resident->idz.str(), resident->getID(),
+                                             resident->pos_abs(), source_id, std::nullopt, special_lookup );
+                    }
+                }
+            }
+            site_record &adopted = *state.find_site( site_id );
+            adopted.living_total += static_cast<int>( unmaterialized_camp_spawns( adopted )->size() );
+            seed_uninitialized_camp_supply( adopted );
+        }
         return true;
     }
 
@@ -15323,7 +15697,9 @@ bool register_abstract_site( world_state &state, anchor_source_kind source_kind,
 
     if( site->footprint.size() < footprint.footprint.size() ) {
         site->footprint = footprint.footprint;
-        site->anchor = footprint.anchor;
+        if( has_authored_camp_slots( source_id ) ) {
+            site->anchor = footprint.anchor;
+        }
     }
     if( site->source_kind == anchor_source_kind::none ) {
         site->source_kind = source_kind;
@@ -15337,7 +15713,6 @@ bool register_abstract_site( world_state &state, anchor_source_kind source_kind,
     if( site->source_id.empty() ) {
         site->source_id = source_id;
     }
-    site->living_total = std::max( site->living_total, std::max( 0, abstract_headcount ) );
     seed_uninitialized_camp_supply( *site );
     return true;
 }
@@ -15351,6 +15726,7 @@ abstract_bootstrap_result register_abstract_sites_near(
         return result;
     }
 
+    std::set<tripoint_abs_omt> seen_compounds;
     std::vector<int> search_z_levels = { center.z() };
     if( center.z() > 0 ) {
         // A player on a roof still observes the ground-accessible hostile source
@@ -15375,9 +15751,18 @@ abstract_bootstrap_result register_abstract_sites_near(
                     continue;
                 }
                 result.recognized_tiles++;
+                if( has_authored_camp_slots( *source_id ) ) {
+                    const auto location = overmap_buffer.get_existing_om_global( candidate );
+                    if( location ) {
+                        const auto origin = location.om->overmap_special_origin_at( location.local );
+                        if( origin && !seen_compounds.insert( project_combine( location.om->pos(), *origin ) ).second ) {
+                            continue;
+                        }
+                    }
+                }
                 const size_t old_site_count = state.sites.size();
                 register_abstract_site( state, anchor_source_kind::overmap_special, *source_id, candidate,
-                                        special_lookup, abstract_roster_seed_for_site_kind( *site_kind ) );
+                                        special_lookup, abstract_camp_population( *site_kind, *source_id ) );
                 if( state.sites.size() > old_site_count ) {
                     result.created_sites++;
                 }
@@ -15389,9 +15774,10 @@ abstract_bootstrap_result register_abstract_sites_near(
 }
 
 bool consume_pending_native_spawn( world_state &state, const std::string &source_id,
-                                   const tripoint_abs_omt &omt, const std::string &npc_template_id )
+                                   const tripoint_abs_omt &omt, const std::string &npc_template_id,
+                                   const std::optional<tripoint_abs_ms> &authored_spawn )
 {
-    site_record *site = nullptr;
+    std::vector<site_record *> owners;
     for( site_record &candidate : state.sites ) {
         if( candidate.source_kind != anchor_source_kind::overmap_special ||
             candidate.source_id != source_id ||
@@ -15399,18 +15785,35 @@ bool consume_pending_native_spawn( world_state &state, const std::string &source
             candidate.footprint.end() ) {
             continue;
         }
-        if( site != nullptr ) {
+        if( !owners.empty() && ( source_id != "bandit_work_camp" ||
+        std::any_of( owners.begin(), owners.end(), [&]( const site_record *owner ) {
+        return owner->site_id == candidate.site_id;
+        } ) ) ) {
             return false;
         }
-        site = &candidate;
+        owners.push_back( &candidate );
     }
-    if( site == nullptr || !site->roster().valid ) {
-        return false;
-    }
-    for( member_record &member : site->members ) {
-        if( member.pending_native_spawn && member.npc_template_id == npc_template_id ) {
-            member.pending_native_spawn = false;
-            return true;
+    // A legacy work camp with multiple active operations may still have
+    // separate owner records. The pending residents still occupy authored slots.
+    for( site_record *owner : owners ) {
+        if( !owner->roster().valid ) {
+            continue;
+        }
+        if( authored_spawn ) {
+            for( member_record &member : owner->members ) {
+                if( member.pending_native_spawn && member.pending_native_spawn_at_home_tile &&
+                    member.npc_template_id == npc_template_id && member.home_spawn_tile == *authored_spawn ) {
+                    member.pending_native_spawn = false;
+                    return true;
+                }
+            }
+        }
+        for( member_record &member : owner->members ) {
+            if( member.pending_native_spawn && !member.pending_native_spawn_at_home_tile &&
+                member.npc_template_id == npc_template_id ) {
+                member.pending_native_spawn = false;
+                return true;
+            }
         }
     }
     return false;
@@ -15460,12 +15863,13 @@ bool claim_tracked_spawn( world_state &state, const std::string &npc_template_id
     }
 
     const std::string site_id = make_site_id( source_kind, source_id, footprint.anchor );
+    site_record *site = find_footprint_site( state, site_id, *site_kind, source_id, footprint );
+    const std::string &owner_id = site ? site->site_id : site_id;
     for( const site_record &existing_site : state.sites ) {
-        if( existing_site.site_id != site_id && existing_site.has_member( npc_id ) ) {
+        if( existing_site.site_id != owner_id && existing_site.has_member( npc_id ) ) {
             return false;
         }
     }
-    site_record *site = state.find_site( site_id );
     if( site == nullptr ) {
         site_record new_site;
         new_site.site_id = site_id;
@@ -15481,7 +15885,9 @@ bool claim_tracked_spawn( world_state &state, const std::string &npc_template_id
         return false;
     } else if( site->footprint.size() < footprint.footprint.size() ) {
         site->footprint = footprint.footprint;
-        site->anchor = footprint.anchor;
+        if( has_authored_camp_slots( source_id ) ) {
+            site->anchor = footprint.anchor;
+        }
     }
     if( site->profile == hostile_site_profile::none ) {
         site->profile = profile_for_site_kind( site->site_kind );
@@ -19181,6 +19587,32 @@ bool apply_structural_route_read( const site_record &site, const int now_minutes
         if( !read.watch_shared_route.empty() ) {
             return false;
         }
+        if( plan.frontier_sector >= 0 && !read.preflight_outbound_path.empty() ) {
+            // The radial approach can fall in water even when the target is reachable.
+            // Use an intermediate point on the walking path the party can actually take.
+            const auto &path = read.preflight_outbound_path;
+            if( plan.shared_route.size() != 4 || path.size() < 3 ||
+                path.front() != plan.target_omt || path.back() != site.anchor ) {
+                return false;
+            }
+            if( std::find( path.begin() + 1, path.end() - 1, plan.shared_route[1] ) == path.end() - 1 ) {
+                // Waypoint distances are measured on the camp's level. A
+                // walking path can still use bridge ramps between waypoints.
+                const auto on_camp_level = [&site]( const tripoint_abs_omt &point ) {
+                    return point.z() == site.anchor.z();
+                };
+                const auto middle = path.begin() + path.size() / 2;
+                const auto end = path.end() - 1;
+                auto approach = std::find_if( middle, end, on_camp_level );
+                if( approach == end ) {
+                    approach = std::find_if( path.begin() + 1, middle, on_camp_level );
+                    if( approach == middle ) {
+                        return false;
+                    }
+                }
+                plan.shared_route[1] = *approach;
+            }
+        }
         plan.watch_geography_supplied = false;
         plan.target_footprint.clear();
         plan.watch_candidates.clear();
@@ -19965,12 +20397,13 @@ bool apply_structural_bounty_outing_plan( site_record &site, const structural_ou
         structural_outing_plan expected = plan_frontier_outing_impl(
                                               site, now_minutes, true, true, plan.frontier_sector,
                                               omt_chebyshev_distance( site.anchor, plan.target_omt ) );
-        const structural_route_read persisted_route{ true, plan.full_route_cost,
+        structural_route_read persisted_route{ true, plan.full_route_cost,
                 plan.max_route_segment_risk, "", plan.watch_geography_supplied,
                 plan.target_footprint, plan.watch_candidates,
                 plan.watch_geography_supplied ? plan.shared_route :
                 std::vector<tripoint_abs_omt>(),
                 plan.alternate_watch_shared_route };
+        persisted_route.preflight_outbound_path = plan.preflight_outbound_path;
         if( expected.valid && !apply_structural_route_read(
                 site, now_minutes, persisted_route, expected ) ) {
             expected.valid = false;
@@ -22542,10 +22975,13 @@ structural_bounty_maintenance_result advance_structural_bounty_maintenance( worl
     result.scheduler_consider_cap = routine_scheduler_consider_cap;
     result.full_route_solve_cap = routine_scheduler_full_route_solve_cap;
     const bool harness_route_trace = !openclaw_harness_bound_semantic_run_id().empty();
-    const auto scheduler_exit_diagnostic = [&result]( const site_record * site,
+    const auto scheduler_exit_diagnostic = [&result, harness_route_trace]( const site_record * site,
     const std::string & reason, const std::string & observed ) {
         // Diagnostic-only: this line and result field are never certification evidence.
         result.scheduler_exit_reasons.push_back( reason );
+        if( !harness_route_trace && !debug_log_enabled( D_INFO, D_GAME ) ) {
+            return;
+        }
         DebugLog( D_INFO, DC_ALL ) << "bandit_live_world scheduler_exit reason=" << reason
                                    << " site=" << ( site == nullptr ? "global" :
                                            sanitize_structural_route_rejection_field(

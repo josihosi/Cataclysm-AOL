@@ -129,6 +129,7 @@
 #include "point.h"
 #include "popup.h"
 #include "proficiency.h"
+#include "radio_meeting_handoff.h"
 #include "ranged.h"
 #include "recipe.h"
 #include "recipe_groups.h"
@@ -2201,7 +2202,8 @@ void avatar::talk_to( std::unique_ptr<talker> talk_with, bool radio_contact,
         semantic_session.emplace( openclaw_harness_semantic_surface_manager() );
     }
     dialogue d( get_talker_for( *this ), std::move( talk_with ), {} );
-    if( const npc *npc_actor = d.actor( true )->get_npc() ) {
+    npc *npc_actor = d.actor( true )->get_npc();
+    if( npc_actor ) {
         DebugLog( D_INFO, DC_ALL ) << "avatar::talk_to: begin npc=" << npc_actor->get_name()
                                    << " id=" << npc_actor->getID().get_value();
     } else {
@@ -2210,21 +2212,46 @@ void avatar::talk_to( std::unique_ptr<talker> talk_with, bool radio_contact,
     d.by_radio = radio_contact;
     dialogue_by_radio = radio_contact;
     dialogue_remote_name = remote_name;
+    const auto can_handoff_in_person = [&]() {
+        return npc_actor && !radio_contact && !is_computer && !is_not_conversation && !force_topic &&
+               remote_name.empty() && npc_actor->is_active() && posz() == npc_actor->posz() &&
+               rl_dist( pos_abs(), npc_actor->pos_abs() ) <= SEEX * 2 &&
+               sees( get_map(), npc_actor->pos_bub() );
+    };
+    const bool in_person_conversation = can_handoff_in_person();
     d.actor( true )->check_missions();
     for( mission *&mission : d.actor( true )->assigned_missions() ) {
-        if( mission->get_assigned_player_id() == getID() ) {
+        if( mission->get_assigned_player_id() == getID() && !mission->get_radio_meeting() ) {
             d.missions_assigned.push_back( mission );
         }
     }
-    if( !force_topic ) {
+    const auto add_normal_topics = [&]() {
         for( const std::string &topic_id : d.actor( true )->get_topics( radio_contact ) ) {
             d.add_topic( topic_id );
         }
-        for( const std::string &topic_id : d.actor( true )->get_topics( radio_contact ) ) {
-            d.add_topic( topic_id );
-        }
-    } else {
+    };
+    if( force_topic ) {
         d.add_topic( debug_topic );
+    } else if( const auto greeting = can_handoff_in_person() ?
+                                     radio_meeting::greet_handoff( *this, *npc_actor ) : std::nullopt ) {
+        using radio_meeting::supplies_brought;
+        const char *opening = "TALK_RADIO_RENDEZVOUS_COMPANY";
+        switch( greeting->supplies ) {
+            case supplies_brought::all:
+                opening = "TALK_RADIO_RENDEZVOUS_ALL";
+                break;
+            case supplies_brought::some:
+                opening = "TALK_RADIO_RENDEZVOUS_SOME";
+                break;
+            case supplies_brought::none:
+                opening = "TALK_RADIO_RENDEZVOUS_NONE";
+                break;
+            case supplies_brought::none_promised:
+                break;
+        }
+        d.add_topic( talk_topic( opening, itype_id::NULL_ID(), greeting->line ) );
+    } else {
+        add_normal_topics();
     }
     dialogue_window d_win;
     d_win.is_computer = is_computer;
@@ -2238,6 +2265,20 @@ void avatar::talk_to( std::unique_ptr<talker> talk_with, bool radio_contact,
         d.actor( true )->update_missions( d.missions_assigned );
         DebugLog( D_INFO, DC_ALL ) << "avatar::talk_to: opt topic=" << d.topic_stack.back().id;
         const talk_topic next = d.opt( d_win, d.topic_stack.back() );
+        if( next.id == "TALK_RADIO_RENDEZVOUS_GIVE" || next.id == "TALK_RADIO_RENDEZVOUS_EMPTY" ) {
+            const std::string reply = can_handoff_in_person() ?
+                                      radio_meeting::settle_handoff( *this, *npc_actor,
+                                              next.id == "TALK_RADIO_RENDEZVOUS_GIVE" ) : std::string{};
+            d.topic_stack.clear();
+            d.add_topic( talk_topic( "TALK_RADIO_RENDEZVOUS_REPLY", itype_id::NULL_ID(),
+                                     reply.empty() ? _( "Let's talk about this another time." ) : reply ) );
+            continue;
+        }
+        if( next.id == "TALK_RADIO_RENDEZVOUS_CONTINUE" ) {
+            d.topic_stack.clear();
+            add_normal_topics();
+            continue;
+        }
         if( next.id == "TALK_NONE" ) {
             int cat = topic_category( d.topic_stack.back() );
             do {
@@ -2252,6 +2293,9 @@ void avatar::talk_to( std::unique_ptr<talker> talk_with, bool radio_contact,
         }
     } while( !d.done );
     dialogue_remote_name.clear();
+    if( in_person_conversation ) {
+        radio_meeting::note_bandit_conversation_closed( *this, *npc_actor );
+    }
 
     if( activity.id() == ACT_AIM && !has_weapon() ) {
         cancel_activity();
@@ -2280,6 +2324,12 @@ std::string dialogue::speaker_name( const dialogue_window &d_win ) const
     return actor( true )->disp_name();
 }
 
+static bool is_radio_handoff_opening( std::string_view topic )
+{
+    return topic == "TALK_RADIO_RENDEZVOUS_ALL" || topic == "TALK_RADIO_RENDEZVOUS_SOME" ||
+           topic == "TALK_RADIO_RENDEZVOUS_NONE" || topic == "TALK_RADIO_RENDEZVOUS_COMPANY";
+}
+
 std::string dialogue::dynamic_line( const talk_topic &the_topic )
 {
     if( !the_topic.item_type.is_null() ) {
@@ -2288,6 +2338,9 @@ std::string dialogue::dynamic_line( const talk_topic &the_topic )
 
     // For compatibility
     const std::string &topic = the_topic.id;
+    if( is_radio_handoff_opening( topic ) || topic == "TALK_RADIO_RENDEZVOUS_REPLY" ) {
+        return the_topic.reason;
+    }
     const auto iter = json_talk_topics.find( topic );
     if( iter != json_talk_topics.end() ) {
         std::string line = iter->second.get_dynamic_line( *this );
@@ -2559,6 +2612,27 @@ void dialogue::gen_responses( const talk_topic &the_topic )
     responses.clear();
     response_condition_exists.clear();
     response_condition_eval.clear();
+
+    if( the_topic.id == "TALK_RADIO_RENDEZVOUS_ALL" ) {
+        add_response( _( "Yes. I brought everything." ), "TALK_RADIO_RENDEZVOUS_GIVE" );
+        return;
+    }
+    if( the_topic.id == "TALK_RADIO_RENDEZVOUS_SOME" ) {
+        add_response( _( "I managed to bring some of it." ), "TALK_RADIO_RENDEZVOUS_GIVE" );
+        return;
+    }
+    if( the_topic.id == "TALK_RADIO_RENDEZVOUS_NONE" ) {
+        add_response( _( "No, I'm sorry." ), "TALK_RADIO_RENDEZVOUS_EMPTY" );
+        return;
+    }
+    if( the_topic.id == "TALK_RADIO_RENDEZVOUS_COMPANY" ) {
+        add_response( _( "Yeah, that was me. Good to meet you." ), "TALK_RADIO_RENDEZVOUS_GIVE" );
+        return;
+    }
+    if( the_topic.id == "TALK_RADIO_RENDEZVOUS_REPLY" ) {
+        add_response( _( "Continue." ), "TALK_RADIO_RENDEZVOUS_CONTINUE" );
+        return;
+    }
 
     const auto iter = json_talk_topics.find( the_topic.id );
     if( iter != json_talk_topics.end() ) {
@@ -3610,6 +3684,16 @@ talk_topic dialogue::opt( dialogue_window &d_win, const talk_topic &topic )
     semantic_surface_manager *semantic_manager = active_semantic_surface_manager();
     std::optional<semantic_surface_scope> semantic_scope;
     std::optional<size_t> semantic_response_index;
+    // The usual single-response shortcut also selects it on Escape. At the
+    // handoff greeting, that would settle the exchange without a reply.
+    const bool quit_without_response = is_radio_handoff_opening( topic.id );
+    bool semantic_quit = false;
+    const auto end_without_response = [&]() {
+        if( semantic_scope ) {
+            semantic_manager->withhold_parent_authority_until_recreated( semantic_scope->surface_id() );
+        }
+        return talk_topic( "TALK_DONE" );
+    };
     // A semantic response is already resolved by its advertised object ID.
     // Keep that index through the common CONFIRM branch instead of letting a
     // stale dialogue-window cursor select a different row.
@@ -3623,7 +3707,7 @@ talk_topic dialogue::opt( dialogue_window &d_win, const talk_topic &topic )
             actions.push_back( { "dialogue.choose", responses[index].semantic_stable_id,
                                  response_lines[index].text, enabled } );
         }
-        if( get_best_quit_response() < static_cast<int>( responses.size() ) ) {
+        if( quit_without_response || get_best_quit_response() < static_cast<int>( responses.size() ) ) {
             actions.push_back( { "dialogue.cancel", "", _( "Goodbye" ), true } );
         }
         return actions;
@@ -3639,13 +3723,18 @@ talk_topic dialogue::opt( dialogue_window &d_win, const talk_topic &topic )
     if( semantic_manager != nullptr ) {
         semantic_scope.emplace( *semantic_manager, "dialogue", speaker_name( d_win ),
                                 semantic_payload(), semantic_actions(),
-                                [this, &d_win, &semantic_response_index, &semantic_speaker_id]
+                                [this, &d_win, &semantic_response_index, &semantic_speaker_id,
+                                      quit_without_response, &semantic_quit]
         ( const semantic_action_request & request ) {
             const auto speaker = request.parameters.find( "speaker_id" );
             if( speaker != request.parameters.end() && speaker->second != semantic_speaker_id ) {
                 return semantic_action_dispatch_result{ false, "wrong_speaker", "" };
             }
             if( request.action_id == "dialogue.cancel" ) {
+                if( quit_without_response ) {
+                    semantic_quit = true;
+                    return semantic_action_dispatch_result{ true, "", "" };
+                }
                 const int quit_response = get_best_quit_response();
                 if( quit_response < 0 ) {
                     return semantic_action_dispatch_result{ false, "unadvertised_action", "" };
@@ -3714,6 +3803,9 @@ talk_topic dialogue::opt( dialogue_window &d_win, const talk_topic &topic )
                 semantic_scope->publish( semantic_payload(), semantic_actions() );
                 const bool semantic_request_pending = semantic_manager->has_pending_request();
                 semantic_scope->consume_request();
+                if( semantic_quit ) {
+                    return end_without_response();
+                }
                 if( semantic_request_pending && !semantic_response_index ) {
                     // A rejected semantic request must not fall through into
                     // DIALOGUE_CHOOSE_RESPONSE input.  Stay on this owner
@@ -3744,6 +3836,9 @@ talk_topic dialogue::opt( dialogue_window &d_win, const talk_topic &topic )
                     action = "CONFIRM";
                     semantic_response_selected = true;
                 }
+            }
+            if( semantic_quit || ( quit_without_response && action == "QUIT" ) ) {
+                return end_without_response();
             }
             if( evt.type == input_event_t::error || evt.type == input_event_t::timeout ) {
                 if( action != "CONFIRM" ) {
@@ -10109,15 +10204,35 @@ void load_talk_topic( const JsonObject &jo, std::string_view src )
     }
 }
 
-std::string npc::pick_talk_topic( const Character &/*u*/ )
+std::string npc::pick_talk_topic( const Character &you )
 {
+    if( radio_meeting::bandit_under_cover( you, *this ) ) {
+        if( get_attitude() == NPCATT_MUG ) {
+            set_attitude( NPCATT_NULL );
+        }
+        return chatbin.talk_stranger_friendly;
+    }
+    using radio_meeting::traveler_handoff;
+    const traveler_handoff handoff = you.is_avatar() ?
+                                     radio_meeting::traveler_handoff_for( get_avatar(), *this ) :
+                                     traveler_handoff::none;
+    if( handoff == traveler_handoff::pending ) {
+        if( get_attitude() == NPCATT_MUG ) {
+            set_attitude( NPCATT_NULL );
+        }
+        return chatbin.talk_stranger_neutral;
+    }
+    if( handoff == traveler_handoff::settled && get_attitude() == NPCATT_MUG ) {
+        return chatbin.talk_mug;
+    }
+    const int rendezvous_trust = handoff == traveler_handoff::settled ? op_of_u.trust : 0;
     if( personality.aggression > 0 ) {
-        if( op_of_u.fear * 2 < personality.bravery && personality.altruism < 0 ) {
+        if( op_of_u.fear * 2 + rendezvous_trust < personality.bravery && personality.altruism < 0 ) {
             set_attitude( NPCATT_MUG );
             return chatbin.talk_mug ;
         }
 
-        if( personality.aggression + personality.bravery - op_of_u.fear > 0 ) {
+        if( personality.aggression + personality.bravery - op_of_u.fear - rendezvous_trust > 0 ) {
             return chatbin.talk_stranger_aggressive ;
         }
     }

@@ -85,6 +85,7 @@
 #include "ret_val.h"
 #include "rng.h"
 #include "raid_decision_trace.h"
+#include "radio_meeting_handoff.h"
 #include "shop_cons_rate.h"
 #include "skill.h"
 #include "sounds.h"
@@ -2452,8 +2453,10 @@ void npc::on_attacked( const Creature &attacker )
     // Ranged shot commitment may already have set hit_by_player, so qualify the exact assignment
     // without consulting that flag.  Player-allied defenders break the same relationship.
     std::string_view anger_branch = theft_conflict_attack ? "property_conflict" : "none";
-    if( !is_dead() && ( active_covert_scout || defender_attacked_shakedown ) ) {
-        anger_branch = "covert_or_shakedown";
+    const bool attacked_radio_bandit = player_camp_attacker &&
+                                       radio_meeting::bandit_under_cover( get_avatar(), *this );
+    if( !is_dead() && ( active_covert_scout || defender_attacked_shakedown || attacked_radio_bandit ) ) {
+        anger_branch = attacked_radio_bandit ? "radio_meeting" : "covert_or_shakedown";
         make_angry();
         hit_by_player = hit_by_player || attacker.is_avatar() ||
                         ( attacker.is_npc() && attacker.as_npc()->is_player_ally() );
@@ -4066,7 +4069,8 @@ bool npc::guaranteed_hostile() const
     if( attitude_to( get_player_character() ) == Attitude::HOSTILE ) {
         return true;
     }
-    if( has_ecology_covert_noncombat_relationship( get_player_character() ) ) {
+    if( radio_meeting::bandit_under_cover( get_avatar(), *this ) ||
+        has_ecology_covert_noncombat_relationship( get_player_character() ) ) {
         return false;
     }
     return is_enemy() || ( my_fac && my_fac->likes_u < -10 );
@@ -4186,6 +4190,9 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
         return Attitude::HOSTILE;
     }
     if( other.is_avatar() ) {
+        if( radio_meeting::bandit_under_cover( *other.as_character(), *this ) ) {
+            return Attitude::NEUTRAL;
+        }
         const bandit_live_world::hostile_operation_player_relationship operation_relationship =
             bandit_live_world::hostile_operation_player_relationship_for(
                 overmap_buffer.global_state.bandit_live_world, getID() );
@@ -4201,6 +4208,10 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
         const bool this_ally = is_player_ally();
         const bool other_ally = other_npc.is_player_ally();
         if( this_ally != other_ally ) {
+            const npc &bandit = this_ally ? other_npc : *this;
+            if( radio_meeting::bandit_under_cover( get_avatar(), bandit ) ) {
+                return Attitude::NEUTRAL;
+            }
             const character_id bandit_id = this_ally ? other_npc.getID() : getID();
             const auto relationship = bandit_live_world::hostile_operation_player_relationship_for(
                                           overmap_buffer.global_state.bandit_live_world, bandit_id );

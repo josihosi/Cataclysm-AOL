@@ -174,6 +174,118 @@ class navigation_view : public map
         }
 };
 
+const ter_str_id gutter_drop( "t_gutter_drop" );
+const ter_str_id gutter_downspout( "t_gutter_downspout" );
+
+struct npc_floor_route {
+    std::vector<tripoint_bub_ms> approach;
+    tripoint_bub_ms landing;
+};
+
+std::optional<npc_floor_route> find_npc_floor_route( const npc &body, map &here,
+        const tripoint_abs_omt &from, const tripoint_abs_omt &to,
+        const std::function<bool( const tripoint_bub_ms & )> &known, bool moving,
+        std::optional<tripoint_bub_ms> entry_from = std::nullopt )
+{
+    if( from.xy() != to.xy() || std::abs( from.z() - to.z() ) != 1 ) {
+        return std::nullopt;
+    }
+    if( !entry_from && body.pos_abs_omt() == from ) {
+        entry_from = body.pos_bub( here );
+    }
+    const tripoint_bub_ms corner = here.get_bub( project_to<coords::ms>( from ) );
+    const int width = coords::map_squares_per( coords::omt );
+    const auto safe = [&]( const tripoint_bub_ms &p ) {
+        if( !known( p ) || here.dangerous_field_at( p ) || !here.has_floor_or_water( p ) ) {
+            return false;
+        }
+        const trap &hazard = here.tr_at( p );
+        if( !hazard.is_null() && hazard.can_see( p, body ) && !hazard.is_benign() ) {
+            return false;
+        }
+        const Creature *occupant = moving ? get_creature_tracker().creature_at( p ) : nullptr;
+        return !occupant || occupant == &body;
+    };
+    const auto valid_connector = [&]( const tripoint_bub_ms &entry, const tripoint_bub_ms &landing ) {
+        if( !safe( landing ) || !here.passable( landing ) ) {
+            return false;
+        }
+        const tripoint_bub_ms upper = entry.z() > landing.z() ? entry : landing;
+        const tripoint_bub_ms lower = entry.z() > landing.z() ? landing : entry;
+        const bool has_arm = body.get_working_arm_count() > 0;
+        const bool matching_ladder = has_arm && upper.xy() == lower.xy() &&
+                                     here.has_flag( ter_furn_flag::TFLAG_GOES_UP, lower ) &&
+                                     here.has_flag( ter_furn_flag::TFLAG_GOES_DOWN, upper );
+        if( ( here.on_matching_stairs( entry, landing ) || matching_ladder ) &&
+            here.valid_move( entry, landing ) ) {
+            return true;
+        }
+        // Roofs such as the bandit cabin pair a gutter drop with a neighboring downspout.
+        return has_arm && here.ter( upper ) == gutter_drop.id() &&
+               here.ter( lower ) == gutter_downspout.id();
+    };
+    std::optional<npc_floor_route> best;
+    pathfinding_settings settings = body.get_pathfinding_settings( true );
+    settings.allow_climb_stairs = false;
+    const auto avoid = [&]( const tripoint_bub_ms &p ) {
+        return p.z() != from.z() || project_to<coords::omt>( here.get_abs( p ) ) != from || !safe( p );
+    };
+    for( const auto &entry : here.points_in_rectangle( corner, corner + point( width - 1, width - 1 ) ) ) {
+        if( !safe( entry ) || !here.passable( entry ) ) {
+            continue;
+        }
+        const auto terrain = here.ter( entry );
+        const bool gutter = terrain == gutter_drop.id() || terrain == gutter_downspout.id();
+        const auto flag = from.z() < to.z() ? ter_furn_flag::TFLAG_GOES_UP :
+                          ter_furn_flag::TFLAG_GOES_DOWN;
+        if( !gutter && !here.has_flag( flag, entry ) ) {
+            continue;
+        }
+        const tripoint_bub_ms below_or_above( entry.xy(), to.z() );
+        for( const auto &landing : here.points_in_radius( below_or_above, gutter ? 1 : 0, 0 ) ) {
+            if( project_to<coords::omt>( here.get_abs( landing ) ) != to ||
+                !valid_connector( entry, landing ) ) {
+                continue;
+            }
+            std::vector<tripoint_bub_ms> approach;
+            if( entry_from && *entry_from != entry ) {
+                approach = here.route( *entry_from, pathfinding_target::point( entry ), settings, avoid );
+                if( approach.empty() || approach.back() != entry ) {
+                    continue;
+                }
+            }
+            if( !best || approach.size() < best->approach.size() ) {
+                best = npc_floor_route{ std::move( approach ), landing };
+                if( best->approach.empty() ) {
+                    return best;
+                }
+            }
+        }
+    }
+    return best;
+}
+
+template<typename Callback>
+void with_npc_floor_geometry( const tripoint_abs_omt &from, const tripoint_abs_omt &to,
+                              Callback callback )
+{
+    const tripoint_abs_ms corner = project_to<coords::ms>( from );
+    const int last = coords::map_squares_per( coords::omt ) - 1;
+    const tripoint_abs_ms far_corner = project_to<coords::ms>( to ) + point( last, last );
+    map &live = get_map();
+    if( live.inbounds( corner ) && live.inbounds( far_corner ) ) {
+        callback( live, [&]( const tripoint_bub_ms &p ) {
+            return live.inbounds( p );
+        } );
+        return;
+    }
+    navigation_view view( corner, far_corner );
+    swap_map use_view( view );
+    callback( view, [&]( const tripoint_bub_ms &p ) {
+        return view.known( view.get_abs( p ) );
+    } );
+}
+
 } // namespace
 
 scoped_query_work_counter::scoped_query_work_counter( query_work_counts &counts ) :
@@ -185,6 +297,100 @@ scoped_query_work_counter::scoped_query_work_counter( query_work_counts &counts 
 scoped_query_work_counter::~scoped_query_work_counter()
 {
     current_query_work_counts = previous;
+}
+
+void load_npc_floor_geometry( const tripoint_abs_omt &tile )
+{
+    if( overmap_buffer.ter_existing( tile ) == oter_str_id::NULL_ID().id() ) {
+        return;
+    }
+    const tripoint_abs_sm corner = project_to<coords::sm>( tile );
+    if( !MAPBUFFER.lookup_submap_existing( corner ) ) {
+        tinymap terrain;
+        terrain.load( tile, true, false );
+    }
+}
+
+bool npc_can_change_floor( const npc &body, const tripoint_abs_omt &from,
+                           const tripoint_abs_omt &to )
+{
+    bool reachable = false;
+    with_npc_floor_geometry( from, to, [&]( map & here, const auto &known ) {
+        reachable = find_npc_floor_route( body, here, from, to, known, false ).has_value();
+    } );
+    return reachable;
+}
+
+std::optional<tripoint_abs_ms> npc_floor_approach_entry( const npc &body,
+        const tripoint_abs_omt &from, const tripoint_abs_omt &to )
+{
+    std::optional<tripoint_abs_ms> result;
+    with_npc_floor_geometry( from, to, [&]( map & here, const auto &known ) {
+        const tripoint_bub_ms corner = here.get_bub( project_to<coords::ms>( from ) );
+        const int last = coords::map_squares_per( coords::omt ) - 1;
+        std::vector<tripoint_bub_ms> candidates;
+        for( const auto &p : here.points_in_rectangle( corner, corner + point( last, last ) ) ) {
+            if( ( p.x() == corner.x() || p.x() == corner.x() + last ||
+                  p.y() == corner.y() || p.y() == corner.y() + last ) &&
+                known( p ) && here.passable( p ) && here.has_floor_or_water( p ) &&
+                !here.dangerous_field_at( p ) && !get_creature_tracker().creature_at( p ) ) {
+                candidates.push_back( p );
+            }
+        }
+        const tripoint_bub_ms origin = body.pos_bub( here );
+        std::sort( candidates.begin(), candidates.end(), [&]( const auto &lhs, const auto &rhs ) {
+            return square_dist( origin, lhs ) < square_dist( origin, rhs );
+        } );
+        for( const tripoint_bub_ms &candidate : candidates ) {
+            if( find_npc_floor_route( body, here, from, to, known, true, candidate ) ) {
+                result = here.get_abs( candidate );
+                break;
+            }
+        }
+    } );
+    return result;
+}
+
+void move_npc_toward_floor( npc &body, const tripoint_abs_omt &to, int funded_moves )
+{
+    const bool loaded = body.is_active();
+    const int original_moves = body.get_moves();
+    if( body.in_vehicle || body.is_mounted() || body.duty_incapacitated() ) {
+        if( loaded ) {
+            body.move_pause();
+        }
+        return;
+    }
+    if( !loaded ) {
+        body.set_moves( funded_moves );
+    }
+    const tripoint_abs_omt from = body.pos_abs_omt();
+    with_npc_floor_geometry( from, to, [&]( map & here, const auto &known ) {
+        const auto route = find_npc_floor_route( body, here, from, to, known, true );
+        if( !route ) {
+            return;
+        }
+        for( const tripoint_bub_ms &next : route->approach ) {
+            if( body.pos_bub( here ) == next ) {
+                continue;
+            }
+            if( body.get_moves() <= 0 ) {
+                return;
+            }
+            body.move_to( next, true );
+            if( loaded || body.pos_bub( here ) != next ) {
+                return;
+            }
+        }
+        if( body.get_moves() > 0 ) {
+            body.move_to( route->landing, true );
+        }
+    } );
+    if( !loaded ) {
+        body.set_moves( std::min( original_moves, body.get_moves() ) );
+    } else if( body.get_moves() >= original_moves ) {
+        body.move_pause();
+    }
 }
 
 boundary_action step_npc_boundary( npc &body, const tripoint_abs_ms &destination )
