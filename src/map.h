@@ -1479,6 +1479,10 @@ class map
          */
         item &add_item( const tripoint_bub_ms &p, item new_item, int copies );
         item &add_item( const tripoint_bub_ms &p, item new_item );
+        item &add_item_without_processing( const tripoint_bub_ms &p, item new_item );
+    private:
+        item &add_item( const tripoint_bub_ms &p, item new_item, int copies, bool process_on_drop );
+    public:
 
         /**
          * Update an item's active status, for example when adding

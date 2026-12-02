@@ -5951,6 +5951,16 @@ item &map::add_item( const tripoint_bub_ms &p, item new_item )
 
 item &map::add_item( const tripoint_bub_ms &p, item new_item, int copies )
 {
+    return add_item( p, std::move( new_item ), copies, true );
+}
+
+item &map::add_item_without_processing( const tripoint_bub_ms &p, item new_item )
+{
+    return add_item( p, std::move( new_item ), 1, false );
+}
+
+item &map::add_item( const tripoint_bub_ms &p, item new_item, int copies, bool process_on_drop )
+{
     if( item_is_blacklisted( new_item.typeId() ) ) {
         return null_item_reference();
     }
@@ -5972,7 +5982,7 @@ item &map::add_item( const tripoint_bub_ms &p, item new_item, int copies )
 
     // Process foods and temperature tracked items when they are added to the map, here instead of add_item_at()
     // to avoid double processing food during active item processing.
-    if( new_item.has_temperature() && !new_item.is_corpse() ) {
+    if( process_on_drop && new_item.has_temperature() && !new_item.is_corpse() ) {
         new_item.process( *this, nullptr, p );
     }
 
@@ -5984,7 +5994,7 @@ item &map::add_item( const tripoint_bub_ms &p, item new_item, int copies )
         return null_item_reference();
     }
 
-    if( new_item.has_flag( flag_ACT_IN_FIRE ) && get_field( p, fd_fire ) != nullptr ) {
+    if( process_on_drop && new_item.has_flag( flag_ACT_IN_FIRE ) && get_field( p, fd_fire ) != nullptr ) {
         if( new_item.has_flag( flag_BOMB ) && new_item.is_transformable() ) {
             //Convert a bomb item into its transformable version, e.g. incendiary grenade -> active incendiary grenade
             new_item.convert( dynamic_cast<const iuse_transform *>
@@ -5995,7 +6005,7 @@ item &map::add_item( const tripoint_bub_ms &p, item new_item, int copies )
 
     new_item.preserve_location( get_abs( p ) );
 
-    if( new_item.has_flag( flag_ACTIVATE_ON_PLACE ) ) {
+    if( process_on_drop && new_item.has_flag( flag_ACTIVATE_ON_PLACE ) ) {
         new_item.activate();
     }
 

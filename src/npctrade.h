@@ -19,6 +19,7 @@ class Character;
 class basecamp;
 class item;
 class npc;
+class vehicle;
 
 class item_pricing
 {
@@ -85,6 +86,8 @@ bool complete_trade_to_stash( npc &trader, Character &payer,
                               trade_ui::trade_result_t &result, const tripoint_abs_omt &home,
                               int nearby_item_radius = 1, int nearby_ally_radius = 0,
                               int nearby_z_radius = 0, stash_trade_failure *failure = nullptr );
+bool complete_robbery_to_stash( npc &robber, Character &payer, vehicle *arrival_vehicle,
+                               const tripoint_abs_omt &home );
 std::vector<item_pricing> init_selling( npc &p );
 } // namespace npc_trading
 

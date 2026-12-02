@@ -3918,6 +3918,14 @@ talk_topic dialogue::opt( dialogue_window &d_win, const talk_topic &topic )
     // TODO: Allow setting both skill and style
     actor( true )->store_chosen_training( chosen.skill, chosen.style, chosen.dialogue_spell,
                                           chosen.proficiency );
+    if( topic.id == "TALK_SUGGEST_FOLLOW" && chosen.success.next_topic.id == "TALK_AGREE_FOLLOW" &&
+        !by_radio && !d_win.is_remote && !d_win.is_computer && !d_win.is_not_conversation ) {
+        npc *speaker = actor( true )->get_npc();
+        if( speaker && radio_meeting::recruit_bandit_under_cover( get_avatar(), *speaker ) ) {
+            talk_effect_t::update_missions( *this );
+            return chosen.success.next_topic;
+        }
+    }
     const bool success = chosen.trial.roll( *this );
     talk_effect_t const &effects = success ? chosen.success : chosen.failure;
     talk_topic ret_topic =  effects.apply( *this );

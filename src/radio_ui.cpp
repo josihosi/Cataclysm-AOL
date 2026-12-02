@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <future>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,17 +23,26 @@
 #include "point.h"
 #include "radio_contacts.h"
 #include "radio_dialogue.h"
+#include "radio_floor.h"
 #include "radio_meeting.h"
 #include "radio_memory.h"
+#include "radio_storm.h"
+#include "rng.h"
 #include "speech.h"
 #include "string_formatter.h"
 #include "translations.h"
 #include "ui_manager.h"
+#include "uilist.h"
 
 namespace
 {
 constexpr int channel_columns = 4;
 constexpr int channels_per_column = radio_contacts::channel_count / channel_columns;
+
+std::string transmission_key( int channel )
+{
+    return "radio_spoke_on_" + std::to_string( channel );
+}
 
 class radio_chat : public cataimgui::window
 {
@@ -43,13 +53,17 @@ class radio_chat : public cataimgui::window
             cataimgui::window( string_format( _( "Radio · Channel %02d" ), channel ),
                                ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoScrollbar ),
             player_name( std::move( name ) ), source( transmitter ), frequency( channel ),
-            migo_receivers( receivers ), humans( human_receivers ) {
+            migo_receivers( receivers ), humans( human_receivers ),
+            shared( humans.size() > 1 ),
+            storm( radio_storm::resume( get_avatar(), frequency ) ) {
             draft_ctxt.register_action( "RADIO_CHAT_FOCUS" );
             draft_ctxt.register_action( "QUIT" );
             draft_ctxt.register_action( "ANY_INPUT" );
             ctxt.register_action( "RADIO_CHAT_FOCUS" );
             ctxt.register_action( "RADIO_CHAT_MAP" );
             ctxt.register_action( "RADIO_CHAT_AGREE" );
+            ctxt.register_action( "RADIO_CHAT_LISTEN" );
+            ctxt.register_action( "RADIO_CHAT_TRANSMIT" );
             ctxt.register_action( "CONFIRM", to_translation( "Activate control" ) );
             ctxt.register_action( "LEFT" );
             ctxt.register_action( "RIGHT" );
@@ -57,12 +71,39 @@ class radio_chat : public cataimgui::window
             ctxt.register_action( "PAGE_DOWN" );
             ctxt.register_action( "QUIT" );
             ctxt.register_action( "HELP_KEYBINDINGS" );
+            for( const contact &who : humans ) {
+                const std::string key = contact_key( who );
+                if( const std::string name = radio_memory::known_name( key, key ); !name.empty() ) {
+                    audible_names.emplace( key, name );
+                }
+                if( const std::string name = radio_memory::known_name( key, "player" ); !name.empty() ) {
+                    audible_names.emplace( "player", name );
+                }
+            }
+            if( storm ) {
+                floor.hold();
+                for( std::size_t i = 0; i < storm->transmissions.size(); ++i ) {
+                    transcript.push_back( { storm->transmissions[i], true } );
+                    show_storm_reply( i );
+                }
+            }
         }
 
         void show() {
-            while( get_is_open() ) {
+            while( get_is_open() || ending_due ) {
                 finish_reply();
+                if( shared && !floor.holds() && !awaiting_reply() && !ending_due ) {
+                    advance_floor();
+                }
                 ui_manager::redraw();
+                if( ending_due ) {
+                    if( reply_clock::now() >= *ending_due ) {
+                        radio_storm::resolve_ending( get_avatar(), storm->instance );
+                        return;
+                    }
+                    ctxt.handle_input( 25 );
+                    continue;
+                }
                 if( !get_is_open() ) {
                     break;
                 }
@@ -78,6 +119,9 @@ class radio_chat : public cataimgui::window
                     break;
                 }
                 handle_action( action );
+            }
+            if( storm ) {
+                radio_storm::break_contact( get_avatar(), storm->instance );
             }
         }
 
@@ -120,12 +164,15 @@ class radio_chat : public cataimgui::window
             const float line = ImGui::GetTextLineHeight();
             const float spacing = ImGui::GetStyle().ItemSpacing.y;
             const float draft_height = 4.0f * line;
+            const std::string warning = storm ? radio_storm::warning( storm->transmissions.size() ) :
+                                        std::string();
+            const float warning_height = warning.empty() ? 0.0f : 2.0f * line + spacing;
             const float button_height = 2.4f * line;
             const float footer_padding = 0.45f * line;
             const float footer_height = button_height + 2.0f * footer_padding + 2.0f;
             const float transcript_height = std::max( 2.0f * line,
                                             ImGui::GetContentRegionAvail().y - draft_height -
-                                            footer_height - 3.0f * line - 5.0f * spacing );
+                                            footer_height - warning_height - 3.0f * line - 5.0f * spacing );
             ImGui::TextUnformatted( _( "Transcript" ) );
             ImGui::BeginChild( "##radio_transcript", ImVec2( 0.0f, transcript_height ),
                                ImGuiChildFlags_Borders );
@@ -144,6 +191,12 @@ class radio_chat : public cataimgui::window
             }
             ImGui::EndChild();
 
+            if( !warning.empty() ) {
+                const ImVec4 warning_color = storm_is_warned() ? danger_color : selection_color;
+                ImGui::PushStyleColor( ImGuiCol_Text, warning_color );
+                ImGui::TextWrapped( "%s", warning.c_str() );
+                ImGui::PopStyleColor();
+            }
             ImGui::TextUnformatted( human_no_reply ? _( "Message · No reply received" ) : _( "Message" ) );
             if( focus_draft_next_frame ) {
                 ImGui::SetKeyboardFocusHere();
@@ -151,8 +204,8 @@ class radio_chat : public cataimgui::window
             }
             const auto flags = ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_CallbackAlways |
                                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine |
-                               ( draft_focused && !awaiting_reply() ? 0 : ImGuiInputTextFlags_ReadOnly );
-            if( awaiting_reply() ) {
+                               ( draft_focused && can_transmit() ? 0 : ImGuiInputTextFlags_ReadOnly );
+            if( !can_transmit() ) {
                 ImGui::PushStyleColor( ImGuiCol_FrameBg, ImVec4( 0.44f, 0.46f, 0.47f, 1.0f ) );
                 ImGui::PushStyleVar( ImGuiStyleVar_DisabledAlpha, 1.0f );
                 ImGui::BeginDisabled();
@@ -162,7 +215,7 @@ class radio_chat : public cataimgui::window
                                    ImVec2( ImGui::GetContentRegionAvail().x, draft_height ),
                                    flags, track_caret, this );
             ImGui::PopStyleVar();
-            if( awaiting_reply() ) {
+            if( !can_transmit() ) {
                 ImGui::EndDisabled();
                 ImGui::PopStyleVar();
                 ImGui::PopStyleColor();
@@ -174,7 +227,7 @@ class radio_chat : public cataimgui::window
                 outline_focus_area();
                 if( submitted ) {
                     send_draft();
-                    if( !awaiting_reply() ) {
+                    if( can_transmit() ) {
                         ImGui::SetKeyboardFocusHere( -1 );
                         focus_draft_next_frame = false;
                     }
@@ -189,13 +242,31 @@ class radio_chat : public cataimgui::window
             const std::string map_label = button_label( _( "Map" ), "RADIO_CHAT_MAP" );
             const std::string agree_label = button_label( _( "Agree to meeting" ), "RADIO_CHAT_AGREE" );
             const float width = ImGui::GetContentRegionAvail().x;
-            const float half = ( width - ImGui::GetStyle().ItemSpacing.x ) * 0.5f;
+            const int button_count = ( storm_is_warned() || ( shared && !storm ) ) ? 3 : 2;
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float slot_width = ( width - ( button_count - 1 ) * gap ) / button_count;
             const float label_width = std::max( ImGui::CalcTextSize( map_label.c_str() ).x,
                                                 ImGui::CalcTextSize( agree_label.c_str() ).x );
-            const float buttons_width = std::min( half, std::max( width * 0.25f,
+            const float buttons_width = std::min( slot_width, std::max( width * 0.25f,
                                                   label_width + 2.0f * line ) );
             const float right_button_x = ImGui::GetCursorPosX() + width - buttons_width;
-            draw_button( footer_button::agree, agree_label, ImVec2( buttons_width, button_height ) );
+            const float middle_x = ImGui::GetCursorPosX() + buttons_width + gap;
+            if( storm ) {
+                draw_button( footer_button::listen, button_label( _( "Break contact" ), "RADIO_CHAT_LISTEN" ),
+                             ImVec2( buttons_width, button_height ) );
+            } else {
+                draw_button( footer_button::agree, agree_label, ImVec2( buttons_width, button_height ) );
+            }
+            if( storm_is_warned() || ( shared && !storm ) ) {
+                ImGui::SameLine();
+                ImGui::SetCursorPosX( middle_x );
+                const bool final_send = storm_is_warned();
+                draw_button( final_send ? footer_button::transmit : footer_button::listen,
+                             final_send ? button_label( _( "Transmit again" ), "RADIO_CHAT_TRANSMIT" ) :
+                             button_label( _( "Listen" ), "RADIO_CHAT_LISTEN" ),
+                             ImVec2( std::max( 1.0f, right_button_x - middle_x - gap ),
+                                     button_height ) );
+            }
             ImGui::SameLine();
             ImGui::SetCursorPosX( right_button_x );
             draw_button( footer_button::map, map_label, ImVec2( buttons_width, button_height ) );
@@ -209,7 +280,7 @@ class radio_chat : public cataimgui::window
             const std::string focus_key = ctxt.get_desc( "RADIO_CHAT_FOCUS", 1 );
             const std::string close_key = ctxt.get_desc( "QUIT", 1 );
             const std::string hint = draft_focused ?
-                                     string_format( awaiting_reply() ? _( "Listening…    %1$s Controls    %2$s Exit" ) :
+                                     string_format( !can_transmit() ? _( "Listening…    %1$s Controls    %2$s Exit" ) :
                                                     _( "Enter Send    %1$s Controls    %2$s Exit" ),
                                                     focus_key, close_key ) :
                                      string_format( _( "%1$s Message    Left / Right Select    Enter Activate    %2$s Exit" ),
@@ -218,17 +289,36 @@ class radio_chat : public cataimgui::window
         }
 
     private:
-        enum class footer_button : int { map, agree };
-        using message = radio_meeting::transcript_line;
+        enum class footer_button : int { agree, listen, transmit, map };
+        struct message {
+            std::string text;
+            bool from_player;
+            std::string speaker = {};
+        };
         static constexpr ImVec4 focus_color = ImVec4( 0.88f, 0.68f, 0.25f, 1.0f );
         static constexpr ImVec4 selection_color = ImVec4( 1.0f, 0.82f, 0.34f, 1.0f );
+        static constexpr ImVec4 danger_color = ImVec4( 1.0f, 0.35f, 0.31f, 1.0f );
         input_context ctxt{ "RADIO_CHAT", keyboard_mode::keychar };
         input_context draft_ctxt{ "RADIO_CHAT", keyboard_mode::keychar };
         const std::string player_name;
         const tripoint_abs_omt source;
         const int frequency;
         const std::vector<tripoint_abs_omt> &migo_receivers;
-        const std::vector<radio_contacts::human_contact> &humans;
+        using contact = radio_contacts::human_contact;
+        std::vector<contact> humans;
+        bool shared;
+        radio_dialogue::floor_cursor floor;
+        contact active_contact{};
+        struct proposal {
+            contact speaker;
+            character_id id;
+            std::optional<radio_meeting::offer> offer;
+        };
+        std::map<std::string, proposal> proposals;
+        std::map<std::string, std::string> audible_names;
+        std::map<std::string, radio_memory::turn> latest_heard;
+        std::string reply_target;
+        std::optional<radio_storm::exchange> storm;
         const radio_contacts::human_contact *human_contact = nullptr;
         character_id human_speaker;
         std::future<radio_dialogue::reply> human_reply;
@@ -241,6 +331,7 @@ class radio_chat : public cataimgui::window
         const SpeechBubble *last_migo_line = nullptr;
         using reply_clock = std::chrono::steady_clock;
         std::optional<reply_clock::time_point> reply_due;
+        std::optional<reply_clock::time_point> ending_due;
         int caret = 0;
         int pending_scroll = 0;
         bool draft_focused = true;
@@ -252,6 +343,14 @@ class radio_chat : public cataimgui::window
 
         bool awaiting_reply() const {
             return reply_due.has_value() || human_reply.valid();
+        }
+
+        bool can_transmit() const {
+            return !awaiting_reply() && !ending_due && ( floor.holds() || !shared );
+        }
+
+        bool storm_is_warned() const {
+            return storm && storm->transmissions.size() == 3;
         }
 
         static int track_caret( ImGuiInputTextCallbackData *data ) {
@@ -267,7 +366,7 @@ class radio_chat : public cataimgui::window
 
         void focus_draft() {
             draft_focused = true;
-            focus_draft_next_frame = !awaiting_reply();
+            focus_draft_next_frame = can_transmit();
             restore_caret = true;
         }
 
@@ -275,18 +374,178 @@ class radio_chat : public cataimgui::window
             return string_format( _( "%1$s  [%2$s]" ), label, ctxt.get_desc( action, 1 ) );
         }
 
+        std::string contact_key( const contact &who ) const {
+            return radio_memory::key_for( who, get_avatar().getID() );
+        }
+
+        static std::string announced_name( const std::string &text ) {
+            for( const std::string_view prefix : { "I'm ", "I’m ", "My name is ", "Call me ",
+                                                 "This is " } ) {
+                if( text.compare( 0, prefix.size(), prefix ) == 0 &&
+                    text.size() > prefix.size() && text[prefix.size()] >= 'A' &&
+                    text[prefix.size()] <= 'Z' ) {
+                    return text.substr( prefix.size(), text.find_first_of( " ,.!?\n", prefix.size() ) -
+                                        prefix.size() );
+                }
+            }
+            return {};
+        }
+
+        std::string named_addressee( const std::string &text, const std::string &speaker ) const {
+            std::string result;
+            for( const auto &[key, name] : audible_names ) {
+                if( key != speaker && text.compare( 0, name.size() + 1, name + ',' ) == 0 ) {
+                    if( !result.empty() ) {
+                        return {};
+                    }
+                    result = key;
+                }
+            }
+            if( result.empty() && speaker != "player" && text.compare( 0, 7, "Caller," ) == 0 ) {
+                return "player";
+            }
+            return result;
+        }
+
+        void publish_shared( const std::string &sender, const std::string &recipient,
+                             const std::string &speech ) {
+            const std::string declared = announced_name( speech );
+            if( !declared.empty() ) {
+                audible_names[sender] = declared;
+            }
+            const auto listeners = radio_contacts::nearby_humans( source )[frequency - 1];
+            for( const contact &listener : listeners ) {
+                const std::string key = contact_key( listener );
+                const radio_memory::air_identity heard{ sender, recipient,
+                    declared.empty() ? radio_memory::known_name( key, sender ) : declared,
+                    radio_memory::known_name( key, recipient )
+                };
+                radio_memory::append_heard( key, heard, speech, frequency );
+                latest_heard[key] = { 0, sender == "player", speech, false, heard };
+            }
+            const auto sender_name = audible_names.find( sender );
+            transcript.push_back( { speech, sender == "player",
+                                    sender_name == audible_names.end() ? std::string() : sender_name->second } );
+            human_no_reply = false;
+            pending_scroll = 0;
+            scroll_to_latest = true;
+        }
+
+        void advance_floor() {
+            if( floor.lap_ended( humans.size() ) ) {
+                humans = radio_contacts::nearby_humans( source )[frequency - 1];
+                floor.restart_lap();
+                if( humans.size() < 2 ) {
+                    shared = false;
+                    human_contact = nullptr;
+                    pending_offer.reset();
+                    if( !humans.empty() ) {
+                        const auto remaining = proposals.find( contact_key( humans.front() ) );
+                        if( remaining != proposals.end() ) {
+                            active_contact = remaining->second.speaker;
+                            human_contact = &active_contact;
+                            human_speaker = remaining->second.id;
+                            pending_offer = std::move( remaining->second.offer );
+                        }
+                    }
+                    if( draft_focused ) {
+                        focus_draft();
+                    }
+                    return;
+                }
+            }
+            const auto visit = floor.visit( one_in( 2 ) );
+            if( !visit ) {
+                return;
+            }
+            if( *visit == 0 ) {
+                if( draft_focused ) {
+                    focus_draft();
+                }
+                return;
+            }
+            const contact &candidate = humans[*visit - 1];
+            const std::string key = contact_key( candidate );
+            npc *speaker = radio_contacts::find_speaker( candidate, source, frequency );
+            if( !speaker ) {
+                return;
+            }
+            active_contact = candidate;
+            human_contact = &active_contact;
+            human_speaker = speaker->getID();
+            proposal &entry = proposals[key];
+            if( entry.id != human_speaker ) {
+                entry = { candidate, human_speaker, std::nullopt };
+            }
+            radio_dialogue::shared_context context;
+            reply_target.clear();
+            const auto last = latest_heard.find( key );
+            if( last != latest_heard.end() ) {
+                context.latest = last->second;
+                const auto &air = context.latest->air;
+                if( air.speaker != key && ( air.addressee.empty() || air.addressee == key ) ) {
+                    reply_target = air.speaker;
+                    context.reply_to = air.speaker_name.empty() ?
+                                       ( reply_target == "player" ? "the caller" : "the voice who just spoke" ) :
+                                       air.speaker_name;
+                }
+            }
+            last_spoke = radio_memory::last_spoke( key, frequency );
+            human_reply = radio_dialogue::request_reply( *speaker, candidate, frequency, {},
+                          last_spoke, context );
+        }
+
+        void show_storm_reply( std::size_t stage ) {
+            for( std::string &speech : radio_storm::reply_at( *storm, stage ) ) {
+                transcript.push_back( { std::move( speech ), false } );
+            }
+            scroll_to_latest = true;
+            if( stage == 3 ) {
+                ending_due = reply_clock::now() + std::chrono::seconds( 3 );
+            }
+        }
+
         void send_draft() {
-            if( awaiting_reply() ) {
+            if( !can_transmit() ) {
                 return;
             }
             if( draft.find_first_not_of( " \t\r\n" ) != std::string::npos ) {
                 human_no_reply = false;
-                start_human_reply();
-                transcript.push_back( { std::move( draft ), true } );
+                get_avatar().set_value( transmission_key( frequency ), 1 );
                 for( const tripoint_abs_omt &anchor : migo_receivers ) {
                     migo_tower::receive_radio( anchor, source, to_turn<int>( calendar::turn ) );
                 }
-                if( !human_contact && !migo_receivers.empty() ) {
+                const auto signal = radio_storm::audible_signal( get_avatar(), source );
+                const std::string addressee = named_addressee( draft, "player" );
+                const bool starts_storm = signal && signal->channel == frequency &&
+                                          addressee.empty() && ( humans.empty() ||
+                                                  ( ( shared || !human_contact ) && one_in( 2 ) ) );
+                bool storm_answered = false;
+                if( ( storm && addressee.empty() ) || ( !storm && starts_storm ) ) {
+                    const int instance = storm ? storm->instance : signal->instance;
+                    const std::size_t stage = storm ? storm->transmissions.size() : 0;
+                    storm = radio_storm::transmit( get_avatar(), frequency, instance, stage, draft );
+                    storm_answered = storm.has_value();
+                    if( !storm ) {
+                        radio_storm::break_contact( get_avatar(), instance );
+                    }
+                }
+                if( shared ) {
+                    publish_shared( "player", addressee, draft );
+                    if( storm_answered ) {
+                        floor.hold();
+                    } else {
+                        floor.release();
+                    }
+                } else {
+                    if( !storm_answered && ( !storm || !addressee.empty() ) ) {
+                        start_human_reply();
+                    }
+                    transcript.push_back( { draft, true } );
+                }
+                if( storm_answered ) {
+                    show_storm_reply( storm->transmissions.size() - 1 );
+                } else if( !shared && !human_contact && !migo_receivers.empty() ) {
                     reply_due = reply_clock::now() + std::chrono::milliseconds( 500 );
                 }
                 draft.clear();
@@ -330,18 +589,34 @@ class radio_chat : public cataimgui::window
                 }
                 if( npc *speaker = radio_contacts::find_speaker( *human_contact, source, frequency,
                                     human_speaker ) ) {
+                    auto &offer = shared ? proposals.at( contact_key( *human_contact ) ).offer : pending_offer;
+                    if( shared && !reply.focused ) {
+                        const std::string spoken = reply.meeting ? reply.meeting->spoken_reply : reply.checked.speech;
+                        if( const std::string addressed = named_addressee( spoken, contact_key( *human_contact ) );
+                            !addressed.empty() ) {
+                            reply_target = addressed;
+                        }
+                        if( reply_target != "player" ) {
+                            if( !spoken.empty() ) {
+                                add_voice_line( spoken );
+                            }
+                            return;
+                        }
+                    }
                     radio_dialogue::resolve_meeting_reply( reply );
                     if( reply.meeting ) {
-                        const std::string previous = pending_offer ?
-                                                     pending_offer->describe_exchange() + "\n" +
-                                                     pending_offer->describe_goods() : "";
+                        const std::string previous = offer ?
+                                                     offer->describe_exchange() + "\n" +
+                                                     offer->describe_goods() : "";
                         human_reply = radio_dialogue::request_meeting( *speaker, std::move( *reply.meeting ),
                                       previous );
                         return;
                     }
-                    speech = radio_meeting::update_offer( std::move( reply.checked ), pending_offer );
+                    speech = radio_meeting::update_offer( std::move( reply.checked ), offer );
                 } else {
-                    pending_offer.reset();
+                    if( !shared ) {
+                        pending_offer.reset();
+                    }
                 }
                 human_no_reply = speech.empty();
             } else if( reply_due && reply_clock::now() >= *reply_due ) {
@@ -365,8 +640,15 @@ class radio_chat : public cataimgui::window
                 if( !callback_divider && !last_spoke.empty() ) {
                     callback_divider = transcript.size();
                 }
+                if( shared ) {
+                    publish_shared( contact_key( *human_contact ), reply_target, speech );
+                    return;
+                }
                 radio_memory::append( radio_memory::key_for( *human_contact, get_avatar().getID() ),
                                       false, speech, frequency );
+                if( const std::string declared = announced_name( speech ); !declared.empty() ) {
+                    audible_names[contact_key( *human_contact )] = declared;
+                }
             }
             transcript.push_back( { std::move( speech ), false } );
             human_no_reply = false;
@@ -375,7 +657,8 @@ class radio_chat : public cataimgui::window
         }
 
         void draw_message( const message &entry ) const {
-            const std::string header = entry.from_player ? player_name : _( "Voice" );
+            const std::string header = entry.from_player ? player_name :
+                                       ( entry.speaker.empty() ? _( "Voice" ) : entry.speaker );
             const float line = ImGui::GetTextLineHeight();
             const float padding_x = 0.65f * line;
             const float padding_y = 0.45f * line;
@@ -421,17 +704,19 @@ class radio_chat : public cataimgui::window
 
         void draw_button( footer_button button, const std::string &label, ImVec2 size ) {
             const bool selected = !draft_focused && selected_button == button;
-            if( selected ) {
-                ImGui::PushStyleColor( ImGuiCol_Button, selection_color );
-                ImGui::PushStyleColor( ImGuiCol_ButtonHovered, selection_color );
-                ImGui::PushStyleColor( ImGuiCol_ButtonActive, selection_color );
+            const bool warned = button == footer_button::transmit;
+            if( selected || warned ) {
+                const ImVec4 color = warned ? danger_color : selection_color;
+                ImGui::PushStyleColor( ImGuiCol_Button, color );
+                ImGui::PushStyleColor( ImGuiCol_ButtonHovered, color );
+                ImGui::PushStyleColor( ImGuiCol_ButtonActive, color );
                 ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 0.13f, 0.10f, 0.05f, 1.0f ) );
             }
             if( ImGui::Button( label.c_str(), size ) ) {
                 selected_button = button;
                 pending_button = button;
             }
-            if( selected ) {
+            if( selected || warned ) {
                 ImGui::PopStyleColor( 4 );
             }
         }
@@ -443,38 +728,101 @@ class radio_chat : public cataimgui::window
             } );
         }
 
+        proposal *choose_proposal() {
+            std::vector<proposal *> choices;
+            uilist menu;
+            menu.title = _( "Which voice's offer?" );
+            int voice_index = 0;
+            for( auto &[key, entry] : proposals ) {
+                ++voice_index;
+                if( entry.offer && radio_contacts::find_speaker( entry.speaker, source, frequency,
+                        entry.id ) ) {
+                    const auto name = audible_names.find( key );
+                    const std::string label = name == audible_names.end() ?
+                                              string_format( _( "Voice %d" ), voice_index ) : name->second;
+                    menu.addentry( choices.size(), true, MENU_AUTOASSIGN,
+                                   label + " · " + entry.offer->describe_goods() + "\n" +
+                                   entry.offer->transmission );
+                    choices.push_back( &entry );
+                }
+            }
+            if( choices.size() < 2 ) {
+                return choices.empty() ? nullptr : choices.front();
+            }
+            menu.query();
+            return menu.ret >= 0 && static_cast<std::size_t>( menu.ret ) < choices.size() ?
+                   choices[menu.ret] : nullptr;
+        }
+
         void activate( footer_button button ) {
             cataimgui::client::clear_text_focus();
             if( button == footer_button::map ) {
                 restore_on_out_of_scope<bool> restore_visibility( hide_ui );
                 hide_ui = true;
                 radio_ui::browse_overmap();
+            } else if( button == footer_button::listen ) {
+                if( storm ) {
+                    radio_storm::break_contact( get_avatar(), storm->instance );
+                    storm.reset();
+                }
+                if( shared ) {
+                    floor.release();
+                }
+            } else if( button == footer_button::transmit ) {
+                if( storm_is_warned() ) {
+                    send_draft();
+                }
             } else if( awaiting_reply() ) {
                 popup( _( "Wait for the reply before agreeing." ) );
-            } else if( !pending_offer || !human_contact ) {
-                popup( has_agreed_meeting() ? _( "You already agreed to a meeting with this voice. Check your journal." ) :
-                       _( "You have not agreed to a meeting yet." ) );
-            } else if( query_yn( _( "%s\n\nAgree to this meeting?" ), pending_offer->describe_goods() ) ) {
-                pending_offer->transcript = transcript;
-                const radio_meeting::acceptance result = radio_meeting::accept(
-                            get_avatar(), *human_contact, human_speaker, frequency, std::move( *pending_offer ) );
-                pending_offer.reset();
-                switch( result ) {
-                    case radio_meeting::acceptance::agreed:
-                        popup( _( "Meeting agreed. Check your journal for the terms." ) );
-                        break;
-                    case radio_meeting::acceptance::queued:
-                        popup( _( "Meeting agreed. The voice will head out when they’re ready." ) );
-                        break;
-                    case radio_meeting::acceptance::too_far:
-                        add_voice_line( _( "That's farther than I can go. Can we meet somewhere closer?" ) );
-                        break;
-                    case radio_meeting::acceptance::unavailable:
-                        popup( _( "The voice couldn't confirm a safe meeting. Ask for another place." ) );
-                        break;
+            } else {
+                proposal *chosen = shared ? choose_proposal() : nullptr;
+                auto &offer = chosen ? chosen->offer : pending_offer;
+                const contact *recipient = chosen ? &chosen->speaker : ( shared ? nullptr : human_contact );
+                const character_id recipient_id = chosen ? chosen->id : human_speaker;
+                if( offer && recipient &&
+                    query_yn( _( "%s\n\nAgree to this meeting?" ), offer->describe_goods() ) ) {
+                    accept_offer( *recipient, recipient_id, offer );
+                } else if( !offer || !recipient ) {
+                    popup( has_agreed_meeting() ? _( "You already agreed to a meeting with this voice. Check your journal." ) :
+                           _( "You have not agreed to a meeting yet." ) );
                 }
             }
             focus_draft();
+        }
+
+        void accept_offer( const contact &recipient, character_id id,
+                           std::optional<radio_meeting::offer> &offer ) {
+            offer->transcript.clear();
+            offer->transcript.reserve( transcript.size() );
+            for( const message &line : transcript ) {
+                offer->transcript.push_back( {
+                    line.from_player || line.speaker.empty() ? line.text : "[" + line.speaker + "] " + line.text,
+                    line.from_player
+                } );
+            }
+            const radio_meeting::acceptance result = radio_meeting::accept(
+                        get_avatar(), recipient, id, frequency, std::move( *offer ) );
+            offer.reset();
+            switch( result ) {
+                case radio_meeting::acceptance::agreed:
+                    popup( _( "Meeting agreed. Check your journal for the terms." ) );
+                    break;
+                case radio_meeting::acceptance::queued:
+                    popup( _( "Meeting agreed. The voice will head out when they’re ready." ) );
+                    break;
+                case radio_meeting::acceptance::too_far: {
+                    const char *speech = _( "That's farther than I can go. Can we meet somewhere closer?" );
+                    if( shared ) {
+                        publish_shared( contact_key( recipient ), "player", speech );
+                    } else {
+                        add_voice_line( speech );
+                    }
+                    break;
+                }
+                case radio_meeting::acceptance::unavailable:
+                    popup( _( "The voice couldn't confirm a safe meeting. Ask for another place." ) );
+                    break;
+            }
         }
 
         void handle_action( const std::string &action ) {
@@ -490,10 +838,22 @@ class radio_chat : public cataimgui::window
                 activate( footer_button::map );
             } else if( action == "RADIO_CHAT_AGREE" ) {
                 activate( footer_button::agree );
+            } else if( action == "RADIO_CHAT_LISTEN" ) {
+                activate( footer_button::listen );
+            } else if( action == "RADIO_CHAT_TRANSMIT" ) {
+                activate( footer_button::transmit );
             } else if( action == "PAGE_UP" || action == "PAGE_DOWN" ) {
                 pending_scroll = action == "PAGE_UP" ? -1 : 1;
             } else if( !draft_focused && ( action == "LEFT" || action == "RIGHT" ) ) {
-                selected_button = action == "LEFT" ? footer_button::agree : footer_button::map;
+                const std::vector<footer_button> controls = storm_is_warned() ?
+                        std::vector<footer_button>{ footer_button::listen, footer_button::transmit, footer_button::map } :
+                        storm ? std::vector<footer_button>{ footer_button::listen, footer_button::map } :
+                        shared ? std::vector<footer_button>{ footer_button::agree, footer_button::listen, footer_button::map } :
+                        std::vector<footer_button>{ footer_button::agree, footer_button::map };
+                const auto shown = std::find( controls.begin(), controls.end(), selected_button );
+                const int size = static_cast<int>( controls.size() );
+                const int index = shown == controls.end() ? 0 : static_cast<int>( shown - controls.begin() );
+                selected_button = controls[( index + size + ( action == "LEFT" ? -1 : 1 ) ) % size];
             } else if( !draft_focused && action == "CONFIRM" ) {
                 activate( selected_button );
             }
@@ -531,6 +891,9 @@ class radio_dial : public cataimgui::window
                                      contacts.migo_receivers[*tuned_channel - 1],
                                      contacts.humans[*tuned_channel - 1] );
                     chat.show();
+                    if( get_avatar().is_dead_state() ) {
+                        break;
+                    }
                 } else if( const auto direction = ctxt.get_direction_rel_ms( action ) ) {
                     selected.x = ( selected.x + direction->x() + channel_columns ) % channel_columns;
                     selected.y = std::clamp( selected.y + direction->y(), 0, channels_per_column - 1 );
@@ -558,8 +921,9 @@ class radio_dial : public cataimgui::window
                         ImGui::TableNextColumn();
                         const int channel = column * channels_per_column + row + 1;
                         // Reserve twelve characters beside the channel for scan activity.
-                        const std::string label = string_format( "%02d  %-10s", channel,
-                                                  contacts.voices.test( channel - 1 ) ? _( "Voice" ) : "" );
+                        const std::string label = string_format( "%02d  %-9s%s", channel,
+                                                  contacts.voices.test( channel - 1 ) ? _( "Voice" ) : "",
+                                                  get_avatar().maybe_get_value( transmission_key( channel ) ) ? "★" : " " );
                         if( ImGui::Selectable( label.c_str(), selected == point( column, row ) ) ) {
                             selected = point( column, row );
                         }
@@ -608,9 +972,16 @@ class radio_dial : public cataimgui::window
 
 std::optional<int> radio_ui::scan_channels( Character *p, item *, const tripoint_bub_ms & )
 {
-    if( p && p->is_avatar() ) {
-        radio_dial dial( *p );
-        dial.show();
+    if( p ) {
+        scan_channels( *p );
     }
     return std::nullopt;
+}
+
+void radio_ui::scan_channels( Character &player )
+{
+    if( player.is_avatar() ) {
+        radio_dial dial( player );
+        dial.show();
+    }
 }

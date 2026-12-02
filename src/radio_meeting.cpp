@@ -19,16 +19,21 @@
 #include "dialogue_chatbin.h"
 #include "game.h"
 #include "game_constants.h"
+#include "global_vars.h"
 #include "item.h"
 #include "item_factory.h"
 #include "item_location.h"
 #include "json.h"
 #include "line.h"
 #include "map.h"
+#include "map_scale_constants.h"
+#include "messages.h"
 #include "math_parser_diag_value.h"
 #include "mission.h"
 #include "monster.h"
 #include "npc.h"
+#include "npctalk.h"
+#include "npctrade.h"
 #include "overmapbuffer.h"
 #include "pathfinding.h"
 #include "physical_navigation.h"
@@ -44,6 +49,7 @@
 #include "translations.h"
 #include "vehicle.h"
 #include "vehicle_selector.h"
+#include "veh_type.h"
 #include "vitamin.h"
 #include "vpart_position.h"
 
@@ -63,6 +69,11 @@ const std::string order_returning = "radio_meeting_travel_returning";
 const std::string camp_order = "radio_meeting_camp_mission";
 const std::string camp_regroup = "radio_meeting_regroup_mission";
 const std::string camp_hail = "radio_meeting_hail_mission";
+const std::string cover_origin = "radio_meeting_cover_origin";
+const std::string cover_faction = "radio_meeting_cover_faction";
+const std::string cover_topic = "radio_meeting_cover_topic";
+const std::string arrival_vehicle = "radio_meeting_arrival_vehicle";
+const std::string arrival_position = "radio_meeting_arrival_position";
 constexpr int hiding_radius = 3;
 constexpr int preferred_hiding_distance = 2;
 constexpr time_duration travel_window = 6_hours;
@@ -85,7 +96,7 @@ void remember_meeting_event( const mission &quest, const std::string &text )
         radio_memory::key_for( contact, quest.get_assigned_player_id() ), text );
 }
 
-tripoint_abs_omt order_position( const npc &who, const std::string &key )
+tripoint_abs_omt order_position( const Character &who, const std::string &key )
 {
     const auto value = who.maybe_get_value( key );
     return value && value->is_tripoint() ? project_to<coords::omt>( value->tripoint() ) :
@@ -1162,6 +1173,23 @@ radio_meeting::traveler_handoff radio_meeting::traveler_handoff_for( const avata
            traveler_handoff::none;
 }
 
+bool radio_meeting::uses_camp_reveal( const bandit_live_world::site_record &site )
+{
+    using bandit_live_world::hostile_site_profile;
+    const auto profile = bandit_live_world::profile_for_site_kind( site.site_kind );
+    return profile == hostile_site_profile::camp_style || profile == hostile_site_profile::cannibal_camp;
+}
+
+bool radio_meeting::camp_members_share_cover( const npc &first, const npc &second )
+{
+    if( !first.maybe_get_value( cover_faction ) && !second.maybe_get_value( cover_faction ) ) {
+        return false;
+    }
+    const auto *order = first.maybe_get_value( camp_order );
+    return order && order->is_dbl() &&
+           matches_mission_value( second, camp_order, static_cast<int>( order->dbl() ) );
+}
+
 bool radio_meeting::bandit_under_cover( const Character &player, const npc &who )
 {
     const auto uid = who.maybe_get_value( camp_order );
@@ -1177,8 +1205,7 @@ bool radio_meeting::bandit_under_cover( const Character &player, const npc &who 
     return std::any_of( sites.begin(), sites.end(), [&]( const bandit_live_world::site_record &site ) {
         if( !site.radio_outing || site.radio_outing->returning ||
             site.radio_outing->mission_uid != quest->get_id() ||
-            bandit_live_world::profile_for_site_kind( site.site_kind ) !=
-            bandit_live_world::hostile_site_profile::camp_style ) {
+            !uses_camp_reveal( site ) ) {
             return false;
         }
         const auto &outing = *site.radio_outing;
@@ -1186,7 +1213,9 @@ bool radio_meeting::bandit_under_cover( const Character &player, const npc &who 
             outing.members.end() ) {
             return false;
         }
-        if( !outing.split || who.getID() == quest->get_npc_id() ) {
+        if( !outing.split || who.getID() == quest->get_npc_id() ||
+            bandit_live_world::profile_for_site_kind( site.site_kind ) ==
+            bandit_live_world::hostile_site_profile::camp_style ) {
             return true;
         }
         const auto speaker = overmap_buffer.find_npc( quest->get_npc_id() );
@@ -1204,39 +1233,520 @@ bool radio_meeting::bandit_hail_claimed( const npc &speaker, int mission_uid )
     return matches_mission_value( speaker, camp_hail, mission_uid );
 }
 
-void radio_meeting::claim_bandit_hail( npc &speaker, int mission_uid )
+// Older saves can have a reserved speaker whose order was cleared during recruitment.
+static void restore_camp_speaker_order( npc &who, const mission &quest )
 {
-    speaker.set_value( camp_hail, mission_uid );
+    if( who.getID() == quest.get_npc_id() && !who.maybe_get_value( camp_order ) &&
+        ( who.maybe_get_value( cover_faction ) ||
+          radio_meeting::bandit_hail_claimed( who, quest.get_id() ) ) ) {
+        who.set_value( camp_order, quest.get_id() );
+    }
 }
 
-void radio_meeting::note_bandit_conversation_closed( const avatar &player, npc &speaker )
+static const bandit_live_world::radio_camp_outing *split_camp_outing( const avatar &player,
+        const npc &speaker )
 {
     const auto uid = speaker.maybe_get_value( camp_order );
     if( !uid || !uid->is_dbl() || speaker.is_enemy() || speaker.is_dead_state() ) {
-        return;
+        return nullptr;
     }
     const int mission_uid = static_cast<int>( uid->dbl() );
     const mission *quest = mission::find( mission_uid, true );
     if( !quest || !quest->get_radio_meeting() || quest->get_npc_id() != speaker.getID() ||
         quest->get_assigned_player_id() != player.getID() ||
-        bandit_regrouping( speaker, mission_uid ) || bandit_hail_claimed( speaker, mission_uid ) ) {
-        return;
+        radio_meeting::bandit_hail_claimed( speaker, mission_uid ) ) {
+        return nullptr;
     }
     for( const auto &site : overmap_buffer.global_state.bandit_live_world.sites ) {
         if( !site.radio_outing || !site.radio_outing->split || site.radio_outing->returning ||
             site.radio_outing->mission_uid != mission_uid || site.radio_outing->members.size() < 2 ||
-            bandit_live_world::profile_for_site_kind( site.site_kind ) !=
-            bandit_live_world::hostile_site_profile::camp_style ) {
+            site.radio_outing->members.front() != speaker.getID() ||
+            !radio_meeting::uses_camp_reveal( site ) ) {
             continue;
         }
-        speaker.set_value( camp_regroup, mission_uid );
-        for( size_t i = 1; i < site.radio_outing->members.size(); ++i ) {
-            const auto crew = overmap_buffer.find_npc( site.radio_outing->members[i] );
-            if( crew && !crew->is_dead_state() && !crew->is_player_ally() ) {
-                service_camp_route( *crew, speaker.pos_abs_omt() );
+        const auto &outing = *site.radio_outing;
+        const int deadline = outing.departure_turn >= 0 ? outing.departure_turn :
+                             outing.arrival_deadline_turn;
+        if( deadline < 0 || to_turn<int>( calendar::turn ) < deadline ) {
+            return &outing;
+        }
+    }
+    return nullptr;
+}
+
+bool radio_meeting::recruit_bandit_under_cover( const avatar &player, npc &speaker )
+{
+    if( speaker.is_player_ally() || !speaker.is_active() || !split_camp_outing( player, speaker ) ) {
+        return false;
+    }
+    static const faction_id followers( "your_followers" );
+    speaker.set_value( cover_origin, speaker.pos_abs() );
+    speaker.set_value( cover_faction, speaker.get_fac_id().str() );
+    speaker.set_value( cover_topic, speaker.chatbin.first_topic );
+    g->add_npc_follower( speaker.getID() );
+    speaker.set_fac( followers );
+    // Use ordinary follower movement without transferring cash or changing the bandit's identity.
+    talk_function::stop_guard( speaker );
+    speaker.clear_destination();
+    speaker.omt_path.clear();
+    speaker.path.clear();
+    return true;
+}
+
+bool radio_meeting::bandit_crossed_with_player( const avatar &player, const npc &speaker )
+{
+    if( !speaker.is_player_ally() ) {
+        return false;
+    }
+    const tripoint_abs_omt origin = order_position( speaker, cover_origin );
+    const tripoint_abs_omt present = speaker.pos_abs_omt();
+    return !origin.is_invalid() && present != origin && player.pos_abs_omt() == present;
+}
+
+static void end_bandit_cover( npc &speaker )
+{
+    const auto original_faction = speaker.maybe_get_value( cover_faction );
+    if( !original_faction || !original_faction->is_str() ) {
+        return;
+    }
+    g->remove_npc_follower( speaker.getID() );
+    speaker.set_fac( faction_id( original_faction->str() ) );
+    const auto original_topic = speaker.maybe_get_value( cover_topic );
+    if( original_topic && original_topic->is_str() ) {
+        speaker.chatbin.first_topic = original_topic->str();
+    }
+    speaker.remove_value( cover_origin );
+    speaker.remove_value( cover_faction );
+    speaker.remove_value( cover_topic );
+    if( !speaker.is_enemy() ) {
+        speaker.set_attitude( NPCATT_NULL );
+    }
+    speaker.rules = npc_follower_rules();
+    speaker.job.clear_all_priorities();
+    speaker.assigned_camp.reset();
+    speaker.clear_destination();
+    speaker.clear_committed_goal();
+    hold_camp_member( speaker );
+}
+
+void radio_meeting::reveal_camp_speaker( npc &speaker, mission &quest )
+{
+    speaker.set_value( camp_hail, quest.get_id() );
+    restore_camp_speaker_order( speaker, quest );
+    end_bandit_cover( speaker );
+    if( quest.in_progress() ) {
+        quest.wrap_up();
+    }
+}
+
+static bandit_live_world::site_record *revealed_camp_site( const avatar &player,
+        const npc &speaker )
+{
+    auto &sites = overmap_buffer.global_state.bandit_live_world.sites;
+    for( auto &site : sites ) {
+        if( !site.radio_outing || site.radio_outing->returning || site.radio_outing->members.empty() ||
+            std::find( site.radio_outing->members.begin(), site.radio_outing->members.end(),
+                       speaker.getID() ) == site.radio_outing->members.end() ||
+            !radio_meeting::bandit_hail_claimed( speaker, site.radio_outing->mission_uid ) ) {
+            continue;
+        }
+        const mission *quest = mission::find( site.radio_outing->mission_uid, true );
+        if( quest && quest->get_assigned_player_id() == player.getID() ) {
+            return &site;
+        }
+    }
+    return nullptr;
+}
+
+static std::string bandit_robbery_result_key( int mission_uid )
+{
+    return "radio_meeting_robbery_result_" + std::to_string( mission_uid );
+}
+
+static std::string bandit_robbery_contact_key( int mission_uid )
+{
+    return "radio_meeting_robbery_contact_" + std::to_string( mission_uid );
+}
+
+static std::string bandit_robbery_separation_key( int mission_uid )
+{
+    return "radio_meeting_robbery_separation_" + std::to_string( mission_uid );
+}
+
+bool radio_meeting::camp_combat_active( int mission_uid )
+{
+    const auto *result = get_globals().maybe_get_global_value( bandit_robbery_result_key( mission_uid ) );
+    return result && result->is_str() && result->str() == "fight";
+}
+
+bool radio_meeting::camp_member_leaving( const Character &player, const npc &who )
+{
+    const auto *order = who.maybe_get_value( camp_order );
+    if( !player.is_avatar() || who.is_enemy() || !order || !order->is_dbl() ) {
+        return false;
+    }
+    const int uid = static_cast<int>( order->dbl() );
+    const auto *result = get_globals().maybe_get_global_value( bandit_robbery_result_key( uid ) );
+    if( !result || !result->is_str() || result->str() == "fight" ) {
+        return false;
+    }
+    const mission *quest = mission::find( uid, true );
+    return quest && quest->get_assigned_player_id() == player.getID();
+}
+
+static void record_camp_contact( int mission_uid )
+{
+    get_globals().set_global_value( bandit_robbery_contact_key( mission_uid ),
+                                    to_turn<int>( calendar::turn ) );
+    get_globals().remove_global_value( bandit_robbery_separation_key( mission_uid ) );
+}
+
+static void begin_camp_combat( mission &quest )
+{
+    get_globals().set_global_value( bandit_robbery_result_key( quest.get_id() ), "fight" );
+    record_camp_contact( quest.get_id() );
+    if( quest.in_progress() ) {
+        quest.wrap_up();
+    }
+}
+
+static void finish_camp_encounter( bandit_live_world::radio_camp_outing &outing,
+                                  const char *result, const std::string &memory = {} )
+{
+    const int uid = outing.mission_uid;
+    get_globals().set_global_value( bandit_robbery_result_key( uid ), result );
+    get_globals().remove_global_value( bandit_robbery_contact_key( uid ) );
+    get_globals().remove_global_value( bandit_robbery_separation_key( uid ) );
+    outing.returning = true;
+    for( const character_id id : outing.members ) {
+        const auto who = overmap_buffer.find_npc( id );
+        if( who && !who->is_dead_state() ) {
+            end_bandit_cover( *who );
+            if( who->is_enemy() ) {
+                who->set_attitude( NPCATT_NULL );
             }
         }
+    }
+    if( !memory.empty() ) {
+        if( const mission *quest = mission::find( uid, true ) ) {
+            remember_meeting_event( *quest, memory );
+        }
+    }
+}
+
+static bool camp_member_fleeing( const npc &who )
+{
+    return who.get_attitude() == NPCATT_FLEE || who.get_attitude() == NPCATT_FLEE_TEMP;
+}
+
+static void engage_camp_member( npc &who, mission &quest )
+{
+    if( who.getID() == quest.get_npc_id() &&
+        !radio_meeting::bandit_hail_claimed( who, quest.get_id() ) ) {
+        radio_meeting::reveal_camp_speaker( who, quest );
+    }
+    if( !camp_member_fleeing( who ) ) {
+        who.set_attitude( NPCATT_KILL );
+    }
+}
+
+bool radio_meeting::note_camp_member_attacked( npc &who )
+{
+    const auto *order = who.maybe_get_value( camp_order );
+    if( !order || !order->is_dbl() ) {
+        return false;
+    }
+    const int uid = static_cast<int>( order->dbl() );
+    mission *quest = mission::find( uid, true );
+    if( !quest || !quest->get_radio_meeting() || quest->get_assigned_player_id() != get_avatar().getID() ) {
+        return false;
+    }
+    const auto &sites = overmap_buffer.global_state.bandit_live_world.sites;
+    const auto site = std::find_if( sites.begin(), sites.end(), [&]( const auto & camp ) {
+        return camp.radio_outing && camp.radio_outing->mission_uid == uid && !camp.radio_outing->returning &&
+               uses_camp_reveal( camp ) && std::find( camp.radio_outing->members.begin(),
+                       camp.radio_outing->members.end(), who.getID() ) != camp.radio_outing->members.end();
+    } );
+    if( site == sites.end() ) {
+        return false;
+    }
+    if( camp_combat_active( uid ) ) {
+        record_camp_contact( uid );
+    } else {
+        begin_camp_combat( *quest );
+    }
+    if( who.getID() == quest->get_npc_id() && !bandit_hail_claimed( who, uid ) ) {
+        reveal_camp_speaker( who, *quest );
+    }
+    return true;
+}
+
+void radio_meeting::remember_arrival_vehicle( avatar &player )
+{
+    map &here = get_map();
+    vehicle *used = nullptr;
+    if( player.in_vehicle ) {
+        const auto seat = here.veh_at( player.pos_bub( here ) ).part_with_feature( VPFLAG_BOARDABLE,
+                          false );
+        if( seat && seat->get_passenger() == &player ) {
+            used = &seat->vehicle();
+        }
+    } else if( player.get_grab_type() == object_type::VEHICLE ) {
+        used = veh_pointer_or_null( here.veh_at( player.pos_bub( here ) + player.grab_point ) );
+    }
+    if( !used ) {
         return;
+    }
+    if( !used->maybe_get_value( arrival_vehicle ) ) {
+        used->set_value( arrival_vehicle, std::to_string( generate_next_item_uid() ) );
+    }
+    player.set_value( arrival_vehicle, used->get_value( arrival_vehicle ).str() );
+    player.set_value( arrival_position, player.pos_abs() );
+}
+
+vehicle *radio_meeting::bandit_robbery_vehicle( const avatar &player, const npc &speaker )
+{
+    const auto *site = revealed_camp_site( player, speaker );
+    const auto id = player.maybe_get_value( arrival_vehicle );
+    if( !site || !id || !id->is_str() ) {
+        return nullptr;
+    }
+    const auto *quest = mission::find( site->radio_outing->mission_uid, true );
+    if( !quest->get_radio_meeting() ) {
+        return nullptr;
+    }
+    const tripoint_abs_omt arrived = order_position( player, arrival_position );
+    if( arrived != player.pos_abs_omt() && arrived != quest->get_radio_meeting()->waiting_tile ) {
+        return nullptr;
+    }
+    map &here = get_map();
+    const int z = player.posz();
+    const int size = here.getmapsize();
+    vehicle *matched = nullptr;
+    for( const wrapped_vehicle &entry : here.get_vehicles( tripoint_bub_ms( 0, 0, z ),
+            tripoint_bub_ms( size * SEEX - 1, size * SEEY - 1, z ) ) ) {
+        const auto *identity = entry.v->maybe_get_value( arrival_vehicle );
+        if( identity && identity->is_str() && identity->str() == id->str() ) {
+            if( matched ) {
+                return nullptr; // A copied or split vehicle must not redirect the surrender.
+            }
+            matched = entry.v;
+        }
+    }
+    return matched;
+}
+
+bool radio_meeting::settle_camp_reveal( avatar &player, npc &speaker, bool pay )
+{
+    auto *site = revealed_camp_site( player, speaker );
+    if( !site || speaker.is_dead_state() ) {
+        return false;
+    }
+    auto &outing = *site->radio_outing;
+    const std::string result_key = bandit_robbery_result_key( outing.mission_uid );
+    if( get_globals().maybe_get_global_value( result_key ) ) {
+        return false;
+    }
+    if( pay ) {
+        if( bandit_live_world::profile_for_site_kind( site->site_kind ) !=
+            bandit_live_world::hostile_site_profile::camp_style ||
+            !npc_trading::complete_robbery_to_stash( speaker, player,
+                bandit_robbery_vehicle( player, speaker ), site->anchor ) ) {
+            return false;
+        }
+        finish_camp_encounter( outing, "paid", _( "You met and robbed them." ) );
+        // Give the crew their homeward orders before the next local NPC turn.
+        for( const character_id id : outing.members ) {
+            const auto *member = site->find_member( id );
+            const auto who = overmap_buffer.find_npc( id );
+            if( member && member->state == bandit_live_world::member_state::outbound &&
+                who && !who->is_dead_state() && !who->is_player_ally() ) {
+                who->set_attitude( NPCATT_NULL );
+                service_camp_route( *who, project_to<coords::omt>( member->home_spawn_tile ) );
+            }
+        }
+        return true;
+    }
+    mission *quest = mission::find( outing.mission_uid, true );
+    begin_camp_combat( *quest );
+    speaker.set_attitude( NPCATT_KILL );
+    return true;
+}
+
+void radio_meeting::service_camp_combat( avatar &player )
+{
+    const map &here = get_map();
+    const int now = to_turn<int>( calendar::turn );
+    for( auto &site : overmap_buffer.global_state.bandit_live_world.sites ) {
+        if( !site.radio_outing || site.radio_outing->returning || site.radio_outing->members.empty() ||
+            !uses_camp_reveal( site ) ) {
+            continue;
+        }
+        auto &outing = *site.radio_outing;
+        const int uid = outing.mission_uid;
+        mission *quest = mission::find( uid, true );
+        if( !quest || quest->get_assigned_player_id() != player.getID() ) {
+            continue;
+        }
+        const auto locally_observed = [&]( const npc &who ) {
+            return who.is_active() && here.inbounds( who.pos_abs() );
+        };
+        const auto sees_player = [&]( const npc &who ) {
+            return locally_observed( who ) && !who.in_sleep_state() && who.sees( here, player );
+        };
+        npc *speaker = g->find_npc( outing.members.front() );
+        if( !camp_combat_active( uid ) ) {
+            if( bandit_live_world::profile_for_site_kind( site.site_kind ) ==
+                bandit_live_world::hostile_site_profile::camp_style ) {
+                continue;
+            }
+            const int deadline = outing.departure_turn >= 0 ? outing.departure_turn :
+                                 outing.arrival_deadline_turn;
+            if( !outing.split || ( deadline >= 0 && now >= deadline ) ) {
+                continue;
+            }
+            static const efftype_id running_away( "npc_run_away" );
+            for( auto id = std::next( outing.members.begin() ); id != outing.members.end(); ++id ) {
+                npc *lookout = g->find_npc( *id );
+                if( lookout && !lookout->is_dead_state() && !camp_member_fleeing( *lookout ) &&
+                    matches_mission_value( *lookout, camp_order, uid ) &&
+                    !lookout->has_effect( running_away ) && sees_player( *lookout ) ) {
+                    begin_camp_combat( *quest );
+                    engage_camp_member( *lookout, *quest );
+                    break;
+                }
+            }
+            if( !camp_combat_active( uid ) ) {
+                continue;
+            }
+        }
+
+        camp_members local_members;
+        camp_members visible_fighters;
+        bool contact = false;
+        bool uncertain_contact = false;
+        bool survivors = false;
+        bool all_fleeing = true;
+        for( const character_id id : outing.members ) {
+            const auto *member = site.find_member( id );
+            if( member && ( member->state == bandit_live_world::member_state::dead ||
+                            member->state == bandit_live_world::member_state::orphaned ) ) {
+                continue;
+            }
+            const auto who = overmap_buffer.find_npc( id );
+            if( who && member && member->state == bandit_live_world::member_state::outbound &&
+                !who->is_dead_state() ) {
+                restore_camp_speaker_order( *who, *quest );
+            }
+            if( who && ( who->is_dead_state() || !matches_mission_value( *who, camp_order, uid ) ) ) {
+                continue;
+            }
+            survivors = true;
+            if( !who || !locally_observed( *who ) ) {
+                // Unloading an actor does not establish that they lost contact.
+                uncertain_contact |= !who || rl_dist( who->pos_abs(), player.pos_abs() ) <= MAX_VIEW_DISTANCE;
+                all_fleeing = false;
+                continue;
+            }
+            local_members.push_back( who.get() );
+            all_fleeing &= camp_member_fleeing( *who );
+            if( who->get_attitude() == NPCATT_KILL ) {
+                if( who->is_guarding() ) {
+                    // Saves made before Fight released guard posts can still have both states.
+                    who->set_attitude( NPCATT_KILL );
+                }
+                visible_fighters.push_back( who.get() );
+            }
+            if( who.get() == speaker && who->is_player_ally() &&
+                who->pos_abs_omt() == player.pos_abs_omt() ) {
+                contact = true;
+            } else {
+                contact |= sees_player( *who );
+            }
+        }
+        if( !survivors ) {
+            finish_camp_encounter( outing, "crew_lost" );
+            continue;
+        }
+        if( all_fleeing ) {
+            finish_camp_encounter( outing, "crew_fled", _( "You fought and had to retreat." ) );
+            continue;
+        }
+        for( npc *who : local_members ) {
+            if( who->in_sleep_state() ) {
+                continue;
+            }
+            const bool saw_confrontation = std::any_of( visible_fighters.begin(), visible_fighters.end(),
+            [&]( const npc * fighter ) {
+                return fighter != who && who->sees( here, *fighter );
+            } );
+            if( saw_confrontation || ( who != speaker && sees_player( *who ) ) ) {
+                engage_camp_member( *who, *quest );
+            } else if( speaker && who != speaker && !speaker->is_dead_state() &&
+                       locally_observed( *speaker ) ) {
+                bring_bandit_to_speaker( *who, *speaker );
+            }
+        }
+        const std::string separation_key = bandit_robbery_separation_key( uid );
+        if( contact ) {
+            record_camp_contact( uid );
+        } else if( uncertain_contact ) {
+            get_globals().remove_global_value( separation_key );
+        } else if( const auto *since = get_globals().maybe_get_global_value( separation_key );
+                   since && since->is_dbl() ) {
+            if( now - since->dbl() >= to_turns<int>( 5_minutes ) ) {
+                finish_camp_encounter( outing, "escaped", _( "You fought and they got away." ) );
+            }
+        } else {
+            get_globals().set_global_value( separation_key, now );
+        }
+    }
+}
+
+void radio_meeting::note_bandit_conversation_closed( const avatar &player, npc &speaker )
+{
+    const auto *outing = split_camp_outing( player, speaker );
+    if( !outing || bandit_regrouping( speaker, outing->mission_uid ) ) {
+        return;
+    }
+    speaker.set_value( camp_regroup, outing->mission_uid );
+    for( size_t i = 1; i < outing->members.size(); ++i ) {
+        const auto crew = overmap_buffer.find_npc( outing->members[i] );
+        if( crew && !crew->is_dead_state() && !crew->is_player_ally() ) {
+            service_camp_route( *crew, speaker.pos_abs_omt() );
+        }
+    }
+}
+
+static void approach_radio_contact( npc &who, const tripoint_bub_ms &target )
+{
+    const map &here = get_map();
+    const auto position = who.pos_bub( here );
+    if( !calendar::once_every( 5_turns ) || !here.inbounds( position ) || !here.inbounds( target ) ) {
+        return;
+    }
+    const auto post = who.get_guard_post();
+    if( post && rl_dist( here.get_bub( *post ), target ) <= 1 && here.get_bub( *post ) != target &&
+        !who.path.empty() ) {
+        return;
+    }
+    const auto npc_avoid = who.get_path_avoid();
+    const auto avoid = [&]( const tripoint_bub_ms &tile ) {
+        return here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, tile ) || npc_avoid( tile );
+    };
+    // Choose a reachable square next to the contact and let native guard movement walk there.
+    for( const tripoint_bub_ms &tile : here.points_in_radius( target, 1 ) ) {
+        if( tile == target || !here.inbounds( tile ) || !here.passable( tile ) || avoid( tile ) ) {
+            continue;
+        }
+        auto route = here.route( position, pathfinding_target::point( tile ),
+                                 who.get_pathfinding_settings( true ), avoid );
+        if( !route.empty() ) {
+            hold_camp_member( who );
+            who.set_guard_pos( here.get_abs( tile ) );
+            who.path = std::move( route );
+            return;
+        }
     }
 }
 
@@ -1254,30 +1764,15 @@ bool radio_meeting::bring_bandit_to_speaker( npc &who, const npc &speaker )
         }
         return true;
     }
-    if( who.pos_abs_omt() != speaker.pos_abs_omt() || !calendar::once_every( 5_turns ) ) {
-        return false;
-    }
-    const auto post = who.get_guard_post();
-    if( post && rl_dist( here.get_bub( *post ), target ) <= 1 && here.get_bub( *post ) != target &&
-        !who.path.empty() ) {
-        return false;
-    }
-    // Choose a reachable square next to the speaker, then let native guard movement walk there.
-    for( const tripoint_bub_ms &tile : here.points_in_radius( target, 1 ) ) {
-        if( tile == target || !here.inbounds( tile ) || !here.passable( tile ) ||
-            !g->is_empty( tile ) || who.sees_dangerous_field( tile ) ) {
-            continue;
-        }
-        auto route = here.route( position, pathfinding_target::point( tile ),
-                                 who.get_pathfinding_settings( true ), who.get_path_avoid() );
-        if( !route.empty() ) {
-            hold_camp_member( who );
-            who.set_guard_pos( here.get_abs( tile ) );
-            who.path = std::move( route );
-            return false;
-        }
+    if( position.z() == target.z() ) {
+        approach_radio_contact( who, target );
     }
     return false;
+}
+
+void radio_meeting::close_in_for_robbery( npc &lookout, const avatar &player )
+{
+    approach_radio_contact( lookout, player.pos_bub( get_map() ) );
 }
 
 static mission *pending_handoff( const avatar &player, const npc &speaker )
@@ -1527,6 +2022,9 @@ void radio_meeting::append_travel_candidates( const avatar &player,
         if( who && who->maybe_get_value( camp_order ) && !has_camp_order( *who ) ) {
             if( !who->is_player_ally() ) {
                 hold_camp_member( *who );
+            } else if( who->maybe_get_value( cover_faction ) && split_camp_outing( player, *who ) ) {
+                // Native follower movement owns the actor until the reveal. Keep their camp order.
+                continue;
             }
             who->remove_value( camp_order );
         }
@@ -1588,6 +2086,9 @@ void radio_meeting::service_camp_outings()
                 who->remove_value( camp_order );
                 continue;
             }
+            if( quest ) {
+                restore_camp_speaker_order( *who, *quest );
+            }
             who->reconcile_active_operation_sleep();
             actors.push_back( who.get() );
             if( id == outing.members.front() ) {
@@ -1601,16 +2102,37 @@ void radio_meeting::service_camp_outings()
         }
         const int deadline = outing.departure_turn >= 0 ? outing.departure_turn :
                              outing.arrival_deadline_turn;
+        if( !outing.returning && camp_combat_active( outing.mission_uid ) ) {
+            if( actors.empty() && missing.empty() ) {
+                finish_camp_encounter( outing, "crew_lost" );
+            } else {
+                npc *rally = speaker ? speaker : ( actors.empty() ? nullptr : actors.front() );
+                for( npc *who : actors ) {
+                    if( who != rally && !who->is_enemy() && !who->is_player_ally() ) {
+                        service_camp_route( *who, rally->pos_abs_omt() );
+                    }
+                }
+                continue;
+            }
+        }
+        if( !outing.returning && regrouping && now >= deadline &&
+            !bandit_hail_claimed( *speaker, outing.mission_uid ) ) {
+            finish_camp_encounter( outing, "abandoned_before_combat",
+                                   _( "You met them, but the ambush never happened." ) );
+        }
         if( meeting && now >= deadline ) {
-            if( !outing.returning && speaker && !regrouping ) {
-                remember_meeting_event( *quest, outing.departure_turn >= 0 ?
-                                        _( "You waited and they didn't show up." ) :
-                                        _( "You never reached the spot." ) );
+            if( !outing.returning && speaker ) {
+                if( outing.departure_turn >= 0 ) {
+                    finish_camp_encounter( outing, "missed", _( "You waited and they didn't show up." ) );
+                } else {
+                    finish_camp_encounter( outing, "unreached", _( "You never reached the spot." ) );
+                }
             }
             quest->fail();
         }
-        if( ( !meeting && !regrouping ) || ( !speaker && missing.empty() ) || now >= deadline ) {
-            outing.returning = true;
+        if( !outing.returning && ( ( !meeting && !regrouping ) ||
+                                    ( !speaker && missing.empty() ) || now >= deadline ) ) {
+            finish_camp_encounter( outing, "abandoned" );
         }
         if( outing.returning ) {
             for( const character_id id : missing ) {
@@ -1619,6 +2141,7 @@ void radio_meeting::service_camp_outings()
             }
             for( npc *who : actors ) {
                 const auto *member = site.find_member( who->getID() );
+                end_bandit_cover( *who );
                 if( who->is_player_ally() ) {
                     bandit_live_world::update_member_state( site, who->getID(), member_state::orphaned,
                                                            "joined the player during radio outing" );

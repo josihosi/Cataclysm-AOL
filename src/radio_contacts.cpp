@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include "avatar.h"
 #include "bandit_live_world.h"
 #include "bandit_camp_population.h"
 #include "calendar.h"
@@ -24,6 +25,7 @@
 #include "line.h"
 #include "math_parser_diag_value.h"
 #include "migo_population.h"
+#include "radio_storm.h"
 #include "npc.h"
 #include "omdata.h"
 #include "overmap.h"
@@ -158,9 +160,9 @@ void radio_contacts::assign_nearby_traveler_channels( const tripoint_abs_omt &ce
     }
 }
 
-radio_contacts::scan_result radio_contacts::scan_nearby( const tripoint_abs_omt &center )
+radio_contacts::human_channels radio_contacts::nearby_humans( const tripoint_abs_omt &center )
 {
-    scan_result result;
+    human_channels result;
     const time_point now = calendar::turn;
     for( const overmap *region : overmap_buffer.get_loaded_overmaps_near(
              project_to<coords::sm>( center.xy() ), radio_range_sm ) ) {
@@ -170,11 +172,42 @@ radio_contacts::scan_result radio_contacts::scan_nearby( const tripoint_abs_omt 
                 in_range( center, who->pos_abs_omt() ) &&
                 has_powered_radio( *who ) ) {
                 const unsigned int frequency = traveler_channel_index( *who, *channel, now );
-                result.voices.set( frequency );
-                result.humans[frequency].push_back( { human_role::traveler, who->getID(), {} } );
+                result[frequency].push_back( { human_role::traveler, who->getID(), {} } );
             }
         }
     }
+    for( const bandit_live_world::site_record &site :
+         overmap_buffer.global_state.bandit_live_world.sites ) {
+        const std::optional<human_role> role = camp_role( site );
+        if( !role || !in_range( center, site.anchor ) ) {
+            continue;
+        }
+        if( site.queued_radio_mission_uid <= 0 && site.can_start_radio_dispatch() &&
+            bandit_live_world::owns_camp_radio( overmap_buffer.global_state.bandit_live_world, site ) ) {
+            const unsigned int frequency = site_channel_index( site.site_id, now );
+            result[frequency].push_back( { *role, {}, site.site_id } );
+        }
+    }
+    for( auto &human_contacts : result ) {
+        std::sort( human_contacts.begin(), human_contacts.end(),
+        []( const human_contact & lhs, const human_contact & rhs ) {
+            return std::tie( lhs.traveler, lhs.site_id ) < std::tie( rhs.traveler, rhs.site_id );
+        } );
+    }
+    return result;
+}
+
+radio_contacts::scan_result radio_contacts::scan_nearby( const tripoint_abs_omt &center )
+{
+    scan_result result;
+    result.humans = nearby_humans( center );
+    for( std::size_t channel = 0; channel < result.humans.size(); ++channel ) {
+        result.voices.set( channel, !result.humans[channel].empty() );
+    }
+    if( const auto storm = radio_storm::audible_signal( get_avatar(), center ) ) {
+        result.voices.set( storm->channel - 1 );
+    }
+    const time_point now = calendar::turn;
     omt_find_params towers;
     towers.types.emplace_back( "mi-go_scout_tower_1", ot_match_type::type );
     towers.search_range = radio_range_omt;
@@ -191,25 +224,6 @@ radio_contacts::scan_result radio_contacts::scan_nearby( const tripoint_abs_omt 
         const unsigned int channel = site_channel_index( site_id, now );
         result.voices.set( channel );
         result.migo_receivers[channel].push_back( anchor );
-    }
-    for( const bandit_live_world::site_record &site :
-         overmap_buffer.global_state.bandit_live_world.sites ) {
-        const std::optional<human_role> role = camp_role( site );
-        if( !role || !in_range( center, site.anchor ) ) {
-            continue;
-        }
-        if( site.queued_radio_mission_uid <= 0 && site.can_start_radio_dispatch() &&
-            bandit_live_world::owns_camp_radio( overmap_buffer.global_state.bandit_live_world, site ) ) {
-            const unsigned int frequency = site_channel_index( site.site_id, now );
-            result.voices.set( frequency );
-            result.humans[frequency].push_back( { *role, {}, site.site_id } );
-        }
-    }
-    for( auto &human_contacts : result.humans ) {
-        std::sort( human_contacts.begin(), human_contacts.end(),
-        []( const human_contact & lhs, const human_contact & rhs ) {
-            return std::tie( lhs.traveler, lhs.site_id ) < std::tie( rhs.traveler, rhs.site_id );
-        } );
     }
     return result;
 }

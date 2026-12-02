@@ -308,6 +308,18 @@ safe_reference<item> item::get_safe_reference()
     return anchor->reference_to( this );
 }
 
+void item::take_physical_identity( item &source )
+{
+    using std::swap;
+    swap( uid_, source.uid_ );
+    const auto all_pockets = []( const item_pocket & ) { return true; };
+    auto incoming = source.contents.all_items_top( all_pockets );
+    for( item *child : contents.all_items_top( all_pockets ) ) {
+        child->take_physical_identity( *incoming.front() );
+        incoming.pop_front();
+    }
+}
+
 void item::invalidate_references()
 {
     if( anchor.has_value() ) {

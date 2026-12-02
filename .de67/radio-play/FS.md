@@ -10,7 +10,23 @@ Inspected baseline — Cataclysm: Arsenic and Old Lace, `dev`, `777198af7248ca23
 
 Use a walkie-talkie, hear **Voice** on channel 27, and ask what happened. A traveler says they need antibiotics and suggests a campground east of a town. Check the known overmap, return to a half-written reply and agree to the offer. The journal records what to bring and lets the player reread the directions. Bring the goods to the same person, on the road or at the campground. They can accept what actually changed hands and decide in person whether to join the player.
 
-The game also lets a bandit, a cannibal, a Mi-go or a portal storm sound like an unknown voice. Their in-world identities determine their behavior. The player judges them by what is audible and what happens in the world. All contact, travel and settlement claims below are open. A dialogue experiment or working component alone earns no radio gameplay credit.
+The game also lets a bandit, a cannibal, a Mi-go or a portal storm sound like an unknown voice. Their in-world identities determine their behavior. The player judges them by what is audible and what happens in the world. Each red requirement stays open until its full scope and proof are complete.
+
+## Implementation status · 1 December 2026
+
+| Status | Gameplay |
+|---|---|
+| ✅ Finished | The handheld scans 40 channels passively. Nearby travelers, camps and Mi-go towers show **Voice** within 40 OMT. Each camp shares one channel. Contacts can change channels on their daily schedules. |
+| ✅ Finished | One-to-one human radio chat supports keyboard composition, scrolling, map browsing, and meeting review. Human contacts remember earlier conversations across channel changes and reloads. Older turns compact into a bounded recap. The **Last spoke** line names the old channel only when it changed. |
+| ✅ Finished | The private overmap sketch shows public landmarks, roads, bridge crossings and deep water. The focused meeting call resolves landmark keys or coordinates and retries malformed goods. A coordinate selects one tile in its cell. Travel is checked separately. Accepted meetings show the full meeting transcript in the journal and keep the destination hidden on the ordinary overmap. Super Clairvoyance can show the destination and NPC positions. |
+| ✅ Finished | Travelers use their own routes, can divert around threats, and wait two in-game hours once they arrive. The physical handoff settles once according to what the player actually gives. Food counts by calories and drinking water by volume. Missed meetings close the quest and add a private callback note. |
+| ✅ Finished | Camps send real roster members, split the crew near the meeting, and can change the hiding tile when a horde moves in. The crew returns after expiry. Busy camps stay quiet on a fresh scan, and meetings already agreed to can wait for the crew. |
+| ✅ Finished | Mi-go answer with authored lines and receive the transmission tile when the player sends. The LLM options expose the selected backend's settings and **Test runner**, and the main menu shows runner status. |
+| 🟡 Awaiting in-game playtest | **Camp hail and betrayal.** Test the speaker with one visible support member, before and after the split. Recruit a lone speaker and cross an OMT together while the crew is still on the way. Check that the reveal fires once and removes the speaker from the follower list. |
+| 🟡 Awaiting in-game playtest | **Bandit Pay / Fight and cannibal Fight.** Check that Pay sends Sade's gear and the cargo from her arrival vehicle to the bandit camp, including after reload. Check that the cannibal reveal gives one **Fight** option and leaves her gear with her. |
+| 🟡 Awaiting in-game playtest | **Lookout contact and aftermath.** Walk away while unseen, in a lookout's sight, and while a zombie delays the lookout. In combat, regain contact before five minutes, then break it again. Call the camp after it returns to check that it remembers how the encounter ended. |
+
+The Windows radio meeting suite passed 697 assertions in five test cases. It covers both native robbery choices, cannibal reveals, lookout sight, an early player attack, renewed contact, and separate private notes for escape and crew retreat.
 
 ## Sources of truth
 
@@ -107,9 +123,9 @@ The game also lets a bandit, a cannibal, a Mi-go or a portal storm sound like an
   - **Proof.** Observe two cabin members or three members from another camp depart and reach the split point. Check covered and exposed areas, a moving horde that forces a replacement, and save/reload on either side of the split and return. Compare the actors' positions before and after crossing the loaded boundary.
 
 - [ ] 🔴 R-RADIO-CAMP-REVEAL — Decide when the bandit or cannibal speaker drops cover.
-  - If the player visibly encounters the whole dispatch traveling together, reveal when the speaker comes within hearing range. If the hidden crew sees the player first, let them attack through ordinary NPC combat. The distant speaker reacts when they perceive the confrontation. Ordinary sight and hearing own these decisions.
+  - If the player sees the speaker and at least one support member while the dispatch is traveling together, reveal when the speaker is in talking range. If the hidden crew sees the player first, let them attack through ordinary NPC combat. The distant speaker reacts when they perceive the confrontation. Ordinary sight and hearing own these decisions.
   - A speaker met alone acts friendly and accepts a request to join the player. Ordinary follower movement, orders and vehicle seating apply while cover holds. On closing the first conversation, send the hidden crew to the speaker's current actor position whether or not recruitment happened. They follow the speaker's identity. Save the actual recruitment OMT and original faction.
-  - Reveal when the surviving crew reaches the speaker while the player is in local contact, or when the recruited speaker and player are both in the same new OMT in local contact, including a vehicle crossing. Allow staggered crossings. Commit one reveal against the reservation, remove the follower entry with `game::remove_npc_follower`, and restore the original faction with `npc::set_fac`. Close outstanding delivery without a failed-delivery penalty. Earlier transfers stand.
+  - Reveal when one support member reaches the speaker and the player can see both, or when the recruited speaker and player are both in the same new OMT in local contact, including a vehicle crossing. Allow staggered crossings. Commit one reveal against the reservation, remove the follower entry with `game::remove_npc_follower`, and restore the original faction with `npc::set_fac`. Close outstanding delivery without a failed-delivery penalty. Earlier transfers stand.
 
 - [ ] 🔴 R-RADIO-BANDIT — Use the regular handoff while the speaker maintains cover, then reveal the robbery.
   - An accepted bandit offer uses the same public mission, terms and first physical handoff as a traveler. The speaker can be disappointed by an empty handoff and still accept recruitment. At reveal, recheck `live_bandit_shakedown_speaker_readiness` and admit the speaker to the native demand when they can speak. In-flight crew can continue to their colleague.

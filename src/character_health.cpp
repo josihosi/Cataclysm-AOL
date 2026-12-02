@@ -481,6 +481,7 @@ void Character::die( map *, Creature *nkiller )
 {
     g->set_critter_died();
     set_all_parts_hp_cur( 0 );
+    cached_dead_state.reset();
     set_killer( nkiller );
     set_time_died( calendar::turn );
     raid_decision_trace::record_confirmed_death( *this, get_killer() );

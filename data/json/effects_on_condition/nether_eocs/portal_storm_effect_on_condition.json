@@ -157,6 +157,7 @@
     "effect": [
       { "math": [ "cause_early_portal_storm = 0" ] },
       { "math": [ "cause_portal_storm = 1" ] },
+      { "math": [ "portal_storm_radio_start = time('now')" ] },
       "next_weather",
       { "math": [ "ps_str = ps_base_str + 1" ] },
       {
@@ -178,6 +179,15 @@
         ]
       },
       { "u_message": "Reality is breaking!", "type": "bad" }
+    ]
+  },
+  {
+    "type": "effect_on_condition",
+    "id": "EOC_PORTAL_STORM_RADIO_ENDING",
+    "effect": [
+      { "give_achievement": "escaped_the_cataclysm" },
+      "u_die",
+      { "u_add_effect": "a_winner_is_u", "duration": "PERMANENT" }
     ]
   },
   {

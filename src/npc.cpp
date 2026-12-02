@@ -86,6 +86,7 @@
 #include "rng.h"
 #include "raid_decision_trace.h"
 #include "radio_meeting_handoff.h"
+#include "radio_meeting_travel.h"
 #include "shop_cons_rate.h"
 #include "skill.h"
 #include "sounds.h"
@@ -2454,7 +2455,7 @@ void npc::on_attacked( const Creature &attacker )
     // without consulting that flag.  Player-allied defenders break the same relationship.
     std::string_view anger_branch = theft_conflict_attack ? "property_conflict" : "none";
     const bool attacked_radio_bandit = player_camp_attacker &&
-                                       radio_meeting::bandit_under_cover( get_avatar(), *this );
+                                       radio_meeting::note_camp_member_attacked( *this );
     if( !is_dead() && ( active_covert_scout || defender_attacked_shakedown || attacked_radio_bandit ) ) {
         anger_branch = attacked_radio_bandit ? "radio_meeting" : "covert_or_shakedown";
         make_angry();
@@ -3712,6 +3713,11 @@ void npc::set_faction_ver( int new_version )
 bool npc::has_faction_relationship( const Character &you,
                                     const npc_factions::relationship flag ) const
 {
+    if( ( flag == npc_factions::relationship::watch_your_back ||
+          flag == npc_factions::relationship::kill_on_sight ) && you.is_npc() &&
+        radio_meeting::camp_members_share_cover( *this, *you.as_npc() ) ) {
+        return flag == npc_factions::relationship::watch_your_back;
+    }
     faction *p_fac = you.get_faction();
     if( !my_fac || !p_fac ) {
         return false;
@@ -4070,6 +4076,7 @@ bool npc::guaranteed_hostile() const
         return true;
     }
     if( radio_meeting::bandit_under_cover( get_avatar(), *this ) ||
+        radio_meeting::camp_member_leaving( get_avatar(), *this ) ||
         has_ecology_covert_noncombat_relationship( get_player_character() ) ) {
         return false;
     }
@@ -4190,7 +4197,8 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
         return Attitude::HOSTILE;
     }
     if( other.is_avatar() ) {
-        if( radio_meeting::bandit_under_cover( *other.as_character(), *this ) ) {
+        if( radio_meeting::bandit_under_cover( *other.as_character(), *this ) ||
+            radio_meeting::camp_member_leaving( *other.as_character(), *this ) ) {
             return Attitude::NEUTRAL;
         }
         const bandit_live_world::hostile_operation_player_relationship operation_relationship =
@@ -4205,11 +4213,15 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
     }
     if( other.is_npc() ) {
         const npc &other_npc = *other.as_npc();
+        if( radio_meeting::camp_members_share_cover( *this, other_npc ) ) {
+            return Attitude::FRIENDLY;
+        }
         const bool this_ally = is_player_ally();
         const bool other_ally = other_npc.is_player_ally();
         if( this_ally != other_ally ) {
             const npc &bandit = this_ally ? other_npc : *this;
-            if( radio_meeting::bandit_under_cover( get_avatar(), bandit ) ) {
+            if( radio_meeting::bandit_under_cover( get_avatar(), bandit ) ||
+                radio_meeting::camp_member_leaving( get_avatar(), bandit ) ) {
                 return Attitude::NEUTRAL;
             }
             const character_id bandit_id = this_ally ? other_npc.getID() : getID();
@@ -6070,6 +6082,16 @@ npc_attitude npc::get_attitude() const
 
 void npc::set_attitude( npc_attitude new_attitude )
 {
+    if( new_attitude == NPCATT_KILL && is_guarding() ) {
+        // The guard post belongs to the old duty. Let native combat choose movement.
+        camp_patrol_order_active = false;
+        guard_pos.reset();
+        clear_ai_guard_pos();
+        goal = no_goal_point;
+        omt_path.clear();
+        path.clear();
+        set_mission( NPC_MISSION_NULL );
+    }
     const map &here = get_map();
 
     if( new_attitude == attitude ) {

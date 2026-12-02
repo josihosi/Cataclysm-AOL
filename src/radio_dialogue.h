@@ -34,9 +34,14 @@ struct reply {
     std::optional<radio_memory::update> recap;
 };
 
+struct shared_context {
+    std::optional<radio_memory::turn> latest;
+    std::string reply_to;
+};
+
 std::future<reply> request_reply( npc &speaker,
         const radio_contacts::human_contact &contact, int channel, const std::string &utterance,
-        const std::string &last_spoke );
+        const std::string &last_spoke, const std::optional<shared_context> &shared = std::nullopt );
 std::future<reply> request_meeting( npc &speaker, meeting_request meeting,
                                    const std::string &previous_offer );
 void resolve_meeting_reply( reply &result );

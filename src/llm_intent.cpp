@@ -2569,7 +2569,8 @@ std::string radio_weather( const npc &speaker )
 }
 
 std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, int channel,
-                                const std::string &utterance, const radio_contacts::overmap_sketch &sketch )
+                                const std::string &utterance, const radio_contacts::overmap_sketch &sketch,
+                                const std::string &known_caller )
 {
     constexpr const char *conversation_file = "radio/conversation.txt";
     constexpr const char *traveler_file = "radio/traveler.txt";
@@ -2641,7 +2642,7 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
     }
     return llm_prompt_templates::render( common, {
         { "{{channel}}", std::to_string( channel ) },
-        { "{{known_caller}}", "unknown caller" },
+        { "{{known_caller}}", known_caller.empty() ? "unknown caller" : sanitize_text( known_caller ) },
         { "{{has_utterance}}", has_utterance ? "true" : "false" },
         { "{{utterance}}", "" },
         { "{{audible_address_line}}", "" },
@@ -5329,11 +5330,13 @@ tripoint_abs_ms resolve_move_target_for_test( const tripoint_abs_ms &origin,
 
 std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
         const radio_contacts::human_contact &contact, int channel, const std::string &utterance,
-        const std::string &last_spoke )
+        const std::string &last_spoke, const std::optional<shared_context> &shared )
 {
     const std::string key = radio_memory::key_for( contact, get_avatar().getID() );
     radio_memory::context memory = radio_memory::prepare( key );
-    radio_memory::append( key, true, utterance );
+    if( !shared ) {
+        radio_memory::append( key, true, utterance );
+    }
     if( !llm_intent::enabled() ) {
         return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
     }
@@ -5341,17 +5344,53 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
     // regions intersecting the speaker's 40-OMT sketch on the first human radio transmission.
     // Measure the first-reply delay and keep scanning passive and the player's map unrevealed.
     radio_contacts::overmap_sketch sketch = radio_contacts::familiar_overmap( speaker.pos_abs_omt() );
-    std::string prompt = build_radio_prompt( speaker, contact.role, channel, utterance, sketch );
+    const std::string player_line = shared ?
+                                    ( shared->latest && shared->latest->from_player ? shared->latest->text : "" ) :
+                                    utterance;
+    std::string prompt = build_radio_prompt( speaker, contact.role, channel, player_line, sketch,
+                         radio_memory::known_name( key, "player" ) );
     if( prompt.empty() ) {
         return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
     }
     if( !last_spoke.empty() ) {
         prompt += "\n\n" + last_spoke;
     }
+    if( shared ) {
+        prompt += "\n\nSeveral people share this channel. The conversation records the voices you "
+                  "actually heard. Answer only what you heard. Another person's promise is theirs. "
+                  "You can talk to other voices. To address someone by name, start with their name "
+                  "and a comma. Use a name learned on air. Start with Caller, if you want to address "
+                  "the player and have not heard their name. Only use the private meeting command "
+                  "for an offer to the player.\n";
+        if( shared->latest ) {
+            const auto &air = shared->latest->air;
+            prompt += "Latest speaker: " + sanitize_text( air.speaker_name.empty() ?
+                      ( shared->latest->from_player ? "the caller" : "an unknown voice" ) : air.speaker_name );
+            if( air.addressee == key ) {
+                prompt += " (addressed you)";
+            } else if( !air.addressee.empty() ) {
+                prompt += " (addressed " + sanitize_text( air.addressee_name.empty() ?
+                          "another listener" : air.addressee_name ) + ')';
+            }
+            prompt += ".\n";
+        }
+        if( !shared->reply_to.empty() ) {
+            prompt += "If you reply to the current exchange, the default addressee is " +
+                      sanitize_text( shared->reply_to ) + ".\n";
+        }
+    }
 
     std::vector<std::pair<std::string, std::string>> messages;
     messages.emplace_back( "system", std::move( prompt ) );
+    const auto add_message = [&]( const std::string &role, const std::string &text ) {
+        if( shared && messages.back().first == role ) {
+            messages.back().second += '\n' + text;
+        } else {
+            messages.emplace_back( role, text );
+        }
+    };
     bool has_meeting_events = false;
+    std::string last_player_offer;
     for( const radio_memory::turn &previous : memory.recent ) {
         if( previous.meeting_event ) {
             if( !has_meeting_events ) {
@@ -5359,14 +5398,25 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
                 has_meeting_events = true;
             }
             messages.front().second += "\n*" + sanitize_text( previous.text ) + "*";
-        } else if( previous.from_player || messages.size() > 1 ) {
-            messages.emplace_back( previous.from_player ? "user" : "assistant",
-                                   sanitize_text( previous.text ) );
+        } else {
+            const bool own = previous.air.speaker.empty() ? !previous.from_player :
+                             previous.air.speaker == key;
+            if( !own || messages.size() > 1 ) {
+                add_message( own ? "assistant" : "user", sanitize_text( !own && !previous.air.speaker.empty() ?
+                             radio_memory::heard_line( previous ) : previous.text ) );
+            }
+            if( previous.from_player && ( previous.air.addressee.empty() || previous.air.addressee == key ) ) {
+                last_player_offer = previous.text;
+            }
         }
     }
-    messages.emplace_back( "user", sanitize_text( utterance ) );
+    if( !shared ) {
+        add_message( "user", sanitize_text( utterance ) );
+    } else if( !shared->latest || messages.back().first != "user" ) {
+        add_message( "user", "[Your turn on the radio. Speak in character.]" );
+    }
     return get_manager().enqueue_radio_reply( speaker, std::move( messages ), std::move( sketch ),
-            utterance, std::nullopt, std::move( memory ) );
+            shared ? last_player_offer : utterance, std::nullopt, std::move( memory ) );
 }
 
 std::future<radio_dialogue::reply> radio_dialogue::request_meeting( npc &speaker,

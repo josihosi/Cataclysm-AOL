@@ -3340,8 +3340,10 @@ bool live_bandit_consume_explicit_fight( bandit_live_world::site_record &site,
 
 live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
     const bandit_live_world::site_record &site,
-    const bandit_live_world::shakedown_surface &surface )
+    const bandit_live_world::shakedown_surface &surface, const npc *radio_speaker = nullptr )
 {
+    const bool allows_payment = !radio_speaker || bandit_live_world::profile_for_site_kind(
+                                    site.site_kind ) != bandit_live_world::hostile_site_profile::cannibal_camp;
     semantic_surface_manager *const semantic_manager = active_semantic_surface_manager();
     std::optional<live_bandit_shakedown_response> semantic_response;
     std::optional<semantic_surface_scope> semantic_scope;
@@ -3351,24 +3353,28 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
                                    << " manager=present opening=" << surface.opening_id;
         const std::map<std::string, std::string> semantic_payload = {
             { "opening", surface.opening_id },
-            { "responses", "pay/fight" },
-            { "payment_surface", "npc_trade_ui" },
-            { "operation_id", site.active_hostile_operation.reservation.activity_id },
+            { "responses", allows_payment ? "pay/fight" : "fight" },
+            { "payment_surface", !allows_payment ? "none" : radio_speaker ? "surrender" : "npc_trade_ui" },
+            { "operation_id", radio_speaker ? std::to_string( site.radio_outing->mission_uid ) :
+              site.active_hostile_operation.reservation.activity_id },
             { "generation", std::to_string( site.active_hostile_operation.reservation.generation ) },
-            { "receiver_id", std::to_string( site.active_hostile_operation.shakedown_receiver_id.get_value() ) },
-            { "receiver_is_avatar", site.active_hostile_operation.shakedown_receiver_is_avatar ? "true" : "false" },
+            { "receiver_id", std::to_string( radio_speaker ? get_avatar().getID().get_value() :
+                                            site.active_hostile_operation.shakedown_receiver_id.get_value() ) },
+            { "receiver_is_avatar", radio_speaker ||
+               site.active_hostile_operation.shakedown_receiver_is_avatar ? "true" : "false" },
             {
                 "camp_response", site.active_hostile_operation.shakedown_contact_established &&
                 !site.active_hostile_operation.shakedown_receiver_is_avatar ? "true" : "false"
             },
         };
-        const std::vector<semantic_action_descriptor> semantic_actions = {
-            { "shakedown.pay", "", _( "Pay." ), true },
-            { "shakedown.fight", "", _( "Fight." ), true },
-        };
-        const semantic_action_consumer semantic_consumer = [ &semantic_response ](
+        std::vector<semantic_action_descriptor> semantic_actions;
+        if( allows_payment ) {
+            semantic_actions.push_back( { "shakedown.pay", "", _( "Pay." ), true } );
+        }
+        semantic_actions.push_back( { "shakedown.fight", "", _( "Fight." ), true } );
+        const semantic_action_consumer semantic_consumer = [ &semantic_response, allows_payment ](
         const semantic_action_request & request ) {
-            if( request.action_id == "shakedown.pay" ) {
+            if( allows_payment && request.action_id == "shakedown.pay" ) {
                 semantic_response = live_bandit_shakedown_response::pay;
             } else if( request.action_id == "shakedown.fight" ) {
                 semantic_response = live_bandit_shakedown_response::fight;
@@ -3380,17 +3386,21 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
         semantic_scope.emplace( *semantic_manager, "shakedown_demand", "Bandit demand",
                                 semantic_payload, semantic_actions, semantic_consumer );
         DebugLog( D_INFO, DC_ALL ) << "openclaw_harness_shakedown_semantic: event=scope_published"
-                                   << " owner=shakedown_demand actions=shakedown.pay,shakedown.fight";
+                                   << " owner=shakedown_demand actions="
+                                   << ( allows_payment ? "shakedown.pay," : "" ) << "shakedown.fight";
     } else {
         DebugLog( D_INFO, DC_ALL ) << "openclaw_harness_shakedown_semantic: event=scope_absent"
                                    << " run_active=" << ( openclaw_harness_semantic_session_active() ? "true" : "false" );
     }
     dialogue_window d_win;
     d_win.is_not_conversation = true;
-    const std::pair<std::string, nc_color> speaker = live_bandit_shakedown_speaker( site );
+    const std::pair<std::string, nc_color> speaker = radio_speaker ?
+            std::make_pair( radio_speaker->disp_name(), radio_speaker->basic_symbol_color() ) :
+            live_bandit_shakedown_speaker( site );
     d_win.add_to_history( surface.bark, speaker.first, speaker.second );
-    if( const Character *receiver = live_bandit_shakedown_receiver( site ) ) {
-        if( !receiver->is_avatar() ) {
+    if( !radio_speaker ) {
+        const Character *receiver = live_bandit_shakedown_receiver( site );
+        if( receiver && !receiver->is_avatar() ) {
             const auto camp = overmap_buffer.find_camp(
                                   site.active_hostile_operation.reservation.shared_route.back().xy() );
             d_win.add_to_history( string_format( _( "Camp response for %1$s — threat received by %2$s." ),
@@ -3399,12 +3409,12 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
                                                          site.active_hostile_operation.reservation.shared_route.back().to_string() ),
                                                  receiver->get_name() ) );
         }
+        d_win.add_history_separator();
+        d_win.add_to_history( string_format(
+                                  _( "Reachable goods: %1$d\nDemanded toll: %2$d\nOpening: %3$s" ),
+                                  surface.reachable_goods_value, surface.demanded_value,
+                                  surface.opening_summary ) );
     }
-    d_win.add_history_separator();
-    d_win.add_to_history( string_format(
-                              _( "Reachable goods: %1$d\nDemanded toll: %2$d\nOpening: %3$s" ),
-                              surface.reachable_goods_value, surface.demanded_value,
-                              surface.opening_summary ) );
 
     ui_adaptor ui;
     const auto resize_cb = [&]( ui_adaptor & ui ) {
@@ -3414,7 +3424,9 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
     resize_cb( ui );
 
     std::vector<talk_data> responses;
-    responses.push_back( talk_data{ c_light_green, "p", _( "Pay." ) } );
+    if( allows_payment ) {
+        responses.push_back( talk_data{ c_light_green, "p", _( "Pay." ) } );
+    }
     responses.push_back( talk_data{ c_light_red, "f", _( "Fight." ) } );
     d_win.set_responses( responses );
 
@@ -3447,7 +3459,7 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
         const input_event evt = ctxt.get_raw_input();
         d_win.handle_scrolling( action, ctxt );
         if( action == "CONFIRM" ) {
-            if( d_win.sel_response == 0 ) {
+            if( allows_payment && d_win.sel_response == 0 ) {
                 return live_bandit_shakedown_response::pay;
             }
             return live_bandit_shakedown_response::fight;
@@ -3461,7 +3473,10 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
             switch( evt.get_first_input() ) {
                 case 'p':
                 case 'P':
-                    return live_bandit_shakedown_response::pay;
+                    if( allows_payment ) {
+                        return live_bandit_shakedown_response::pay;
+                    }
+                    break;
                 case 'f':
                 case 'F':
                     return live_bandit_shakedown_response::fight;
@@ -18446,7 +18461,7 @@ bool radio_meeting::confirmed_camp_member_death( const character_id &id )
             to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) );
 }
 
-npc *radio_meeting::take_bandit_hail( avatar &player )
+npc *radio_meeting::take_camp_hail( avatar &player )
 {
     using namespace bandit_live_world;
     constexpr int talking_range = 6; // Same range as npc::address_player.
@@ -18454,68 +18469,128 @@ npc *radio_meeting::take_bandit_hail( avatar &player )
                                    !player.is_deaf();
     const map &here = get_map();
     const int now = to_turn<int>( calendar::turn );
+    const auto can_hail = [&]( const npc &who ) {
+        return player_can_listen && who.is_active() && who.posz() == player.posz() &&
+               rl_dist( player.pos_abs(), who.pos_abs() ) <= talking_range &&
+               player.sees_without_clairvoyance( here, who ) &&
+               live_bandit_shakedown_speaker_ready( who ) &&
+               sounds::can_hear_local_sound( player, who.pos_bub(), who.get_shout_volume() );
+    };
     for( const site_record &site : overmap_buffer.global_state.bandit_live_world.sites ) {
-        if( !site.radio_outing || profile_for_site_kind( site.site_kind ) != hostile_site_profile::camp_style ) {
+        if( !site.radio_outing || !uses_camp_reveal( site ) ) {
             continue;
         }
         const radio_camp_outing &outing = *site.radio_outing;
         const int deadline = outing.departure_turn >= 0 ? outing.departure_turn :
                              outing.arrival_deadline_turn;
-        if( outing.returning || outing.members.size() < 2 || ( deadline >= 0 && now >= deadline ) ) {
+        if( outing.returning || outing.members.size() < 2 || camp_combat_active( outing.mission_uid ) ||
+            ( deadline >= 0 && now >= deadline ) ) {
             continue;
         }
-        const mission *quest = mission::find( outing.mission_uid, true );
+        mission *quest = mission::find( outing.mission_uid, true );
         if( !quest || !quest->get_radio_meeting() ||
             quest->get_assigned_player_id() != player.getID() ||
             quest->get_npc_id() != outing.members.front() ) {
             continue;
         }
-        npc *speaker = g->find_npc( outing.members.front() );
-        if( !speaker || !speaker->is_active() || speaker->is_dead_state() || speaker->is_enemy() ||
-            bandit_hail_claimed( *speaker, outing.mission_uid ) ) {
+        const auto speaker = overmap_buffer.find_npc( outing.members.front() );
+        if( !speaker || speaker->is_dead_state() || speaker->is_enemy() ||
+            bandit_hail_claimed( *speaker, outing.mission_uid ) ||
+            ( !outing.split && !quest->in_progress() ) ) {
             continue;
         }
-        if( outing.split ) {
-            if( !bandit_regrouping( *speaker, outing.mission_uid ) ) {
+        const bool regrouping = outing.split && bandit_regrouping( *speaker, outing.mission_uid );
+        const bool can_speaker_hail = can_hail( *speaker );
+        const bool bandits = profile_for_site_kind( site.site_kind ) == hostile_site_profile::camp_style;
+        const bool lookout_can_intercept = bandits && outing.split && player_can_listen &&
+                                          ( !regrouping || !can_speaker_hail );
+        bool support_visible = false;
+        npc *intercepting_lookout = nullptr;
+        for( auto member = std::next( outing.members.begin() ); member != outing.members.end(); ++member ) {
+            const auto *record = site.find_member( *member );
+            if( record && record->state == member_state::dead ) {
                 continue;
             }
-            bool reunited = true;
-            bool surviving_crew = false;
-            for( auto member = std::next( outing.members.begin() ); member != outing.members.end(); ++member ) {
-                const auto *record = site.find_member( *member );
-                if( record && record->state == member_state::dead ) {
-                    continue;
+            npc *crew = g->find_npc( *member );
+            if( !crew || !crew->is_active() || crew->is_dead_state() || crew->is_enemy() ) {
+                continue;
+            }
+            if( lookout_can_intercept && crew->posz() == player.posz() &&
+                live_bandit_shakedown_speaker_ready( *crew ) && crew->sees( here, player ) ) {
+                if( can_hail( *crew ) ) {
+                    if( !intercepting_lookout ) {
+                        intercepting_lookout = crew;
+                    }
+                } else if( rl_dist( player.pos_abs(), crew->pos_abs() ) > talking_range ) {
+                    close_in_for_robbery( *crew, player );
                 }
-                surviving_crew = true;
-                npc *crew = g->find_npc( *member );
-                if( !crew || !bring_bandit_to_speaker( *crew, *speaker ) ) {
-                    reunited = false;
-                }
-            }
-            if( !reunited || !surviving_crew ) {
                 continue;
             }
-        } else {
-            if( !quest->in_progress() || outing.members.size() != 2 ) {
-                continue;
-            }
-            const npc *lookout = g->find_npc( outing.members.back() );
-            if( !lookout || !lookout->is_active() || lookout->is_dead_state() ||
-                lookout->posz() != player.posz() || !player.sees_without_clairvoyance( here, *lookout ) ) {
-                continue;
+            if( ( !outing.split || ( regrouping && bring_bandit_to_speaker( *crew, *speaker ) ) ) &&
+                !support_visible && crew->posz() == player.posz() ) {
+                support_visible = player.sees_without_clairvoyance( here, *crew );
             }
         }
-        if( !player_can_listen || speaker->posz() != player.posz() ||
-            rl_dist( player.pos_abs(), speaker->pos_abs() ) > talking_range ||
-            !player.sees_without_clairvoyance( here, *speaker ) ||
-            !live_bandit_shakedown_speaker_ready( *speaker ) ||
-            !sounds::can_hear_local_sound( player, speaker->pos_bub(), speaker->get_shout_volume() ) ) {
+        npc *collector = can_speaker_hail && ( support_visible ||
+                         ( regrouping && bandit_crossed_with_player( player, *speaker ) ) ) ?
+                         speaker.get() : intercepting_lookout;
+        if( !collector ) {
             continue;
         }
-        claim_bandit_hail( *speaker, outing.mission_uid );
-        return speaker;
+        reveal_camp_speaker( *speaker, *quest );
+        if( collector != speaker.get() ) {
+            reveal_camp_speaker( *collector, *quest );
+        }
+        if( !bandits ) {
+            settle_camp_reveal( player, *speaker, false );
+        }
+        return collector;
     }
     return nullptr;
+}
+
+void radio_meeting::prompt_camp_reveal( avatar &player, npc &speaker )
+{
+    const auto &sites = overmap_buffer.global_state.bandit_live_world.sites;
+    const auto site = std::find_if( sites.begin(), sites.end(), [&]( const auto & camp ) {
+        return camp.radio_outing && std::find( camp.radio_outing->members.begin(),
+               camp.radio_outing->members.end(), speaker.getID() ) != camp.radio_outing->members.end() &&
+               bandit_hail_claimed( speaker, camp.radio_outing->mission_uid );
+    } );
+    if( site == sites.end() ) {
+        return;
+    }
+    if( player.activity && player.activity.is_interruptible() ) {
+        player.cancel_activity();
+        g->wait_popup_reset();
+    }
+    bandit_live_world::shakedown_surface demand;
+    if( bandit_live_world::profile_for_site_kind( site->site_kind ) ==
+        bandit_live_world::hostile_site_profile::cannibal_camp ) {
+        demand.opening_id = "radio_cannibal_ambush";
+        demand.bark = _( "You can put the bag down.  We came for you." );
+        query_live_bandit_shakedown_dialogue( *site, demand, &speaker );
+        return;
+    }
+    remember_arrival_vehicle( player );
+    demand.opening_id = "radio_robbery";
+    demand.bark = bandit_robbery_vehicle( player, speaker ) ?
+                  _( "Clothes, weapons, pack, and everything in the vehicle you brought.  Hand it all over and you can walk." ) :
+                  _( "Clothes, weapons, pack.  Hand over everything you've got and you can walk." );
+    while( true ) {
+        const auto response = query_live_bandit_shakedown_dialogue( *site, demand, &speaker );
+        const bool pay = response == live_bandit_shakedown_response::pay;
+        if( settle_camp_reveal( player, speaker, pay ) ) {
+            if( pay ) {
+                add_msg( m_bad, _( "You surrender your belongings.  The bandits let you go." ) );
+            }
+            return;
+        }
+        if( !pay ) {
+            return;
+        }
+        popup( _( "The bandits couldn't take your things.  Nothing changed hands." ) );
+    }
 }
 
 int radio_contacts::materialize_camp_members( const std::string &site_id, int count )
@@ -27861,6 +27936,7 @@ bool game::do_turn()
                 }
 
                 openclaw_harness_trace_activity_driver( "handle_action_enter", u );
+                radio_meeting::remember_arrival_vehicle( u );
                 turn_trace.input_begin();
                 const bool handle_action_returned = handle_action();
                 turn_trace.input_end();
@@ -27992,9 +28068,10 @@ bool game::do_turn()
         monmove();
     }
     if( uquit == QUIT_NO ) {
-        if( npc *speaker = radio_meeting::take_bandit_hail( u ) ) {
-            u.talk_to( get_talker_for( *speaker ), false, false, false, "TALK_RADIO_BANDIT_HAIL" );
+        if( npc *speaker = radio_meeting::take_camp_hail( u ) ) {
+            radio_meeting::prompt_camp_reveal( u, *speaker );
         }
+        radio_meeting::service_camp_combat( u );
     }
     note_live_bandit_local_turn_sight_avoid();
     // One-shot sounds are observed without waking the entire overmap update.

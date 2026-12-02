@@ -18,6 +18,10 @@
 #include "json.h"
 #include "overmapbuffer.h"
 #include "visitable.h"
+#include "vehicle.h"
+#include "vehicle_selector.h"
+#include "veh_type.h"
+#include "vpart_position.h"
 #include <sstream>
 #include <tuple>
 #include "character.h"
@@ -493,11 +497,12 @@ bool npc_trading::trade_to_stash( npc &np, Character &payer, const tripoint_abs_
     }
 }
 
-bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
+static bool complete_stash_transfer( npc &np, Character &payer,
         trade_ui::trade_result_t &result, const tripoint_abs_omt &home,
         const int nearby_item_radius, const int nearby_ally_radius, const int nearby_z_radius,
-        stash_trade_failure *failure )
+        npc_trading::stash_trade_failure *failure, const bool robbery )
 {
+    using namespace npc_trading;
     if( failure ) {
         *failure = stash_trade_failure::source;
     }
@@ -533,7 +538,7 @@ bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
              &result.items_you, &result.items_trader
          } ) {
         for( const auto &entry : *selection ) {
-            if( !entry.first || entry.second <= 0 ||
+            if( !entry.first || ( !robbery && entry.second <= 0 ) ||
                 ( entry.first->count_by_charges() ? entry.second > entry.first->charges : entry.second != 1 ) ) {
                 return false;
             }
@@ -553,23 +558,26 @@ bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
         }
     }
 
-    const auto payer_sources = encounter_trade_items( payer, np, nearby_item_radius,
-                               nearby_ally_radius, nearby_z_radius );
-    const auto trader_sources = encounter_trade_items( np, payer, np.is_player_ally() ? -1 : 1, 0, 0,
-                                false );
-    const auto eligible = []( const trade_selector::select_t &selected,
-    const std::vector<item_location> &current ) {
-        return std::all_of( selected.begin(), selected.end(), [&]( const auto & entry ) {
-            return std::find( current.begin(), current.end(), entry.first ) != current.end();
-        } );
-    };
-    if( !eligible( result.items_you, payer_sources ) ||
-        !eligible( result.items_trader, trader_sources ) ) {
-        return false;
+    if( !robbery ) {
+        const auto payer_sources = encounter_trade_items( payer, np, nearby_item_radius,
+                                   nearby_ally_radius, nearby_z_radius );
+        const auto trader_sources = encounter_trade_items( np, payer, np.is_player_ally() ? -1 : 1, 0, 0,
+                                    false );
+        const auto eligible = []( const trade_selector::select_t &selected,
+        const std::vector<item_location> &current ) {
+            return std::all_of( selected.begin(), selected.end(), [&]( const auto & entry ) {
+                return std::find( current.begin(), current.end(), entry.first ) != current.end();
+            } );
+        };
+        if( !eligible( result.items_you, payer_sources ) ||
+            !eligible( result.items_trader, trader_sources ) ) {
+            return false;
+        }
     }
     // Capture observable source/actor facts while every original location and
     // owner still exists. No accusation or relationship change occurs yet.
-    const auto witnesses = observe_property_transfer( np, payer, result.items_you, site );
+    const auto witnesses = robbery ? std::vector<witnessed_transfer>{} :
+                           observe_property_transfer( np, payer, result.items_you, site );
     if( failure ) {
         *failure = stash_trade_failure::storage;
     }
@@ -657,7 +665,9 @@ bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
     // is placed; failed insertion removes only these objects, never old stock.
     std::vector<std::pair<tripoint_bub_ms, item *>> placed;
     for( deposit &entry : deposits ) {
-        item &added = stash.add_item( entry.position, std::move( entry.goods ) );
+        item &added = robbery ?
+                      stash.add_item_without_processing( entry.position, std::move( entry.goods ) ) :
+                      stash.add_item( entry.position, std::move( entry.goods ) );
         if( added.is_null() ) {
             for( const auto &prior : placed ) {
                 stash.i_rem( prior.first, prior.second );
@@ -688,7 +698,12 @@ bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
             }
         }
     }
+    auto deposited = placed.begin();
     for( auto &entry : result.items_you ) {
+        if( robbery ) {
+            deposited->second->take_physical_identity( *entry.first );
+            ++deposited;
+        }
         if( entry.first->count_by_charges() && entry.second < entry.first->charges ) {
             entry.first->charges -= entry.second;
             entry.first.on_contents_changed();
@@ -698,7 +713,7 @@ bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
     }
     result.items_you.clear(); // No collector inventory copy in complete_trade.
     // Keep the ordinary other-side transfer, bank/debt and speech bookkeeping.
-    const bool completed = complete_trade( np, payer, result );
+    const bool completed = robbery || complete_trade( np, payer, result );
     stash.save();
     if( completed ) {
         for( const auto &observed : witnesses ) {
@@ -716,6 +731,49 @@ bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
         *failure = stash_trade_failure::none;
     }
     return completed;
+}
+
+bool npc_trading::complete_trade_to_stash( npc &np, Character &payer,
+        trade_ui::trade_result_t &result, const tripoint_abs_omt &home,
+        const int nearby_item_radius, const int nearby_ally_radius, const int nearby_z_radius,
+        stash_trade_failure *failure )
+{
+    return complete_stash_transfer( np, payer, result, home, nearby_item_radius, nearby_ally_radius,
+                                    nearby_z_radius, failure, false );
+}
+
+bool npc_trading::complete_robbery_to_stash( npc &robber, Character &payer, vehicle *arrival_vehicle,
+        const tripoint_abs_omt &home )
+{
+    trade_ui::trade_result_t result;
+    result.traded = true;
+    const auto add = [&]( item_location location ) {
+        const int quantity = location->count_by_charges() ? location->charges : 1;
+        result.items_you.emplace_back( std::move( location ), quantity );
+    };
+    const auto pseudo_items = payer.get_pseudo_items();
+    payer.visit_items( [&]( item *goods, item *parent ) {
+        if( std::find( pseudo_items.begin(), pseudo_items.end(), goods ) != pseudo_items.end() ) {
+            return VisitResponse::SKIP;
+        }
+        if( !goods->is_irremovable() && payer.can_drop( *goods ).success() ) {
+            add( parent ? item_location( item_location( payer, parent ), goods ) :
+                 item_location( payer, goods ) );
+            return VisitResponse::SKIP;
+        }
+        return VisitResponse::NEXT;
+    } );
+    if( arrival_vehicle ) {
+        for( const vpart_reference &part : arrival_vehicle->get_all_parts() ) {
+            if( part.info().has_flag( VPFLAG_CARGO ) ) {
+                for( item &goods : arrival_vehicle->get_items( part.part() ) ) {
+                    add( item_location( vehicle_cursor( *arrival_vehicle, part.part_index() ), &goods ) );
+                }
+            }
+        }
+    }
+    return result.items_you.empty() ||
+           complete_stash_transfer( robber, payer, result, home, 0, 0, 0, nullptr, true );
 }
 
 bool npc_trading::complete_trade( npc &np, Character &player_character,

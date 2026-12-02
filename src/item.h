@@ -247,6 +247,8 @@ class item : public visitable
         const item_uid &uid() const {
             return uid_;
         }
+        // Keep the original identities when a staged full-item transfer commits.
+        void take_physical_identity( item &source );
 
         /**
          * Filter converting this instance to another type preserving all other aspects

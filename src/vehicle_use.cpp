@@ -56,6 +56,7 @@
 #include "units.h"
 #include "value_ptr.h"
 #include "veh_interact.h"
+#include "radio_ui.h"
 #include "veh_type.h"
 #include "veh_utils.h"
 #include "vehicle_selector.h"
@@ -308,6 +309,12 @@ static void add_electronic_toggle( map &here, vehicle &veh, veh_menu &menu, cons
 
 void vehicle::build_electronics_menu( map &here, veh_menu &menu )
 {
+    if( has_part( "VOICE_TRANSCEIVER" ) ) {
+        menu.add( _( "Scan radio channels" ) )
+        .enable( fuel_left( here, fuel_type_battery ) )
+        .on_submit( [] { radio_ui::scan_channels( get_avatar() ); } );
+    }
+
     if( has_part( "DOOR_MOTOR" ) ) {
         menu.add( _( "Control doors and curtains" ) )
         .hotkey( "TOGGLE_DOORS" )

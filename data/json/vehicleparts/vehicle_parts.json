@@ -2352,6 +2352,16 @@
   },
   {
     "type": "vehicle_part",
+    "id": "voice_transceiver",
+    "copy-from": "stereo",
+    "name": "mounted two-way radio",
+    "item": "two_way_radio",
+    "description": "A two-way radio wired to the vehicle battery.",
+    "epower": "0 W",
+    "flags": [ "VOICE_TRANSCEIVER", "SIMPLE_PART" ]
+  },
+  {
+    "type": "vehicle_part",
     "id": "chimes",
     "categories": [ "other" ],
     "color": "red",

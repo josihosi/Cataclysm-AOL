@@ -7,8 +7,16 @@
 #include "memory_fast.h"
 
 class avatar;
+class Character;
 class character_id;
+class mission;
 class npc;
+class vehicle;
+
+namespace bandit_live_world
+{
+struct site_record;
+}
 
 namespace radio_meeting
 {
@@ -19,10 +27,22 @@ bool has_camp_order( const npc &who );
 bool handle_camp_arrival( npc &who );
 bool bandit_regrouping( const npc &speaker, int mission_uid );
 bool bandit_hail_claimed( const npc &speaker, int mission_uid );
-void claim_bandit_hail( npc &speaker, int mission_uid );
+bool bandit_crossed_with_player( const avatar &player, const npc &speaker );
+bool uses_camp_reveal( const bandit_live_world::site_record &site );
+void reveal_camp_speaker( npc &speaker, mission &quest );
 bool bring_bandit_to_speaker( npc &who, const npc &speaker );
+void close_in_for_robbery( npc &lookout, const avatar &player );
 // Returns the loaded speaker and claims this rendezvous's one automatic hail.
-npc *take_bandit_hail( avatar &player );
+npc *take_camp_hail( avatar &player );
+void prompt_camp_reveal( avatar &player, npc &speaker );
+void remember_arrival_vehicle( avatar &player );
+vehicle *bandit_robbery_vehicle( const avatar &player, const npc &speaker );
+bool settle_camp_reveal( avatar &player, npc &speaker, bool pay );
+bool camp_combat_active( int mission_uid );
+bool camp_member_leaving( const Character &player, const npc &who );
+bool camp_members_share_cover( const npc &first, const npc &second );
+bool note_camp_member_attacked( npc &who );
+void service_camp_combat( avatar &player );
 void service_camp_outings();
 void append_travel_candidates( const avatar &player, std::vector<shared_ptr_fast<npc>> &candidates );
 bool confirmed_camp_member_death( const character_id &id );

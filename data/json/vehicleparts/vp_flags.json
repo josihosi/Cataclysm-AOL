@@ -615,6 +615,10 @@
     "type": "json_flag"
   },
   {
+    "id": "VOICE_TRANSCEIVER",
+    "type": "json_flag"
+  },
+  {
     "id": "TRACK",
     "type": "json_flag"
   },

@@ -2736,11 +2736,13 @@ void npc::regen_ai_cache()
                ai_cache.danger_assessment > NPC_DANGER_VERY_LOW ) {
         warn_about( "general_danger" );
     }
-    // Non-allied NPCs with a completed mission should move to the player
+    // Non-allied NPCs with a completed mission should move to the player,
+    // unless they are already leaving a settled radio encounter.
     if( !is_player_ally() && !is_stationary( true ) ) {
         Character &player_character = get_player_character();
         for( ::mission *miss : chatbin.missions_assigned ) {
-            if( miss->is_complete( getID() ) ) {
+            if( miss->is_complete( getID() ) &&
+                !radio_meeting::camp_member_leaving( player_character, *this ) ) {
                 // unless the player found an item and already told the NPC he wanted to
                 // keep it
                 const mission_goal &mgoal = miss->get_type().goal;

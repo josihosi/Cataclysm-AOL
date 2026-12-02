@@ -24,6 +24,7 @@ struct conversation {
     uint64_t next_sequence = 1;
     std::string recap;
     std::vector<turn> turns;
+    std::map<std::string, std::string> names;
     time_point last_reply = calendar::before_time_starts;
     int last_channel = 0;
 
@@ -33,6 +34,9 @@ struct conversation {
         json.member( "next_sequence", next_sequence );
         json.member( "recap", recap );
         json.member( "turns", turns );
+        if( !names.empty() ) {
+            json.member( "names", names );
+        }
         if( last_channel > 0 ) {
             json.member( "last_reply", last_reply );
             json.member( "last_channel", last_channel );
@@ -46,6 +50,7 @@ struct conversation {
         entry.read( "next_sequence", next_sequence );
         entry.read( "recap", recap );
         entry.read( "turns", turns );
+        entry.read( "names", names );
         entry.read( "last_reply", last_reply );
         entry.read( "last_channel", last_channel );
     }
@@ -57,7 +62,7 @@ uint64_t world_revision = 0;
 std::size_t turn_bytes( const turn &line )
 {
     // Include room for a speaker label even when the transmission is one character.
-    return line.text.size() + 12;
+    return line.text.size() + line.air.speaker_name.size() + line.air.addressee_name.size() + 12;
 }
 
 } // namespace
@@ -71,6 +76,12 @@ void turn::serialize( JsonOut &json ) const
     if( meeting_event ) {
         json.member( "meeting_event", true );
     }
+    if( !air.speaker.empty() ) {
+        json.member( "speaker", air.speaker );
+        json.member( "addressee", air.addressee );
+        json.member( "speaker_name", air.speaker_name );
+        json.member( "addressee_name", air.addressee_name );
+    }
     json.end_object();
 }
 
@@ -81,6 +92,10 @@ void turn::deserialize( const JsonValue &json )
     line.read( "from_player", from_player );
     line.read( "text", text );
     line.read( "meeting_event", meeting_event );
+    line.read( "speaker", air.speaker );
+    line.read( "addressee", air.addressee );
+    line.read( "speaker_name", air.speaker_name );
+    line.read( "addressee_name", air.addressee_name );
 }
 
 std::string key_for( const radio_contacts::human_contact &contact, character_id caller )
@@ -97,10 +112,11 @@ std::string key_for( const radio_contacts::human_contact &contact, character_id 
 }
 
 static void append_line( const std::string &key, bool from_player, const std::string &text,
-                         int channel, bool meeting_event )
+                         int channel, bool meeting_event, const air_identity &air = {} )
 {
-    const bool answered = !from_player && channel >= 1 && channel <= radio_contacts::channel_count;
-    const bool fits = text.size() <= max_raw_bytes - 12;
+    const bool answered = !from_player && ( air.speaker.empty() || air.speaker == key ) &&
+                          channel >= 1 && channel <= radio_contacts::channel_count;
+    const bool fits = text.size() + air.speaker_name.size() + air.addressee_name.size() <= max_raw_bytes - 12;
     if( key.empty() || text.empty() || ( !fits && !answered ) ) {
         return;
     }
@@ -112,7 +128,7 @@ static void append_line( const std::string &key, bool from_player, const std::st
     if( !fits ) {
         return;
     }
-    record.turns.push_back( { record.next_sequence++, from_player, text, meeting_event } );
+    record.turns.push_back( { record.next_sequence++, from_player, text, meeting_event, air } );
     std::size_t bytes = 0;
     auto keep = record.turns.end();
     while( keep != record.turns.begin() && bytes + turn_bytes( *( keep - 1 ) ) <= max_raw_bytes ) {
@@ -124,6 +140,40 @@ static void append_line( const std::string &key, bool from_player, const std::st
 void append( const std::string &key, bool from_player, const std::string &text, int channel )
 {
     append_line( key, from_player, text, channel, false );
+}
+
+void append_heard( const std::string &key, const air_identity &air, const std::string &text,
+                   int channel )
+{
+    append_line( key, air.speaker == "player", text, channel, false, air );
+    if( !key.empty() && !air.speaker.empty() && !air.speaker_name.empty() ) {
+        conversations[key].names[air.speaker] = air.speaker_name;
+    }
+}
+
+std::string known_name( const std::string &listener, const std::string &identity )
+{
+    const auto heard = conversations.find( listener );
+    if( heard == conversations.end() ) {
+        return {};
+    }
+    const auto name = heard->second.names.find( identity );
+    return name == heard->second.names.end() ? std::string() : name->second;
+}
+
+std::string heard_line( const turn &line )
+{
+    if( line.air.speaker.empty() ) {
+        return std::string( line.from_player ? "Caller: " : "Radio contact: " ) + line.text;
+    }
+    std::string label = line.air.speaker_name.empty() ?
+                        ( line.from_player ? "Caller" : "Unknown voice" ) : line.air.speaker_name;
+    if( !line.air.addressee_name.empty() ) {
+        label += " to " + line.air.addressee_name;
+    } else if( line.air.addressee == "player" ) {
+        label += " to the caller";
+    }
+    return label + ": " + line.text;
 }
 
 void append_meeting_event( const std::string &key, const std::string &text )
@@ -170,16 +220,15 @@ context prepare( const std::string &key )
         result.recent = record.turns;
         return result;
     }
-    while( split != record.turns.end() && !split->from_player && !split->meeting_event ) {
+    while( split != record.turns.end() && !split->from_player && !split->meeting_event &&
+           ( split->air.speaker.empty() || split->air.speaker == key ) ) {
         ++split;
     }
     result.recent.assign( split, record.turns.end() );
     if( split != record.turns.begin() ) {
         std::string lines;
         for( auto line = record.turns.begin(); line != split; ++line ) {
-            const char *label = line->meeting_event ? "Meeting event: " :
-                                line->from_player ? "Caller: " : "Radio contact: ";
-            lines += label + line->text + '\n';
+            lines += ( line->meeting_event ? "Meeting event: " + line->text : heard_line( *line ) ) + '\n';
         }
         result.compact = compaction{ key, world_revision, record.through, record.turns.front().sequence,
                                     ( split - 1 )->sequence, std::move( lines ) };

@@ -43,6 +43,20 @@
   },
   {
     "type": "keybinding",
+    "id": "RADIO_CHAT_LISTEN",
+    "category": "RADIO_CHAT",
+    "name": "Listen or break contact",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F4" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "RADIO_CHAT_TRANSMIT",
+    "category": "RADIO_CHAT",
+    "name": "Transmit again",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F5" } ]
+  },
+  {
+    "type": "keybinding",
     "id": "QUIT",
     "category": "RADIO_CHAT",
     "name": "Exit conversation",
