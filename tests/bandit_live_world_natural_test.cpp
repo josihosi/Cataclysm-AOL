@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <set>
 #include <iostream>
 #include <iterator>
@@ -2302,9 +2303,90 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
     CHECK( player.is_armed() );
     CHECK( player.is_wearing( itype_id( "jeans" ) ) );
     CHECK( used->get_items( used_cargo->part() ).size() == 1 );
-    home.ter_set( tripoint_bub_ms( 12, 12, camp.z() ), ter_id( "t_floor" ) );
     first->set_attitude( NPCATT_TALK );
+#if defined(TILES)
+    // Let the production radio caller establish its own harness session.  An
+    // externally bound session would hide a missing owner during activity.
+    const auto env_value = []( const char *name ) -> std::optional<std::string> {
+        const char *value = std::getenv( name );
+        return value ? std::optional<std::string>( value ) : std::nullopt;
+    };
+    const auto set_env = []( const char *name, const std::optional<std::string> &value ) {
+#if defined(_WIN32)
+        _putenv_s( name, value ? value->c_str() : "" );
+#else
+        if( value ) {
+            setenv( name, value->c_str(), 1 );
+        } else {
+            unsetenv( name );
+        }
+#endif
+    };
+    const auto old_run = env_value( "OPENCLAW_HARNESS_RUN_ID" );
+    const auto old_bound = env_value( "OPENCLAW_HARNESS_SEMANTIC_RUN_ID" );
+    const auto old_path = env_value( "OPENCLAW_HARNESS_SEMANTIC_REQUEST_PATH" );
+    static int retry_run_sequence = 0;
+    const std::string run = "radio-failed-surrender-retry-" + std::to_string( ++retry_run_sequence );
+    set_env( "OPENCLAW_HARNESS_RUN_ID", run );
+    set_env( "OPENCLAW_HARNESS_SEMANTIC_RUN_ID", run );
+    set_env( "OPENCLAW_HARNESS_SEMANTIC_REQUEST_PATH", std::nullopt );
+    auto &manager = openclaw_harness_semantic_surface_manager();
+    on_out_of_scope restore_semantic( [&]() {
+        manager.set_descriptor_observer( {} );
+        set_env( "OPENCLAW_HARNESS_RUN_ID", old_run );
+        set_env( "OPENCLAW_HARNESS_SEMANTIC_RUN_ID", old_bound );
+        set_env( "OPENCLAW_HARNESS_SEMANTIC_REQUEST_PATH", old_path );
+    } );
+    REQUIRE( active_semantic_surface_manager() == nullptr );
+    REQUIRE( manager.stack().empty() );
+    software_render_fixture renderer;
+    REQUIRE( renderer.available() );
+    renderer_recovery_test_support::setup_software_ui();
+    int demands = 0;
+    int failures = 0;
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor &frame ) {
+        CHECK( active_semantic_surface_manager() == &manager );
+        if( frame.kind == "shakedown_demand" ) {
+            ++demands;
+            REQUIRE( demands <= 2 );
+            CHECK( frame.payload.at( "opening" ) == "radio_robbery" );
+            CHECK( frame.payload.at( "payment_surface" ) == "surrender" );
+            REQUIRE( std::any_of( frame.valid_actions.begin(), frame.valid_actions.end(),
+            []( const semantic_action_descriptor & action ) {
+                return action.id == "shakedown.pay" && action.enabled;
+            } ) );
+            if( demands == 2 ) {
+                REQUIRE( failures == 1 );
+                home.ter_set( tripoint_bub_ms( 12, 12, camp.z() ), ter_id( "t_floor" ) );
+            }
+            REQUIRE( manager.submit_request( { frame.run_id, frame.surface_id, frame.frame_id,
+                                               "radio-pay-" + std::to_string( demands ), "shakedown.pay", std::nullopt, {} } ) );
+        } else if( frame.kind == "prompt" ) {
+            ++failures;
+            REQUIRE( failures == 1 );
+            CHECK( frame.payload.at( "text" ).find( "Nothing changed hands" ) != std::string::npos );
+            CHECK( player.is_armed() );
+            CHECK( player.is_wearing( itype_id( "jeans" ) ) );
+            CHECK( used->get_items( used_cargo->part() ).size() == 1 );
+            CHECK_FALSE( outing.returning );
+            REQUIRE( std::any_of( frame.valid_actions.begin(), frame.valid_actions.end(),
+            []( const semantic_action_descriptor & action ) {
+                return action.id == "prompt.cancel" && action.enabled;
+            } ) );
+            REQUIRE( manager.submit_request( { frame.run_id, frame.surface_id, frame.frame_id,
+                                               "radio-failure-dismiss", "prompt.cancel", std::nullopt, {} } ) );
+        } else {
+            FAIL( "Unexpected semantic owner: " << frame.kind );
+        }
+    } );
+    radio_meeting::prompt_camp_reveal( player, *speaker );
+    CHECK( demands == 2 );
+    CHECK( failures == 1 );
+    CHECK( active_semantic_surface_manager() == nullptr );
+#else
+    home.ter_set( tripoint_bub_ms( 12, 12, camp.z() ), ter_id( "t_floor" ) );
     choose_robbery_response( "shakedown.pay" );
+#endif
     CHECK_FALSE( player.is_armed() );
     CHECK_FALSE( player.is_wearing( itype_id( "jeans" ) ) );
     CHECK( used->get_items( used_cargo->part() ).empty() );
