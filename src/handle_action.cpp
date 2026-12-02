@@ -5836,6 +5836,13 @@ bool game::handle_action()
     std::optional<tripoint_bub_ms> semantic_fixture_lamp_position;
     // Check if we have an auto-move destination
     if( player_character.has_destination() ) {
+        // Movement can open a native modal after the activity input loop has
+        // returned. Keep the run's manager active through the actual step so
+        // that modal, rather than the previous activity, owns input.
+        if( active_semantic_surface_manager() == nullptr &&
+            openclaw_harness_semantic_session_active() ) {
+            semantic_session.emplace( openclaw_harness_semantic_surface_manager() );
+        }
         act = player_character.get_next_auto_move_direction();
         if( act == ACTION_NULL ) {
             add_msg( m_info, _( "Auto-move canceled" ) );
