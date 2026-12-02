@@ -18584,6 +18584,12 @@ void radio_meeting::prompt_camp_reveal( avatar &player, npc &speaker )
         player.cancel_activity();
         g->wait_popup_reset();
     }
+    // The reveal can interrupt an activity without a World input session.
+    // Keep ownership through the demand, failed-surrender popup and retry.
+    std::optional<semantic_surface_manager_session> semantic_session;
+    if( openclaw_harness_semantic_session_active() && active_semantic_surface_manager() == nullptr ) {
+        semantic_session.emplace( openclaw_harness_semantic_surface_manager() );
+    }
     bandit_live_world::shakedown_surface demand;
     if( bandit_live_world::profile_for_site_kind( site->site_kind ) ==
         bandit_live_world::hostile_site_profile::cannibal_camp ) {
