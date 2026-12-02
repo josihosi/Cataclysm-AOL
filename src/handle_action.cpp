@@ -2127,6 +2127,7 @@ std::vector<std::pair<std::string, std::string>> openclaw_harness_world_actions(
         { "world.zone_manager", "zones" },
         { "world.look", "look" },
         { "world.examine", "examine" },
+        { "world.smash", "smash" },
         { "world.control_vehicle", "control_vehicle" },
         { "world.close", "close" },
         { "world.overmap", "map" },
@@ -2339,6 +2340,7 @@ static std::vector<semantic_action_descriptor> semantic_surface_actions(
             { "world.fixture_lamp_turn_off", _( "Inspect the fixture lamp (native examine)" ) },
             { "world.fixture_lamp_bash", _( "Bash the fixture lamp (native source-off)" ) },
             { "world.examine", _( "Examine nearby terrain or furniture" ) },
+            { "world.smash", _( "Smash nearby terrain or furniture; vehicle control instead applies the handbrake to the occupied vehicle, if any" ) },
             { "world.control_vehicle", _( "Use nearby vehicle controls" ) },
             { "world.close", _( "Close a nearby door or window" ) },
             { "world.fire", _( "Fire wielded weapon" ) },
@@ -5936,7 +5938,7 @@ bool game::handle_action()
                 world_semantic_scope.emplace( semantic_manager, "world", "World",
                                               openclaw_harness_world_payload(),
                                               semantic_actions,
-                                              [ &act, &semantic_manager, &semantic_npc_inspection_actor,
+                                              [ this, &player_character, &act, &semantic_manager, &semantic_npc_inspection_actor,
                                                       &semantic_camp_npc_inspection_actor,
                                                       &semantic_basecamp_mission_actor, &semantic_debug_creature_killed,
                                                       &semantic_omt_previewed, &semantic_omt_destination,
@@ -5985,6 +5987,15 @@ bool game::handle_action()
                         act = ACTION_LOOK;
                     } else if( request.action_id == "world.examine" ) {
                         act = ACTION_EXAMINE;
+                    } else if( request.action_id == "world.smash" ) {
+                        act = ACTION_SMASH;
+                        // Match the native non-mouse action bookkeeping before
+                        // entering its direction prompt, even if it is canceled.
+                        if( can_action_change_worldstate( act ) ) {
+                            user_action_counter += 1;
+                        }
+                        player_character.clear_destination();
+                        destination_preview.clear();
                     } else if( request.action_id == "world.control_vehicle" ) {
                         act = ACTION_CONTROL_VEHICLE;
                     } else if( request.action_id == "world.close" ) {

@@ -1342,13 +1342,19 @@ std::optional<tripoint_rel_ms> choose_direction( const std::string &message,
                 continue;
             }
         }
+        const bool semantic_direction = semantic_native_action.has_value();
         if( semantic_native_action ) {
             action = std::move( *semantic_native_action );
             semantic_native_action.reset();
         } else {
             action = ctxt.handle_input();
         }
-        if( std::optional<tripoint_rel_ms> vec = ctxt.get_direction_rel_ms( action ) ) {
+        // Semantic compass labels describe map coordinates, independent of
+        // the screen-relative rotation used by physical isometric controls.
+        ctxt.set_iso( !semantic_direction );
+        const std::optional<tripoint_rel_ms> vec = ctxt.get_direction_rel_ms( action );
+        ctxt.set_iso( true );
+        if( vec ) {
             FacingDirection &facing = get_player_character().facing;
             // Make player's sprite face left/right if interacting with something to the left or right
             if( vec->x() > 0 ) {
