@@ -902,6 +902,19 @@ class PlayerCliTest(unittest.TestCase):
         self.assertEqual(by_name["transition_events"]["status"], "binding_mismatch")
         self.assertEqual(by_name["profile_diagnostic_debug"]["status"], "binding_mismatch")
 
+    def test_required_controls_refuse_single_step_without_dispatch(self):
+        self.observe()
+        state = self.session / "play-client.json"
+        value = json.loads(state.read_text())
+        value["operation_availability"] = {"game.wait": False, "game.move_relative": False}
+        self.write(state.name, value)
+        before = state.read_bytes()
+        requests = self.requests()
+        result = self.cli("controls", "--require", "game.wait", "--require", "game.move_relative", ok=False)
+        self.assertEqual(result["missing_operations"], ["game.wait", "game.move_relative"])
+        self.assertEqual(requests, self.requests())
+        self.assertEqual(before, state.read_bytes())
+
     def test_controls_before_observation_reports_unknown_permission(self):
         result = self.cli("controls")["result"]
         self.assertIsNone(result["availability"]["game.wait"])

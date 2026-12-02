@@ -2504,6 +2504,45 @@ class CockpitRunChannel:
             return None, None, {"ok": False, "error": "derived_bound_exhausted"}
         return list(offset), bound, None
 
+    @staticmethod
+    def _guarded_world_successor(previous: Mapping[str, Any], current: Mapping[str, Any]
+                                 ) -> Optional[Dict[str, Any]]:
+        """A moved receipt may lead directly to a World descriptor without a legacy safety frame."""
+        if (previous.get("kind") != "world" or current.get("kind") != "world" or
+                current.get("event") != "surface_descriptor" or not previous.get("process_instance") or
+                any(previous.get(key) != current.get(key) for key in ("run_id", "process_instance")) or
+                previous.get("frame_id") == current.get("frame_id")):
+            return None
+        try:
+            old = json.loads(previous["payload"]["avatar_status"])
+            payload = current["payload"]
+            status = json.loads(payload["avatar_status"])
+            parts = status["health"]["body_parts"]
+            before = old["health"]["body_parts"]
+            if (not old["actor_id"] or old["actor_id"] != status["actor_id"] or
+                    old["observed_turn"] != previous["game_turn"] or
+                    status["observed_turn"] != current["game_turn"] or
+                    not parts or parts.keys() != before.keys() or
+                    any(type(part["current"]) is not int or type(before[key]["current"]) is not int
+                        for key, part in parts.items())):
+                return None
+            entities = json.loads(payload["visible_entities"])
+            local = json.loads(payload["visible_local"])
+            if not isinstance(entities, list) or not isinstance(local, list) or any(
+                    e["kind"] not in {"npc", "character", "monster"} or
+                    e["attitude"] not in {"friendly", "neutral", "hostile"} or
+                    type(e["dx"]) is not int or type(e["dy"]) is not int for e in entities):
+                return None
+            # The descriptor and the legacy guard both use the avatar's same
+            # visible-creatures query and attitude. Check every body part for loss.
+            safety = {"monster": any(e["kind"] == "monster" for e in entities),
+                      "danger": any(e["attitude"] == "hostile" for e in entities),
+                      "damage": any(part["current"] < before[key]["current"] for key, part in parts.items())}
+            return {**current, "observation": {"visible_entities": entities, "visible_local": local},
+                    "keep_watch_safety": safety}
+        except (KeyError, AttributeError, ValueError, TypeError):
+            return None
+
     def _relative_guard_reason(
         self, observed: Mapping[str, Any], raw: Mapping[str, Any], action_id: str,
     ) -> Optional[str]:
@@ -2609,6 +2648,7 @@ class CockpitRunChannel:
                             })
             return stop(f"{route}_position_unavailable", {})
 
+        previous_world = None
         for index, action_id in enumerate(plan):
             while True:
                 cancelled = self._cancel_result("not_dispatched", step_index=index,
@@ -2626,6 +2666,7 @@ class CockpitRunChannel:
                     # native reader pairs the same-cycle World safety/avatar
                     # facts to their exact owner; refresh once before guarding.
                     previous_run = self._run_id
+                    expected_frame = raw
                     try:
                         observed = self.observe()
                     except ValueError as exc:
@@ -2636,6 +2677,13 @@ class CockpitRunChannel:
                     raw = record.get("issuing_frame") if isinstance(record, Mapping) else None
                     if not isinstance(raw, Mapping):
                         return stop("guarded_move_relative_fresh_frame_missing", {})
+                    if any(expected_frame.get(key) != raw.get(key) for key in
+                           ("run_id", "process_instance", "surface_id", "frame_id")):
+                        return stop("guarded_move_relative_prompt_or_unknown_event", {"step_index": index})
+                if guarded and previous_world is not None and not raw.get("keep_watch_safety"):
+                    successor = self._guarded_world_successor(previous_world, raw)
+                    if successor is not None:
+                        raw = successor
                 if not guarded or str(raw.get("state", raw.get("kind", ""))) == "world":
                     break
                 safety = raw.get("keep_watch_safety")
@@ -2835,6 +2883,7 @@ class CockpitRunChannel:
             if position != expected:
                 return stop(f"{route}_unexpected_displacement", {"step_index": index,
                             "expected_absolute_ms": expected})
+            previous_world = raw
             completed_steps += 1
             if index + 1 > int(bound["maximum"]):
                 return stop("derived_bound_exhausted", {"step_index": index})

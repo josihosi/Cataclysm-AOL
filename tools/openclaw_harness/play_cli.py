@@ -1582,7 +1582,9 @@ def main(argv=None):
                          help="Exact response field path; repeat or separate fields with commas")
     request_result = commands.add_parser("request-result", help="Retrieve a recorded request and its verified result")
     request_result.add_argument("--request-id", required=True)
-    commands.add_parser("controls", help="Read wait/movement request examples, permissions and interruption behavior without sending input")
+    controls = commands.add_parser("controls", help="Read wait/movement request examples, permissions and interruption behavior without sending input")
+    controls.add_argument("--require", action="append", default=[], choices=("game.wait", "game.move_relative"),
+                         help="Require this session permission for the assignment; repeat for both")
     call = commands.add_parser("call", help="Submit an existing structured game.* request; service authorization still applies")
     call.add_argument("--request", type=Path, required=True,
                       help="JSON request object, including action and its existing recipe; no defaults are invented")
@@ -1649,6 +1651,15 @@ def main(argv=None):
             client = PlayerClient(args.session)
             if args.command == "controls":
                 result = client.controls()
+                if args.require:
+                    available = result["result"]["availability"]
+                    missing = [key for key in args.require if available.get(key) is not True]
+                    identity = result["evidence_logs"]["identity_status"]
+                    if missing or identity != "bound" or client.state.get("process_exited"):
+                        result.update(ok=False, error="required_live_controls_unavailable",
+                                      missing_operations=missing, identity_status=identity)
+                    else:
+                        client.frame()  # Require current, unconsumed authority on this generation.
             elif args.command == "messages":
                 result = client.messages(args.offset, args.limit, args.contains)
             else:

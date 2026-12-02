@@ -1,0 +1,171 @@
+{
+  "manifest_version": 1,
+  "name": "caol.radio_closed_lab_control_setup_mcw",
+  "description": "Continue the saved radio lab setup and qualify route and threat controls.",
+  "profile": "radio-lab-control-setup-001",
+  "config_profile": "dev-harness",
+  "world": "TestSetup00",
+  "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-lab-cargo-setup-001/save/TestSetup00",
+  "suppress_profile_startup_input": true,
+  "capabilities": {
+    "runtime.entry_mode": "cockpit_live_session",
+    "runtime.world": "TestSetup00",
+    "runtime.reference_variant": "closed",
+    "runtime.reference_archive_sha256": "4b11469931507c49f0b373934730fed6b729b7a29b87c6f78eca0f728e8320c3",
+    "runtime.reference_save_tree_sha256": "0c2992c813fcc14b43e7384947e64c0f6f92dcbae64961b2fc3e01426578509a",
+    "runtime.reference_save_path": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-lab-cargo-setup-001/save/TestSetup00",
+    "capabilities.caol.radio_lab": "native_radio_lab_setup_only"
+  },
+  "runtime_contract": {
+    "permitted_input": [
+      "frame-bound semantic requests",
+      "cockpit:game.act",
+      "cockpit:game.move_relative",
+      "cockpit:game.wait",
+      "cockpit:run.witness",
+      "cockpit:run.finish",
+      "disposable native debug setup for terrain, actors, equipment and player protection as required by the radio lab brief",
+      "exact-PID Peekaboo native keys and screen inspection for setup-only vehicle interactions"
+    ],
+    "forbidden_input": [
+      "synthetic gameplay outcomes or receipts",
+      "edits to the read-only parent",
+      "unowned native input"
+    ],
+    "setup_only_debug": true,
+    "disposable_copy": true,
+    "helpers": [
+      "native-semantic-broker",
+      "Peekaboo"
+    ],
+    "permissions": [
+      "accessibility",
+      "screen-recording"
+    ],
+    "platform": [
+      "macos"
+    ],
+    "profile": "radio-lab-control-setup-001",
+    "fixture": "",
+    "requirements": {
+      "os": "macos",
+      "source": "current-worktree",
+      "executable": "current source-bound native executable",
+      "profile": "radio-lab-control-setup-001",
+      "fixture": "owner-reference saved-world snapshot",
+      "helper": "native-semantic-broker",
+      "peekaboo": true,
+      "input": [
+        "frame-bound semantic requests",
+        "exact-PID Peekaboo native keys for setup-only vehicle interactions"
+      ],
+      "ocr": false,
+      "cleanup": true
+    },
+    "grants_gameplay_proof": false
+  },
+  "steps": [
+    {
+      "kind": "native_semantic_bootstrap",
+      "label": "bind_reference_world",
+      "native_semantic_checkpoint": {
+        "required_actions": [
+          "world.wait"
+        ],
+        "required_state": "world",
+        "allow_saved_native_input_owner": true
+      }
+    },
+    {
+      "kind": "cockpit_live_session",
+      "label": "qualify_radio_lab",
+      "cleanup_on_finish": true,
+      "objective": "Qualify a disposable Windows Closed radio meeting ground for native journeys, including real landmarks, routes, devices, actors and cargo. Setup only; record realized geometry and controls, not journey success.",
+      "proof_targets": [
+        "parent and working save, executable, data, scenario, run and clocks",
+        "actual generated public sites and two distinct same-kind landmarks, entrances and sketch keys",
+        "bridge traversability in both directions, open approach, cover and rejection and detour controls",
+        "handheld and mounted radios, power, vehicle and cargo identities",
+        "traveler, bandit, cannibal and Mi-go identities, positions and ordinary starting conditions"
+      ],
+      "authority": [
+        "currently advertised native semantic actions",
+        "game.act",
+        "game.move_relative",
+        "game.wait",
+        "run.witness",
+        "run.finish"
+      ],
+      "invariants": [
+        "all setup actions are zero-credit preparation",
+        "preserve parent and distinguish proposed positions from realized observations",
+        "do not force or infer gameplay outcomes",
+        "record setup transformations and independently inspect generated geometry, actors, equipment and clocks"
+      ],
+      "live_operations": [
+        "game.act",
+        "game.move_relative",
+        "game.wait"
+      ],
+      "transition_timeout_seconds": 20.0,
+      "observe_interval_seconds": 0.1
+    }
+  ],
+  "proof_route": {
+    "precondition": [
+      "bind_reference_world"
+    ],
+    "production_behavior": [
+      "qualify_radio_lab"
+    ],
+    "terminal_persistence": [
+      "qualify_radio_lab"
+    ],
+    "artifact_verdict": [
+      "qualify_radio_lab"
+    ],
+    "disallowed_shortcuts": [
+      "bind_reference_world",
+      "qualify_radio_lab"
+    ]
+  },
+  "catalogue": {
+    "kind": "diagnostic",
+    "family_id": "radio-native-journeys",
+    "family_title": "Radio native journeys",
+    "family_purpose": "Qualify and follow native radio meetings and journeys.",
+    "variant": "Radio lab control setup"
+  },
+  "playtest_recipe": {
+    "title": "Windows Closed radio laboratory setup",
+    "question": "Can this disposable parent support the specified radio meeting journeys and controls?",
+    "starting_state": {
+      "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-lab-cargo-setup-001/save/TestSetup00",
+      "fixture": "",
+      "profile": "radio-lab-control-setup-001",
+      "guidance": "Use the declared coherent footing for this executable route. The standard house is the default adaptation for fire, camp and human interaction questions; it is not a substitute for a specific retained state or controlled diagnostic. Preserve owner originals."
+    },
+    "exercise": "Prepare and inspect real sites, routes, radios, actors, cargo and control conditions; bind actual identities and clocks.",
+    "controls": [
+      "play look \u2014 identify the current input owner and relevant scene.",
+      "play controls \u2014 obtain current native actions and requests. Before assigning a bounded segment, the session owner checks play controls --require game.move_relative or --require game.wait for each needed operation.",
+      "play act ACTION [--target STABLE_ID] \u2014 select an advertised action; use live IDs, not historical examples.",
+      "play wait 5m safe \u2014 example of a batched native wait, not a required interval. Choose duration and safe/stop/ignore for the actual question; ignore can allow injury or death.",
+      "For a clear transit segment, use play move with a terrain-derived bound and --danger-handling handle_classified_non_dangerous. Stop at a decision, obstruction, danger or unknown result. Use single steps where an individual input is the proof.",
+      "play collect \u2014 collect an outstanding request instead of submitting it again.",
+      "play inspect SELECTOR \u2014 retrieve the relevant field from the returned evidence handle."
+    ],
+    "batching": "Batch to the next useful observation or decision, not to a prescribed command count. Read menu replies before choosing targets. Preserve pending request IDs; inspect partial progress and continue the same request when appropriate. Read-only observations do not advance game time.",
+    "success": "The assigned laboratory conditions are independently observed and bound for later journeys.",
+    "failure": "A demonstrated setup contradiction is recorded at its first divergence.",
+    "inconclusive": "Unrealized geometry, unavailable observation or an unbound build leaves qualification open.",
+    "evidence": "Record exact native journal entries and source, save, build, data and run bindings. Setup earns no gameplay proof.",
+    "finish": "Save useful unfinished state through the native save action. When the run is settled, close its game/helpers, verify exit and delete generated saves/logs/captures and temporary declarations. Keep owner originals and concise current findings; no archive.",
+    "reuse": "Update this recipe with proven setup, controls and diagnostic queries that change future decisions. Replace obsolete advice. Keep live IDs and one-run chronology out; prior success is scoped evidence, not a current-build guarantee.",
+    "references": [
+      ".agents/skills/caol-harness/GAME-MANUAL.md",
+      ".agents/skills/caol-harness/references/live-operation.md",
+      ".agents/skills/caol-harness/references/searching.md"
+    ]
+  }
+}

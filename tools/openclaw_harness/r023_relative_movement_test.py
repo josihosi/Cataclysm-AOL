@@ -67,7 +67,7 @@ def bound(maximum: int) -> dict[str, object]:
 
 class RelativeMovementTest(unittest.TestCase):
     def service(self, frames: list[dict[str, object]], *, outcomes: list[str] | None = None,
-                binding: list[str] | None = None, melee_after: list[int] | None = None, native_overrides: dict | None = None) -> tuple[cockpit.CockpitService, list[str], list[dict[str, object]]]:
+                process_state=None, binding: list[str] | None = None, melee_after: list[int] | None = None, native_overrides: dict | None = None) -> tuple[cockpit.CockpitService, list[str], list[dict[str, object]]]:
         index = [0]
         dispatched: list[str] = []
         finals: list[dict[str, object]] = []
@@ -103,15 +103,17 @@ class RelativeMovementTest(unittest.TestCase):
         channel = cockpit.CockpitRunChannel(
             lambda: frames[index[0]], dispatch, binding_id="binding-a",
             read_binding_id=lambda: current_binding[0], enforce_continuation_bounds=True,
+            read_process_state=process_state,
             finalize_session=lambda report: finals.append(dict(report)) or {"cleanup": {"status": "terminated"}},
         )
         return cockpit.CockpitService(run_channel=channel), dispatched, finals
 
     def test_raw_signed_offset_has_ordered_receipts_terminal_position_partial_and_cleanup(self) -> None:
+        process = {"pid": 42, "run_id": "r023-relative-proof", "alive": True}
         service, dispatched, finals = self.service([
             frame(1, [10, 20, 0]), frame(2, [11, 20, 0]), frame(3, [12, 20, 0]),
             frame(4, [12, 21, 0]),
-        ])
+        ], process_state=lambda: process)
         result = service.call({"action": "game.raw_move_relative", "raw_move_relative": {
             "enabled": True, "offset_ms": [2, 1], "bound": bound(3),
         }})
@@ -124,11 +126,33 @@ class RelativeMovementTest(unittest.TestCase):
         self.assertEqual(result["result"]["terminal_absolute_ms"], [12, 21, 0])
         self.assertEqual(result["result"]["partial_progress"], 3)
         terminal = result["result"]["terminal_observation"]
+        process["alive"] = False  # The test process exited after reaching the target.
         finished = service.call({"action": "run.finish", "observation_id": terminal["observation_id"],
                                  "stop_reason": "target_reached", "unused_authority": "none"})
         self.assertTrue(finished["ok"])
         self.assertEqual(finished["result"]["cleanup"]["status"], "terminated")
         self.assertEqual(finals[0]["stop_reason"], "target_reached")
+
+    def test_receipt_world_guard_requires_current_avatar_and_checks_harm(self):
+        def surface(frame_id, hp):
+            status = {"actor_id": "character:1", "observed_turn": frame_id,
+                      "health": {"body_parts": {"head": {"current": hp}}}}
+            return {"kind": "world", "event": "surface_descriptor", "run_id": "run",
+                    "process_instance": 7, "frame_id": str(frame_id), "game_turn": frame_id,
+                    "payload": {"avatar_status": json.dumps(status),
+                                "visible_local": "[]", "visible_entities": "[]"}}
+        previous = surface(1, 90)
+        current = surface(2, 89)
+        project = cockpit.CockpitRunChannel._guarded_world_successor
+        self.assertTrue(project(previous, current)["keep_watch_safety"]["damage"])
+        current["payload"]["visible_entities"] = json.dumps([
+            {"kind": "monster", "attitude": "hostile", "dx": 2, "dy": 1}])
+        self.assertTrue(project(previous, current)["keep_watch_safety"]["danger"])
+        self.assertTrue(project(previous, current)["keep_watch_safety"]["monster"])
+        self.assertIsNone(project(previous, {**current, "process_instance": 8}))
+        self.assertIsNone(project(previous, {**current, "game_turn": 5}))
+        current["payload"].pop("visible_entities")
+        self.assertIsNone(project(previous, current))
 
     def test_relative_position_reads_avatar_from_current_world_surface(self) -> None:
         channel = cockpit.CockpitRunChannel(lambda: frame(1, [1, 1, 0]), lambda *_: {})

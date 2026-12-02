@@ -130,29 +130,22 @@ supplies no recipe defaults.
 Give the command the finite task-time budget that remains. Submission and bounded collection then
 occur in one tool execution, waking on the response, cooperative cancellation, owner/bridge death,
 or the deadline. Continue from its terminal observation, or use `look` only when that observation
-does not retain usable authority. When using `functions.exec` to run the player client, retain
-the **whole** nested command result, including `session_id`. A completed functions cell can
-leave the nested command running. For example, substitute the actual session path:
+does not retain usable authority. Before handing the session to a player for a bounded segment, the input owner observes the current World and runs `play controls --require game.move_relative --require game.wait` for the operations that segment needs. A missing permission blocks that segment at setup. Use individual actions when their intermediate inputs are the proof.
+
+Keep collection inside one tool call. Choose the client and outer wait budgets for the remaining task time. This example collects one outstanding request for up to 60 seconds.
 
 ```javascript
-const r = await tools.exec_command({
+// @exec: {"yield_time_ms": 75000}
+let r = await tools.exec_command({
   cmd: "python3 tools/openclaw_harness/play_cli.py --session SESSION --wait-seconds 60 collect",
-  yield_time_ms: 1000
+  yield_time_ms: 30000
 });
-store("play_collect", r);
-text(JSON.stringify(r));
-```
-
-If that result has `session_id`, poll the same process in later functions cells, retaining each
-result until it has an `exit_code`:
-
-```javascript
-let r = load("play_collect");
-if (r.session_id) {
-  r = await tools.write_stdin({session_id: r.session_id, chars: "", yield_time_ms: 10000});
-  store("play_collect", r);
+let output = r.output;
+while (r.session_id && r.exit_code == null) {
+  r = await tools.write_stdin({session_id: r.session_id, chars: "", yield_time_ms: 30000});
+  output += r.output;
 }
-text(JSON.stringify(r));
+text({exit_code: r.exit_code, output});
 ```
 
 Only after the original command has exited may a still-pending request be collected again.
