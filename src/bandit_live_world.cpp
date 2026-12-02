@@ -15543,7 +15543,7 @@ std::string_view available_camp_template( const site_record &site )
     for( const auto &[role, slots] : authored_camp_roster( site.site_kind, site.source_id ) ) {
         // A dead or missing resident still owns their authored slot.
         const auto used = std::count_if( site.members.begin(), site.members.end(),
-        [role]( const member_record &member ) {
+        [role = role]( const member_record &member ) {
             return member.npc_template_id == role;
         } );
         if( used < slots ) {
@@ -15591,7 +15591,8 @@ unmaterialized_camp_spawns( const site_record &site )
             continue;
         }
         for( const auto &[position, role] : fixed_mapgen_npc_spawns( tile ) ) {
-            if( std::none_of( site.members.begin(), site.members.end(), [&]( const member_record &member ) {
+            if( std::none_of( site.members.begin(), site.members.end(),
+            [&position = position, &role = role]( const member_record &member ) {
                 return member.pending_native_spawn_at_home_tile && member.home_spawn_tile == position &&
                        member.npc_template_id == role.str();
             } ) ) {
