@@ -76,6 +76,11 @@ struct uilist_entry {
         // Renderer-neutral identity for the lifetime of this entry.  It is
         // deliberately independent of row position, label, and hotkey.
         std::string semantic_stable_id;
+        // Optional label for semantic clients. Native layout and filtering use txt.
+        std::optional<std::string> semantic_label;
+        const std::string &semantic_action_label() const {
+            return semantic_label ? *semantic_label : txt;
+        }
 
         // In the following constructors, int key only support letters (a-z, A-Z) and
         // digits (0-9), MENU_AUTOASSIGN, and 0 or ' ' (disable hotkey). Other

@@ -75,7 +75,7 @@ void reset_radio_draft_widget( ImGuiID widget_id )
     }
 }
 
-std::string semantic_audible_text( const std::string &heard )
+std::string semantic_audible_text( const std::string &heard, bool single_line = false )
 {
     constexpr std::size_t max_characters = 4096;
     std::string text = heard;
@@ -85,7 +85,9 @@ std::string semantic_audible_text( const std::string &heard )
             text = utf8.substr( 0, max_characters ).str() + "…";
         }
     }
-    std::replace_if( text.begin(), text.end(), radio_control_byte, ' ' );
+    std::replace_if( text.begin(), text.end(), [single_line]( unsigned char ch ) {
+        return radio_control_byte( ch ) || ( single_line && ( ch == '\n' || ch == '\t' ) );
+    }, ' ' );
     return text;
 }
 
@@ -139,6 +141,9 @@ class radio_chat : public cataimgui::window
             bool semantic_close = false;
             semantic_surface_manager *manager = active_semantic_surface_manager();
             while( !semantic_close && ( get_is_open() || ending_due ) ) {
+                if( std::exchange( review_requested, false ) ) {
+                    activate( footer_button::agree );
+                }
                 if( std::exchange( recreate_chat_scope, false ) ) {
                     semantic_scope.reset();
                 }
@@ -399,6 +404,7 @@ class radio_chat : public cataimgui::window
         std::string draft;
         std::size_t draft_revision = 0;
         ImGuiID draft_widget_id = 0;
+        bool review_requested = false;
         bool recreate_chat_scope = false;
         std::vector<message> transcript;
         std::string last_spoke;
@@ -426,6 +432,19 @@ class radio_chat : public cataimgui::window
 
         bool has_draft() const {
             return draft.find_first_not_of( " \t\r\n" ) != std::string::npos;
+        }
+
+        bool can_review_offer() const {
+            if( storm || ending_due || awaiting_reply() ) {
+                return false;
+            }
+            if( !shared ) {
+                return pending_offer && human_contact;
+            }
+            // The native chooser revalidates the speaker when review opens.
+            return std::any_of( proposals.begin(), proposals.end(), []( const auto &entry ) {
+                return entry.second.offer.has_value();
+            } );
         }
 
         semantic_action_dispatch_result dispatch_semantic_action( const semantic_action_request &request,
@@ -460,6 +479,12 @@ class radio_chat : public cataimgui::window
             if( request.action_id == "radio_chat.send" && can_transmit() && has_draft() && !storm_is_warned() ) {
                 reset_radio_draft_widget( draft_widget_id );
                 send_draft();
+                return { true };
+            }
+            if( request.action_id == "radio_chat.review_offer" && can_review_offer() ) {
+                // Open the normal review outside transport dispatch. Its
+                // native child owns the explicit decision.
+                review_requested = true;
                 return { true };
             }
             if( request.action_id == "radio_chat.close" && !ending_due ) {
@@ -502,6 +527,7 @@ class radio_chat : public cataimgui::window
             return {
                 { "radio_chat.draft", "", _( "Set radio draft" ), can_transmit() },
                 { "radio_chat.send", "", _( "Send radio draft" ), can_transmit() && has_draft() && !storm_is_warned() },
+                { "radio_chat.review_offer", "", _( "Review meeting offer" ), can_review_offer() },
                 { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
             };
         }
@@ -900,6 +926,8 @@ class radio_chat : public cataimgui::window
                     menu.addentry( choices.size(), true, MENU_AUTOASSIGN,
                                    label + " · " + entry.offer->describe_goods() + "\n" +
                                    entry.offer->transmission );
+                    menu.entries.back().semantic_label = semantic_audible_text( menu.entries.back().txt,
+                                                         /* single_line = */ true );
                     choices.push_back( &entry );
                 }
             }
@@ -943,6 +971,7 @@ class radio_chat : public cataimgui::window
                 refresh_chat_after_modal();
                 popup( _( "Wait for the reply before agreeing." ) );
             } else {
+                refresh_chat_after_modal();
                 proposal *chosen = shared ? choose_proposal() : nullptr;
                 auto &offer = chosen ? chosen->offer : pending_offer;
                 const contact *recipient = chosen ? &chosen->speaker : ( shared ? nullptr : human_contact );

@@ -196,14 +196,15 @@ bool semantic_surface_owns_input_context( const semantic_surface_descriptor &sur
     return surface.kind != "world" || ctxt.get_category() == "DEFAULTMODE";
 }
 
-std::optional<semantic_surface_scope> unsupported_semantic_input_owner( const input_context &ctxt )
+std::optional<semantic_surface_scope> unsupported_semantic_input_owner( const input_context &ctxt,
+        bool cover_current = false )
 {
     semantic_surface_manager *const manager = active_semantic_surface_manager();
     if( manager == nullptr ) {
         return std::nullopt;
     }
     const std::optional<semantic_surface_descriptor> &surface = manager->top();
-    if( surface && semantic_surface_owns_input_context( *surface, ctxt ) ) {
+    if( !cover_current && surface && semantic_surface_owns_input_context( *surface, ctxt ) ) {
         return std::nullopt;
     }
     return semantic_surface_scope( *manager, "unsupported",
@@ -1164,9 +1165,19 @@ action_id input_context::display_menu( bool permit_execute_action )
 
     input_context ctxt( "HELP_KEYBINDINGS", keyboard_mode::keychar );
     std::optional<semantic_surface_scope> radio_help_scope;
-    if( category == "RADIO_DIAL" || category == "RADIO_CHAT" ) {
+    bool radio_review = false;
+    if( category == "YESNO" || category == "UILIST" ) {
+        if( const semantic_surface_manager *manager = active_semantic_surface_manager() ) {
+            const auto stack = manager->stack();
+            // The review prompt and its shared-offer picker are direct children of chat.
+            radio_review = stack.size() >= 2 &&
+                           stack.back().kind == ( category == "YESNO" ? "prompt" : "menu" ) &&
+                           stack[stack.size() - 2].kind == "radio_chat";
+        }
+    }
+    if( category == "RADIO_DIAL" || category == "RADIO_CHAT" || radio_review ) {
         // Help polls input until it closes. Keep the radio covered across polls.
-        radio_help_scope = unsupported_semantic_input_owner( ctxt );
+        radio_help_scope = unsupported_semantic_input_owner( ctxt, radio_review );
     }
     // Keybinding menu actions
     ctxt.register_action( "COORDINATE" );

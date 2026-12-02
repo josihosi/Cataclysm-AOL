@@ -56,7 +56,8 @@ bool semantic_actions_require_filter( const std::vector<uilist_entry> &entries,
         const uilist_entry &entry = entries[index];
         // JSON may escape every byte of a translated label or stable ID.
         // Account for both select and choose actions plus their fixed fields.
-        const size_t escaped_entry_bytes = 6 * ( entry.semantic_stable_id.size() + entry.txt.size() );
+        const size_t escaped_entry_bytes = 6 * ( entry.semantic_stable_id.size() +
+                                                entry.semantic_action_label().size() );
         const size_t action_bytes = 96 + escaped_entry_bytes;
         if( action_bytes > semantic_trace_max_bytes - bytes ||
             action_bytes > ( semantic_trace_max_bytes - bytes ) / 2 ) {
@@ -958,8 +959,9 @@ shared_ptr_fast<uilist_impl> uilist::query( bool loop, int timeout, bool allow_u
         if( !filter_required ) {
             for( const int index : fentries ) {
                 const uilist_entry &entry = entries[index];
-                actions.push_back( { "menu.select", entry.semantic_stable_id, entry.txt, entry.enabled } );
-                actions.push_back( { "menu.choose", entry.semantic_stable_id, entry.txt,
+                const std::string &label = entry.semantic_action_label();
+                actions.push_back( { "menu.select", entry.semantic_stable_id, label, entry.enabled } );
+                actions.push_back( { "menu.choose", entry.semantic_stable_id, label,
                                      entry.enabled &&allow_confirm } );
             }
         }
