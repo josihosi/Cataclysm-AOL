@@ -7313,6 +7313,69 @@ bool record_local_pair_member_death( site_record &site,
     { { member_id, member_state::dead, death_position } }, current_minutes );
 }
 
+static bool normalize_completed_exposed_return( site_record &site, const int now_minutes )
+{
+    auto &outing = site.active_outing;
+    if( outing.phase != scout_phase::returning_exposed ) {
+        return true;
+    }
+    if( outing.shared_route.size() < 2 ) {
+        return false;
+    }
+    outing.phase = scout_phase::returning_home;
+    outing.waypoint_index = static_cast<int>( outing.shared_route.size() ) - 2;
+    outing.last_progress_minutes = now_minutes;
+    outing.expected_return_minutes = structural_expected_return_for_state( outing, site );
+    outing.missing_deadline_minutes = structural_missing_deadline_for_state( outing );
+    return true;
+}
+
+// A completed mixed party has no remaining body to own a physical route.
+// Keep its authenticated return and casualty records for ordinary settlement.
+static bool retire_completed_mixed_structural_handoff( site_record &site, const int now_minutes,
+        const int prior_cursor_minutes )
+{
+    auto &outing = site.active_outing;
+    if( outing.kind != outing_kind::structural_sortie || outing.member_return_receipts.empty() ||
+        outing.resolved_member_ids.size() != outing.member_ids.size() ) {
+        return true;
+    }
+    for( const character_id id : outing.member_ids ) {
+        const auto receipt = std::find_if( outing.member_return_receipts.begin(),
+        outing.member_return_receipts.end(), [id]( const auto &entry ) {
+            return entry.member_id == id;
+        } );
+        const auto *member = site.find_member( id );
+        const auto casualty_count = std::count( outing.casualty_ids.begin(), outing.casualty_ids.end(), id );
+        const bool casualty = receipt == outing.member_return_receipts.end() && member &&
+                              ( member->state == member_state::dead ||
+                                          member->state == member_state::missing ) &&
+                              casualty_count == 1;
+        const bool returned = casualty_count == 0 &&
+                              receipt != outing.member_return_receipts.end() &&
+                              receipt->returned_minutes <= prior_cursor_minutes &&
+                              structural_return_receipt_is_authenticated( site, *receipt, now_minutes );
+        if( !outing.member_is_resolved( id ) || casualty == returned ) {
+            return false;
+        }
+    }
+    if( outing.owner == simulation_owner::local ) {
+        if( outing.handoff_epoch == std::numeric_limits<int>::max() ) {
+            return false;
+        }
+        outing.owner = simulation_owner::abstract;
+        ++outing.handoff_epoch;
+        record_committed_owner_crossing( outing, simulation_owner::local );
+    }
+    if( outing.owner != simulation_owner::abstract ) {
+        return false;
+    }
+    outing.structural_admission.clear();
+    outing.local_handoff.clear();
+    outing.coarse_member_work.clear();
+    return normalize_completed_exposed_return( site, now_minutes );
+}
+
 bool record_structural_member_physical_return( site_record &site,
         const simulation_advance_cursor &expected_cursor, const character_id member_id,
         const tripoint_abs_omt &returned_omt, const int current_minutes,
@@ -7344,6 +7407,12 @@ bool record_structural_member_physical_return( site_record &site,
         outing.casualty_ids.end() ) {
         record_result( "rejected", "unknown", "unknown", "physical return preconditions invalid" );
         return false;
+    }
+    for( const structural_member_return_receipt &receipt : outing.member_return_receipts ) {
+        if( !structural_return_receipt_is_authenticated( site, receipt, current_minutes ) ) {
+            record_result( "rejected", "unknown", "unknown", "existing physical return receipt invalid" );
+            return false;
+        }
     }
     const std::string receipt_key = bandit_pursuit_handoff::make_operation_component_key(
                                         outing.activity_id, outing.generation, "return",
@@ -7402,6 +7471,11 @@ bool record_structural_member_physical_return( site_record &site,
         // snapshot with no remaining local member.
         next.local_handoff.clear();
         next.coarse_member_work.clear();
+        if( !normalize_completed_exposed_return( candidate, current_minutes ) ) {
+            record_result( "rejected", to_string( previous_member_state ),
+                           to_string( previous_member_state ), "physical return route invalid" );
+            return false;
+        }
     }
     if( !candidate.roster().valid ) {
         record_result( "rejected", to_string( previous_member_state ),
@@ -7576,6 +7650,9 @@ bool reconcile_local_pair_casualties( site_record &site,
             // actual corpses, resolved IDs and roster retain casualty custody.
             next.local_handoff = local_handoff_snapshot();
         }
+    } else if( !retire_completed_mixed_structural_handoff( candidate, current_minutes,
+               outing.last_advanced_minutes ) ) {
+        return refused( "mixed_return_authentication", next );
     }
     advance_camp_supply( candidate, current_minutes );
     const char *kernel_refusal = nullptr;
@@ -21741,14 +21818,22 @@ static bool deliver_structural_scout_assessment_report( site_record &site,
     return true;
 }
 
-static bool structural_return_receipt_is_authenticated( const site_record &site,
+bool structural_return_receipt_is_authenticated( const site_record &site,
         const structural_member_return_receipt &receipt, const int now_minutes )
 {
     const active_outing_state &outing = site.active_outing;
     const member_record *member = site.find_member( receipt.member_id );
     return member != nullptr && member->state == member_state::at_home &&
+           std::count( outing.member_ids.begin(), outing.member_ids.end(), receipt.member_id ) == 1 &&
+           std::find( outing.casualty_ids.begin(), outing.casualty_ids.end(), receipt.member_id ) ==
+           outing.casualty_ids.end() &&
+           std::count_if( outing.member_return_receipts.begin(), outing.member_return_receipts.end(),
+    [&receipt]( const structural_member_return_receipt &entry ) {
+        return entry.member_id == receipt.member_id;
+    } ) == 1 &&
            outing.member_is_resolved( receipt.member_id ) &&
            receipt.returned_minutes >= outing.started_minutes &&
+           receipt.returned_minutes <= outing.last_advanced_minutes &&
            receipt.returned_minutes <= now_minutes &&
            receipt.application_key == bandit_pursuit_handoff::make_operation_component_key(
                outing.activity_id, outing.generation, "return",
@@ -31523,6 +31608,11 @@ bool record_matching_external_outing_casualty( site_record &site,
             candidate.active_hostile_operation.last_transition_reason = summary.substr(
                         0, max_camp_decision_reason_length );
         }
+    }
+    if( candidate_outing->kind == outing_kind::structural_sortie &&
+        !retire_completed_mixed_structural_handoff( candidate, current_minutes,
+                outing->last_advanced_minutes ) ) {
+        return false;
     }
     if( !candidate.roster().valid ||
         ( candidate_outing->kind == outing_kind::structural_sortie &&

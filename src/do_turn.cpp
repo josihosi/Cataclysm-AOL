@@ -11965,6 +11965,19 @@ bool live_bandit_initial_abstract_body_owner_is_bound(
            !outing.local_handoff.is_abstract_resume();
 }
 
+static bool live_bandit_returned_member_is_authenticated(
+    const bandit_live_world::site_record &site, const character_id id )
+{
+    const auto &outing = site.active_outing;
+    const auto receipt = std::find_if( outing.member_return_receipts.begin(),
+    outing.member_return_receipts.end(), [id]( const auto &entry ) {
+        return entry.member_id == id;
+    } );
+    return receipt != outing.member_return_receipts.end() &&
+           bandit_live_world::structural_return_receipt_is_authenticated(
+               site, *receipt, live_bandit_current_minutes() );
+}
+
 // Authenticate the whole unresolved native party before either physiology or
 // arrival consumes it. The returned shared pointers retain the exact persistent
 // bodies; this reader changes no body, cursor, casualty or projection lease.
@@ -12001,8 +12014,11 @@ std::optional<std::vector<shared_ptr_fast<npc>>> read_live_bandit_abstract_bodie
         const bool casualty = std::find( outing.casualty_ids.begin(), outing.casualty_ids.end(),
                                          id ) != outing.casualty_ids.end();
         if( outing.member_is_resolved( id ) ) {
-            coherent &= record && record->state == member_state::dead && casualty &&
-                        ( !retained || ( snapshot != outing.local_handoff.members.end() && snapshot->dead ) );
+            const bool dead = record && record->state == member_state::dead && casualty &&
+                              ( !retained || ( snapshot != outing.local_handoff.members.end() && snapshot->dead ) );
+            const bool returned = live_bandit_returned_member_is_authenticated( site, id ) &&
+                                  ( !retained || snapshot == outing.local_handoff.members.end() || !snapshot->dead );
+            coherent &= dead || returned;
             continue;
         }
         const auto member = overmap_buffer.find_npc( id );
@@ -13787,9 +13803,13 @@ static bool commit_staged_live_bandit_party( bandit_live_world::site_record &sit
     if( actors.size() != outing.structural_admission.staged.size() ) {
         return false;
     }
-    const auto leader = std::find_if( actors.begin(), actors.end(), [&]( const auto &actor ) {
+    auto leader = std::find_if( actors.begin(), actors.end(), [&]( const auto &actor ) {
         return actor->getID() == outing.leader_id;
     } );
+    if( leader == actors.end() && !actors.empty() &&
+        live_bandit_returned_member_is_authenticated( site, outing.leader_id ) ) {
+        leader = actors.begin();
+    }
     if( leader == actors.end() ) {
         return false;
     }
@@ -23944,6 +23964,9 @@ bool settle_live_bandit_inactive_bodies( bandit_live_world::site_record &site,
                 return member->getID() == snapshot.npc_id;
             } );
             if( actor == members.end() ) {
+                if( live_bandit_returned_member_is_authenticated( candidate, snapshot.npc_id ) ) {
+                    continue;
+                }
                 return std::nullopt;
             }
             const auto &staged = candidate.active_outing.structural_admission.staged;

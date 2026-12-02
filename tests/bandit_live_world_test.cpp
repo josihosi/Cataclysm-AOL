@@ -73306,6 +73306,338 @@ TEST_CASE( "finite native incapacity ages after the real paired unload and resum
     CHECK( scene.site().applied_report_generation == generation );
 }
 
+TEST_CASE( "returned structural member preserves peer body catch-up",
+           "[bandit_live_world][returned_member_catchup]" )
+{
+    using namespace bandit_live_world;
+    override_option llm( "LLM_INTENT_ENABLE", "false" );
+    const std::string condition = GENERATE( "valid", "absent_snapshot", "stale", "future", "future_cursor", "duplicate", "casualty", "missing", "foreign" );
+    CAPTURE( condition );
+    r055_scene scene;
+    scene.load( false, true, false, "tests/data/r067_handover_stability_8108.json" );
+    g->save_is_dirty = false;
+    REQUIRE( g->save() );
+    const auto ids = scene.site().active_outing.member_ids;
+    REQUIRE( ids.size() == 2 );
+    auto returned = overmap_buffer.find_npc( ids.front() );
+    auto peer = overmap_buffer.find_npc( ids.back() );
+    REQUIRE( returned );
+    REQUIRE( peer );
+    peer->add_effect( efftype_id( "narcosis" ), 6_minutes );
+    get_map().load( returned->pos_abs_sm() + point( 30, 30 ), false );
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 48, 0 ), false );
+    g->reload_npcs();
+    calendar::turn += 1_minutes;
+    REQUIRE( scene.site().active_outing.owner == simulation_owner::abstract );
+    REQUIRE( scout_phase_requires_homeward_only( scene.site().active_outing.phase ) );
+    REQUIRE_FALSE( peer->is_active() );
+    const auto home = scene.site().anchor;
+    // Setup: the first original body has physically reached home while its
+    // peer remains on the retained homeward leg. The real recorder owns the receipt.
+    REQUIRE( overmap_buffer.remove_npc( ids.front() ) == returned );
+    returned->spawn_at_precise( project_to<coords::ms>( home ) + point( 12, 12 ) );
+    overmap_buffer.insert_npc( returned );
+    const int now = to_minutes<int>( calendar::turn - calendar::start_of_cataclysm );
+    REQUIRE( record_structural_member_physical_return( scene.site(),
+             require_current_simulation_cursor( scene.site() ), ids.front(), home, now,
+             returned->pos_abs() ) );
+    REQUIRE( scene.site().find_member( ids.front() )->state == member_state::at_home );
+    REQUIRE( scene.site().active_outing.member_is_resolved( ids.front() ) );
+    REQUIRE_FALSE( scene.site().active_outing.member_is_resolved( ids.back() ) );
+    REQUIRE( scene.site().active_outing.member_return_receipts.size() == 1 );
+    const auto before_receipt = r067_return_record_bytes( scene.site().active_outing.member_return_receipts.front() );
+    if( condition == "absent_snapshot" ) {
+        auto &outing = scene.site().active_outing;
+        auto &handoff = outing.local_handoff;
+        const auto member = std::find_if( handoff.members.begin(), handoff.members.end(), [&]( const auto &entry ) {
+            return entry.npc_id == ids.front();
+        } );
+        REQUIRE( member != handoff.members.end() );
+        const auto index = std::distance( handoff.members.begin(), member );
+        handoff.members.erase( member );
+        handoff.cohesion_best_staging_distances.erase( handoff.cohesion_best_staging_distances.begin() + index );
+        outing.leader_id = ids.back();
+        handoff.cohesion_leader_id = ids.back();
+        REQUIRE( current_external_simulation_cursor( scene.site() ) );
+    }
+    refresh_live_bandit_activation();
+    REQUIRE( scene.site().active_outing.activation.active );
+    const auto before_peer = peer->get_last_updated();
+    const auto lease = peer->get_bandit_live_world_projection_lease();
+    if( condition == "stale" ) {
+        scene.site().active_outing.member_return_receipts.front().application_key += "-stale";
+    } else if( condition == "future" ) {
+        scene.site().active_outing.member_return_receipts.front().returned_minutes = now + 30;
+    } else if( condition == "future_cursor" ) {
+        scene.site().active_outing.member_return_receipts.front().returned_minutes = now + 1;
+        auto future = overmap_buffer.global_state.bandit_live_world;
+        const auto saved_cursor = future.sites.front().active_outing.last_advanced_minutes;
+        advance_structural_bounty_outings( future, now + 2, {} );
+        CHECK( future.sites.front().active_outing.last_advanced_minutes == saved_cursor );
+        CHECK_FALSE( future.sites.front().current_scout_report.is_present() );
+    } else if( condition == "duplicate" ) {
+        scene.site().active_outing.member_return_receipts.push_back(
+            scene.site().active_outing.member_return_receipts.front() );
+    } else if( condition == "casualty" ) {
+        scene.site().active_outing.casualty_ids.push_back( ids.front() );
+    } else if( condition == "missing" ) {
+        REQUIRE( overmap_buffer.remove_npc( ids.back() ) == peer );
+    } else if( condition == "foreign" ) {
+        auto foreign = lease;
+        foreign.present = true;
+        foreign.site_id = "foreign-owner";
+        peer->set_bandit_live_world_projection_lease( foreign );
+    }
+    calendar::turn += 2_minutes;
+    process_overmap_npc_move_for_test();
+    if( condition == "valid" || condition == "absent_snapshot" ) {
+        CHECK( peer->get_last_updated() == calendar::turn );
+        CHECK( peer->get_effect_dur( efftype_id( "narcosis" ) ) <= 4_minutes );
+        CHECK( r067_return_record_bytes( scene.site().active_outing.member_return_receipts.front() ) == before_receipt );
+        CHECK( scene.site().find_member( ids.front() )->state == member_state::at_home );
+        CHECK_FALSE( scene.site().active_outing.member_is_resolved( ids.back() ) );
+        if( condition == "valid" ) {
+            CHECK( scene.site().active_outing.leader_id == ids.front() );
+        }
+        CHECK( scene.site().active_outing.local_handoff.is_abstract_resume() );
+        if( condition == "valid" ) {
+            // The remaining actor's declared death uses the real casualty reducer.
+            // Both participants are now resolved; no physical resume remains.
+            auto candidate = overmap_buffer.global_state.bandit_live_world;
+            auto &split = candidate.sites.front();
+            // Disclosed cargo setup tests ordinary settlement, not collection.
+            split.active_outing.cargo.supply_units = 2;
+            split.active_outing.local_handoff.cargo.supply_units = 2;
+            const auto cargo_key = split.active_outing.cargo_application_key;
+            const int generation = split.active_outing.generation;
+            const auto cursor = current_external_simulation_cursor( split );
+            REQUIRE( cursor );
+            for( const std::string defect : { "future_return", "contradictory_return" } ) {
+                auto invalid = candidate;
+                auto &bad = invalid.sites.front();
+                if( defect == "future_return" ) {
+                    bad.active_outing.member_return_receipts.front().returned_minutes =
+                        bad.active_outing.last_advanced_minutes + 1;
+                } else {
+                    auto forged = bad.active_outing.member_return_receipts.front();
+                    forged.member_id = ids.back();
+                    bad.active_outing.member_return_receipts.push_back( forged );
+                }
+                const auto before = serialize_world( invalid );
+                CHECK_FALSE( reconcile_local_pair_casualties( bad, *cursor,
+                             { { ids.back(), member_state::dead, peer->pos_abs() } }, now + 3 ) );
+                CHECK( serialize_world( invalid ) == before );
+            }
+            {
+                // Declared exposed-return phase, with the same issued bodies and receipts.
+                auto exposed = candidate;
+                auto &exposed_site = exposed.sites.front();
+                exposed_site.active_outing.phase = scout_phase::returning_exposed;
+                exposed_site.active_outing.local_handoff.phase = scout_phase::returning_exposed;
+                exposed_site.active_outing.local_handoff.cohesion_abort_return = false;
+                const auto exposed_cursor = current_external_simulation_cursor( exposed_site );
+                REQUIRE( exposed_cursor );
+                REQUIRE( reconcile_local_pair_casualties( exposed_site, *exposed_cursor,
+                         { { ids.back(), member_state::dead, peer->pos_abs() } }, now + 2 ) );
+                CHECK( exposed_site.active_outing.phase == scout_phase::returning_home );
+                advance_structural_bounty_outings( exposed, now + 3, {} );
+                CHECK_FALSE( exposed.sites.front().active_outing.is_active() );
+                CHECK( exposed.sites.front().applied_cargo_generation == generation );
+                CHECK( exposed.sites.front().last_cargo_application_key == cargo_key );
+            }
+            {
+                auto staged = candidate;
+                auto &staged_site = staged.sites.front();
+                REQUIRE( begin_structural_admission( staged_site, *cursor ) );
+                const auto staged_cursor = current_external_simulation_cursor( staged_site );
+                REQUIRE( staged_cursor );
+                REQUIRE( stage_structural_admission_member( staged_site, *staged_cursor,
+                         ids.back(), peer->pos_abs(), []( const auto & ) { return true; },
+                         []( const auto & ) {} ) == local_handoff_commit_result::applied );
+                const auto &staged_outing = staged_site.active_outing;
+                REQUIRE( record_matching_external_outing_casualty( staged_site,
+                         staged_outing.activity_id, staged_outing.generation, ids.back(),
+                         member_state::dead, now + 2, "controlled staged casualty", peer->pos_abs() ) );
+                CHECK_FALSE( staged_site.active_outing.local_handoff.is_abstract_resume() );
+                advance_structural_bounty_outings( staged, now + 3, {} );
+                CHECK_FALSE( staged.sites.front().active_outing.is_active() );
+            }
+            {
+                auto local = candidate;
+                auto &local_site = local.sites.front();
+                // Qualify the survivor through the ordinary staged admission owner.
+                const auto pos = peer->pos_abs();
+                REQUIRE( begin_structural_admission( local_site, *cursor ) );
+                const auto admission_cursor = current_external_simulation_cursor( local_site );
+                REQUIRE( admission_cursor );
+                REQUIRE( stage_structural_admission_member( local_site, *admission_cursor,
+                         ids.back(), pos, []( const auto & ) { return true; },
+                         []( const auto & ) {} ) == local_handoff_commit_result::applied );
+                const std::vector<local_handoff_member_read> reads = {
+                    { ids.back(), true, false, peer->hp_percentage(), pos, pos, pos }
+                };
+                const auto plan = plan_local_pair_handoff( local_site, *admission_cursor, now + 2, reads );
+                for( const auto &note : plan.notes ) {
+                    std::cout << "RETURN005 local_plan=" << note << std::endl;
+                }
+                REQUIRE( plan.valid );
+                REQUIRE( commit_local_pair_handoff( local_site, plan,
+                         []( const auto & ) { return true; }, []( const auto & ) {} ) ==
+                         local_handoff_commit_result::applied );
+                const auto local_cursor = current_external_simulation_cursor( local_site );
+                REQUIRE( local_cursor );
+                REQUIRE( reconcile_local_pair_casualties( local_site, *local_cursor,
+                         { { ids.back(), member_state::dead, pos } }, now + 3 ) );
+                CHECK( local_site.active_outing.owner == simulation_owner::abstract );
+                CHECK_FALSE( local_site.active_outing.local_handoff.is_abstract_resume() );
+            }
+            REQUIRE( reconcile_local_pair_casualties( split, *cursor,
+                     { { ids.back(), member_state::dead, peer->pos_abs() } },
+                     to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) ) );
+            CHECK( split.active_outing.member_is_resolved( ids.back() ) );
+            CHECK( split.find_member( ids.back() )->state == member_state::dead );
+            REQUIRE( current_external_simulation_cursor( split ) );
+            auto no_cargo = candidate;
+            no_cargo.sites.front().active_outing.cargo.supply_units = 0;
+            advance_structural_bounty_outings( no_cargo,
+                    to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) + 1, {} );
+            REQUIRE_FALSE( no_cargo.sites.front().active_outing.is_active() );
+            bandit_live_world_probe::session mixed_trace(
+                bandit_live_world_probe::collection_mode::transition_events );
+            const auto result = advance_structural_bounty_outings( candidate,
+                    to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) + 1, {} );
+            for( const auto &event : mixed_trace.result().transition_events ) {
+                std::cout << "RETURN005 transition=" << event.transition << " reason=" << event.reason << std::endl;
+            }
+            for( const auto &note : result.notes ) {
+                std::cout << "RETURN005 reducer_note=" << note << std::endl;
+            }
+            REQUIRE_FALSE( candidate.sites.front().active_outing.is_active() );
+            CHECK( candidate.sites.front().supply_units == no_cargo.sites.front().supply_units + 2 );
+            CHECK( candidate.sites.front().applied_cargo_generation == generation );
+            CHECK( candidate.sites.front().last_cargo_application_key == cargo_key );
+            const int credited_supply = candidate.sites.front().supply_units;
+            advance_structural_bounty_outings( candidate,
+                    to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) + 2, {} );
+            CHECK( candidate.sites.front().supply_units == credited_supply );
+            CHECK( candidate.sites.front().applied_cargo_generation == generation );
+            CHECK( candidate.sites.front().last_cargo_application_key == cargo_key );
+        }
+    } else {
+        CHECK( peer->get_last_updated() == before_peer );
+    }
+    if( condition == "missing" ) {
+        overmap_buffer.insert_npc( peer );
+    } else if( condition == "foreign" ) {
+        peer->set_bandit_live_world_projection_lease( lease );
+    }
+}
+
+TEST_CASE( "schema 11 leader first structural returns preserve cursor",
+           "[bandit_live_world][returned_member_catchup]" )
+{
+    using namespace bandit_live_world;
+    override_option llm( "LLM_INTENT_ENABLE", "false" );
+    r055_scene scene;
+    scene.load( false, false );
+    auto site = scene.site();
+    REQUIRE( site.active_outing.schema_version == 11 );
+    REQUIRE( site.active_outing.owner == simulation_owner::local );
+    const auto ids = site.active_outing.member_ids;
+    REQUIRE( ids.size() == 2 );
+    const auto leader = site.active_outing.leader_id;
+    const auto peer = ids.front() == leader ? ids.back() : ids.front();
+    const int minute = site.active_outing.last_advanced_minutes + 1;
+    const auto cursor = current_external_simulation_cursor( site );
+    REQUIRE( cursor );
+    // Declared physical positions isolate the existing local return recorder.
+    REQUIRE( record_structural_member_physical_return( site, *cursor, leader, site.anchor, minute ) );
+    CHECK( site.active_outing.leader_id == leader );
+    CHECK( site.active_outing.local_return_eligibility.cohesion_leader_id == leader );
+    const auto next = current_external_simulation_cursor( site );
+    REQUIRE( next );
+    auto future = site;
+    future.active_outing.member_return_receipts.front().returned_minutes =
+        future.active_outing.last_advanced_minutes + 1;
+    const auto future_before = r067_return_record_bytes( future );
+    CHECK_FALSE( record_structural_member_physical_return( future, *next, peer, future.anchor, minute + 2 ) );
+    CHECK( r067_return_record_bytes( future ) == future_before );
+    REQUIRE( record_structural_member_physical_return( site, *next, peer, site.anchor, minute + 1 ) );
+    CHECK( site.active_outing.member_return_receipts.size() == 2 );
+    CHECK( site.active_outing.owner == simulation_owner::abstract );
+}
+
+TEST_CASE( "exposed structural last return enters ordinary settlement",
+           "[bandit_live_world][returned_member_catchup]" )
+{
+    using namespace bandit_live_world;
+    override_option llm( "LLM_INTENT_ENABLE", "false" );
+    const std::string scenario = GENERATE( "normal", "exposed", "exposed_casualty" );
+    const bool casualty_first = scenario == "exposed_casualty";
+    r055_scene scene;
+    scene.load( false, false );
+    auto world = overmap_buffer.global_state.bandit_live_world;
+    auto *site = world.find_site( scene.site().site_id );
+    REQUIRE( site );
+    auto &outing = site->active_outing;
+    const auto ids = outing.member_ids;
+    REQUIRE( ids.size() == 2 );
+    // Declared exposed-return state and home positions exercise the native reducers.
+    if( scenario != "normal" ) {
+        outing.phase = scout_phase::returning_exposed;
+        outing.local_handoff.phase = outing.phase;
+        outing.local_handoff.cohesion_abort_return = false;
+    }
+    const int minute = std::max( outing.last_advanced_minutes + 1,
+                                to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) );
+    auto cursor = current_external_simulation_cursor( *site );
+    REQUIRE( cursor );
+    if( casualty_first ) {
+        const auto snapshot = std::find_if( outing.local_handoff.members.begin(),
+        outing.local_handoff.members.end(), [&]( const auto &entry ) { return entry.npc_id == ids.back(); } );
+        REQUIRE( snapshot != outing.local_handoff.members.end() );
+        REQUIRE( reconcile_local_pair_casualties( *site, *cursor,
+                 { { ids.back(), member_state::dead, snapshot->exit_position } }, minute ) );
+        CHECK( site->active_outing.phase == scout_phase::returning_exposed );
+        CHECK_FALSE( site->active_outing.member_is_resolved( ids.front() ) );
+        cursor = current_external_simulation_cursor( *site );
+        REQUIRE( cursor );
+        REQUIRE( record_structural_member_physical_return( *site, *cursor, ids.front(), site->anchor, minute + 1 ) );
+    } else {
+        REQUIRE( record_structural_member_physical_return( *site, *cursor, ids.front(), site->anchor, minute ) );
+        if( scenario == "exposed" ) {
+            CHECK( site->active_outing.phase == scout_phase::returning_exposed );
+            CHECK_FALSE( site->active_outing.member_is_resolved( ids.back() ) );
+        }
+        cursor = current_external_simulation_cursor( *site );
+        REQUIRE( cursor );
+        REQUIRE( record_structural_member_physical_return( *site, *cursor, ids.back(), site->anchor, minute + 1 ) );
+    }
+    CHECK( site->active_outing.phase == scout_phase::returning_home );
+    CHECK( site->active_outing.owner == simulation_owner::abstract );
+    std::cout << "RETURN005 exposed_before=" << casualty_first
+              << " activation=" << site->active_outing.activation.active
+              << " initialized=" << site->active_outing.activation.initialized()
+              << " cursor=" << current_external_simulation_cursor( *site ).has_value()
+              << " last=" << site->active_outing.last_advanced_minutes
+              << " expected=" << site->active_outing.expected_return_minutes
+              << " phase=" << to_string( site->active_outing.phase )
+              << " crossing_pending=" << site->active_outing.crossing.pending() << std::endl;
+    bandit_live_world_probe::session trace( bandit_live_world_probe::collection_mode::transition_events );
+    const auto outcome = advance_structural_bounty_outings( world, minute + 2, {} );
+    for( const auto &event : trace.result().transition_events ) {
+        std::cout << "RETURN005 exposed=" << casualty_first << " transition=" << event.transition
+                  << " reason=" << event.reason << std::endl;
+    }
+    std::cout << "RETURN005 scenario=" << scenario << " considered=" << outcome.sites_considered
+              << " active=" << outcome.active_outings_considered << " returned=" << outcome.members_returned
+              << " last_after=" << site->active_outing.last_advanced_minutes << std::endl;
+    for( const auto &note : outcome.notes ) {
+        std::cout << "RETURN005 exposed=" << casualty_first << " note=" << note << std::endl;
+    }
+    CHECK_FALSE( site->active_outing.is_active() );
+}
+
 TEST_CASE( "native off-bubble body catch-up preserves refusal injury and casualty provenance",
            "[bandit_live_world][handover_stability_067][handover_finite_controls_067]" )
 {

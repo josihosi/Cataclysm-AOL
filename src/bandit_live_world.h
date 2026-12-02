@@ -2633,6 +2633,8 @@ bool record_local_pair_abstract_resume_progress( site_record &site,
         const simulation_advance_cursor &expected_cursor, int current_minutes,
         const std::vector<local_abstract_resume_progress_read> &member_reads,
         const std::function<void()> &commit_members = {} );
+bool structural_return_receipt_is_authenticated( const site_record &site,
+        const structural_member_return_receipt &receipt, int now_minutes );
 bool record_structural_member_physical_return( site_record &site,
         const simulation_advance_cursor &expected_cursor, character_id member_id,
         const tripoint_abs_omt &returned_omt, int current_minutes,
