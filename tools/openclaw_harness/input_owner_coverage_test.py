@@ -37,6 +37,7 @@ SUPPORTED = {
     "src/debug_menu.cpp",
     "src/overmap_ui.cpp",
     "src/popup.cpp",
+    "src/radio_ui.cpp",
     "src/string_input_popup.cpp",
     "src/uilist.cpp",
 }
@@ -158,6 +159,13 @@ class InputOwnerCoverageTest( unittest.TestCase ):
         self.assertIn( '"map_editor"', source )
         self.assertIn( '"editmap.move_target"', source )
         self.assertIn( '"editmap.close"', source )
+
+    def test_radio_chat_withholds_the_warned_storm_send( self ) -> None:
+        source = ( SOURCE_ROOT / "radio_ui.cpp" ).read_text()
+        dispatch = source.split( "dispatch_semantic_action( const semantic_action_request", 1 )[1]
+        dispatch, actions = dispatch.split( "semantic_actions() const", 1 )
+        self.assertRegex( dispatch, r'if\( request\.action_id == "radio_chat\.send" [^\n]*!storm_is_warned\(\)' )
+        self.assertRegex( actions, r'\{ "radio_chat\.send", [^\n]*!storm_is_warned\(\)' )
 
     def test_npc_inspection_has_focused_parent_and_child_owners( self ) -> None:
         source = ( SOURCE_ROOT / "npc_inspection.cpp" ).read_text()

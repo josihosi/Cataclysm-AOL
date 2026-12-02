@@ -1,8 +1,10 @@
 #include "radio_ui.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <future>
+#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
@@ -12,8 +14,11 @@
 #include "avatar.h"
 #include "calendar.h"
 #include "cata_scope_helpers.h"
+#include "catacharset.h"
 #include "character.h"
+#include "do_turn.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "imgui/imgui_stdlib.h"
 #include "input_context.h"
 #include "migo_tower_native.h"
@@ -28,6 +33,7 @@
 #include "radio_memory.h"
 #include "radio_storm.h"
 #include "rng.h"
+#include "semantic_surface.h"
 #include "speech.h"
 #include "string_formatter.h"
 #include "translations.h"
@@ -38,10 +44,49 @@ namespace
 {
 constexpr int channel_columns = 4;
 constexpr int channels_per_column = radio_contacts::channel_count / channel_columns;
+constexpr std::size_t semantic_draft_max_bytes = 4096;
 
 std::string transmission_key( int channel )
 {
     return "radio_spoke_on_" + std::to_string( channel );
+}
+
+bool radio_control_byte( unsigned char ch )
+{
+    return ( ch < 0x20 && ch != '\n' && ch != '\t' ) || ch == 0x7f;
+}
+
+void reset_radio_draft_widget( ImGuiID widget_id )
+{
+    ImGuiContext *context = ImGui::GetCurrentContext();
+    if( !context || !widget_id ) {
+        return;
+    }
+    if( context->ActiveId == widget_id ) {
+        cataimgui::client::clear_text_focus();
+    }
+    // Drop this editor's undo history and deactivated writeback before
+    // replacing its text. Reuse its multiline widget.
+    if( context->InputTextState.ID == widget_id ) {
+        context->InputTextState.ID = 0;
+    }
+    if( context->InputTextDeactivatedState.ID == widget_id ) {
+        context->InputTextDeactivatedState.ID = 0;
+    }
+}
+
+std::string semantic_audible_text( const std::string &heard )
+{
+    constexpr std::size_t max_characters = 4096;
+    std::string text = heard;
+    if( text.size() > max_characters ) {
+        const utf8_wrapper utf8( text );
+        if( utf8.length() > max_characters ) {
+            text = utf8.substr( 0, max_characters ).str() + "…";
+        }
+    }
+    std::replace_if( text.begin(), text.end(), radio_control_byte, ' ' );
+    return text;
 }
 
 class radio_chat : public cataimgui::window
@@ -90,12 +135,28 @@ class radio_chat : public cataimgui::window
         }
 
         void show() {
-            while( get_is_open() || ending_due ) {
+            std::optional<semantic_surface_scope> semantic_scope;
+            bool semantic_close = false;
+            semantic_surface_manager *manager = active_semantic_surface_manager();
+            while( !semantic_close && ( get_is_open() || ending_due ) ) {
+                if( std::exchange( recreate_chat_scope, false ) ) {
+                    semantic_scope.reset();
+                }
                 finish_reply();
                 if( shared && !floor.holds() && !awaiting_reply() && !ending_due ) {
                     advance_floor();
                 }
                 ui_manager::redraw();
+                if( manager && !semantic_scope ) {
+                    semantic_scope.emplace( *manager, "radio_chat",
+                                            string_format( _( "Radio · Channel %02d" ), frequency ),
+                                            semantic_payload(), semantic_actions(),
+                    [&]( const semantic_action_request &request ) {
+                        return dispatch_semantic_action( request, semantic_close );
+                    } );
+                } else if( semantic_scope ) {
+                    semantic_scope->publish( semantic_payload(), semantic_actions() );
+                }
                 if( ending_due ) {
                     if( reply_clock::now() >= *ending_due ) {
                         radio_storm::resolve_ending( get_avatar(), storm->instance );
@@ -113,8 +174,15 @@ class radio_chat : public cataimgui::window
                     activate( button );
                     continue;
                 }
+                if( semantic_scope && semantic_scope->consume_request() ) {
+                    continue;
+                }
                 input_context &active_ctxt = draft_focused ? draft_ctxt : ctxt;
-                const std::string action = active_ctxt.handle_input( 25 );
+                std::string action;
+                {
+                    openclaw_harness_native_input_scope input_phase;
+                    action = active_ctxt.handle_input( 25 );
+                }
                 if( action == "QUIT" ) {
                     break;
                 }
@@ -211,9 +279,13 @@ class radio_chat : public cataimgui::window
                 ImGui::BeginDisabled();
             }
             ImGui::PushStyleVar( ImGuiStyleVar_FramePadding, ImVec2( 0.55f * line, 0.35f * line ) );
+            draft_widget_id = ImGui::GetID( "##radio_draft" );
             const bool submitted = ImGui::InputTextMultiline( "##radio_draft", &draft,
                                    ImVec2( ImGui::GetContentRegionAvail().x, draft_height ),
                                    flags, track_caret, this );
+            if( ImGui::IsItemEdited() ) {
+                ++draft_revision;
+            }
             ImGui::PopStyleVar();
             if( !can_transmit() ) {
                 ImGui::EndDisabled();
@@ -325,6 +397,9 @@ class radio_chat : public cataimgui::window
         std::optional<radio_meeting::offer> pending_offer;
         bool human_no_reply = false;
         std::string draft;
+        std::size_t draft_revision = 0;
+        ImGuiID draft_widget_id = 0;
+        bool recreate_chat_scope = false;
         std::vector<message> transcript;
         std::string last_spoke;
         std::optional<size_t> callback_divider;
@@ -347,6 +422,88 @@ class radio_chat : public cataimgui::window
 
         bool can_transmit() const {
             return !awaiting_reply() && !ending_due && ( floor.holds() || !shared );
+        }
+
+        bool has_draft() const {
+            return draft.find_first_not_of( " \t\r\n" ) != std::string::npos;
+        }
+
+        semantic_action_dispatch_result dispatch_semantic_action( const semantic_action_request &request,
+                bool &semantic_close ) {
+            if( request.stable_id ) {
+                return { false, "invalid_stable_id" };
+            }
+            if( request.action_id == "radio_chat.draft" ) {
+                const auto text = request.parameters.find( "text" );
+                if( request.parameters.size() != 1 || text == request.parameters.end() ||
+                    text->second.size() > semantic_draft_max_bytes ||
+                    std::any_of( text->second.begin(), text->second.end(), radio_control_byte ) ) {
+                    return { false, "invalid_parameters" };
+                }
+                if( !can_transmit() ) {
+                    return { false, "radio_not_ready" };
+                }
+                if( draft != text->second ) {
+                    reset_radio_draft_widget( draft_widget_id );
+                    draft = text->second;
+                    caret = static_cast<int>( draft.size() );
+                    focus_draft();
+                }
+                // Every accepted edit grants a fresh frame, including an
+                // identical replacement or clearing an empty draft.
+                ++draft_revision;
+                return { true };
+            }
+            if( !request.parameters.empty() ) {
+                return { false, "invalid_parameters" };
+            }
+            if( request.action_id == "radio_chat.send" && can_transmit() && has_draft() && !storm_is_warned() ) {
+                reset_radio_draft_widget( draft_widget_id );
+                send_draft();
+                return { true };
+            }
+            if( request.action_id == "radio_chat.close" && !ending_due ) {
+                semantic_close = true;
+                return { true };
+            }
+            return { false, "radio_not_ready" };
+        }
+
+        std::map<std::string, std::string> semantic_payload() const {
+            std::map<std::string, std::string> payload = {
+                { "channel", std::to_string( frequency ) },
+                { "draft_ready", has_draft() ? "true" : "false" },
+                { "draft_revision", std::to_string( draft_revision ) },
+                { "transcript_lines", std::to_string( transcript.size() ) },
+                { "status", ending_due ? "ending" : storm_is_warned() ? "final_send_requires_native_controls" :
+                  awaiting_reply() ? "waiting_for_reply" :
+                  human_no_reply ? "no_reply" : can_transmit() ? "ready" : "listening" }
+            };
+            if( storm ) {
+                const std::string warning = radio_storm::warning( storm->transmissions.size() );
+                if( !warning.empty() ) {
+                    payload["storm_warning"] = warning;
+                }
+            }
+            const auto heard = std::find_if( transcript.rbegin(), transcript.rend(),
+            []( const message &line ) {
+                return !line.from_player;
+            } );
+            if( heard != transcript.rend() ) {
+                payload["latest_reply"] = semantic_audible_text( heard->text );
+                payload["latest_reply_speaker"] = heard->speaker.empty() ? _( "Voice" ) :
+                                                  semantic_audible_text( heard->speaker );
+                payload["latest_reply_line"] = std::to_string( std::distance( heard, transcript.rend() ) );
+            }
+            return payload;
+        }
+
+        std::vector<semantic_action_descriptor> semantic_actions() const {
+            return {
+                { "radio_chat.draft", "", _( "Set radio draft" ), can_transmit() },
+                { "radio_chat.send", "", _( "Send radio draft" ), can_transmit() && has_draft() && !storm_is_warned() },
+                { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
+            };
         }
 
         bool storm_is_warned() const {
@@ -509,7 +666,7 @@ class radio_chat : public cataimgui::window
             if( !can_transmit() ) {
                 return;
             }
-            if( draft.find_first_not_of( " \t\r\n" ) != std::string::npos ) {
+            if( has_draft() ) {
                 human_no_reply = false;
                 get_avatar().set_value( transmission_key( frequency ), 1 );
                 for( const tripoint_abs_omt &anchor : migo_receivers ) {
@@ -754,11 +911,21 @@ class radio_chat : public cataimgui::window
                    choices[menu.ret] : nullptr;
         }
 
+        void refresh_chat_after_modal() {
+            semantic_surface_manager *manager = active_semantic_surface_manager();
+            if( manager && manager->top() && manager->top()->kind == "radio_chat" ) {
+                // Service replies that became ready while the child owned input
+                // before publishing the restored chat.
+                recreate_chat_scope = manager->withhold_parent_authority_until_recreated( manager->top()->surface_id );
+            }
+        }
+
         void activate( footer_button button ) {
             cataimgui::client::clear_text_focus();
             if( button == footer_button::map ) {
                 restore_on_out_of_scope<bool> restore_visibility( hide_ui );
                 hide_ui = true;
+                refresh_chat_after_modal();
                 radio_ui::browse_overmap();
             } else if( button == footer_button::listen ) {
                 if( storm ) {
@@ -773,6 +940,7 @@ class radio_chat : public cataimgui::window
                     send_draft();
                 }
             } else if( awaiting_reply() ) {
+                refresh_chat_after_modal();
                 popup( _( "Wait for the reply before agreeing." ) );
             } else {
                 proposal *chosen = shared ? choose_proposal() : nullptr;
@@ -877,20 +1045,67 @@ class radio_dial : public cataimgui::window
         void show() {
             // Let ImGui measure the new window before drawing the first visible frame.
             ui_manager::redraw();
+            semantic_surface_manager *manager = active_semantic_surface_manager();
+            std::optional<semantic_surface_scope> semantic_scope;
+            bool semantic_close = false;
+            bool semantic_tune = false;
             while( get_is_open() ) {
                 ui_manager::redraw();
-                const std::string action = ctxt.handle_input();
-                if( action == "QUIT" ) {
+                if( !get_is_open() ) {
                     break;
                 }
-                if( action == "CONFIRM" ) {
-                    tuned_channel = selected.x * channels_per_column + selected.y + 1;
+                if( manager && !semantic_scope ) {
+                    semantic_scope.emplace( *manager, "radio_dial", _( "Scan channels" ),
+                                            semantic_payload(), semantic_actions(),
+                    [&]( const semantic_action_request &request ) -> semantic_action_dispatch_result {
+                        if( !request.parameters.empty() ) {
+                            return { false, "invalid_parameters" };
+                        }
+                        if( request.action_id == "radio_dial.close" && !request.stable_id ) {
+                            semantic_close = true;
+                            return { true };
+                        }
+                        if( request.action_id != "radio_dial.tune" || !request.stable_id ) {
+                            return { false, "invalid_stable_id" };
+                        }
+                        const std::string &target = *request.stable_id;
+                        int channel = 0;
+                        const auto parsed = std::from_chars( target.data(), target.data() + target.size(), channel );
+                        if( parsed.ec != std::errc{} || parsed.ptr != target.data() + target.size() ||
+                            channel < 1 || channel > radio_contacts::channel_count || target != std::to_string( channel ) ) {
+                            return { false, "invalid_stable_id" };
+                        }
+                        selected = point( ( channel - 1 ) / channels_per_column,
+                                          ( channel - 1 ) % channels_per_column );
+                        semantic_tune = true;
+                        return { true };
+                    } );
+                } else if( semantic_scope ) {
+                    semantic_scope->publish( semantic_payload(), semantic_actions() );
+                }
+                std::string action;
+                if( !semantic_scope || !semantic_scope->consume_request() ) {
+                    openclaw_harness_native_input_scope input_phase;
+                    action = ctxt.handle_input( semantic_scope ? 25 : -1 );
+                }
+                if( semantic_close || action == "QUIT" ) {
+                    break;
+                }
+                if( semantic_tune || action == "CONFIRM" ) {
+                    semantic_tune = false;
+                    tuned_channel = selected_channel();
+                    if( semantic_scope ) {
+                        // Recreate the dial with the post-conversation status
+                        // before it can receipt a close or accept another tune.
+                        manager->withhold_parent_authority_until_recreated( semantic_scope->surface_id() );
+                    }
                     restore_on_out_of_scope<bool> restore_visibility( hide_ui );
                     hide_ui = true;
                     radio_chat chat( *tuned_channel, player_name, location,
                                      contacts.migo_receivers[*tuned_channel - 1],
                                      contacts.humans[*tuned_channel - 1] );
                     chat.show();
+                    semantic_scope.reset();
                     if( get_avatar().is_dead_state() ) {
                         break;
                     }
@@ -967,6 +1182,31 @@ class radio_dial : public cataimgui::window
         input_context ctxt{ "RADIO_DIAL" };
         point selected = point::zero;
         std::optional<int> tuned_channel;
+
+        int selected_channel() const {
+            return selected.x * channels_per_column + selected.y + 1;
+        }
+
+        std::map<std::string, std::string> semantic_payload() const {
+            return {
+                { "channel_count", std::to_string( radio_contacts::channel_count ) },
+                { "selected_channel", std::to_string( selected_channel() ) },
+                { "tuned_channel", tuned_channel ? std::to_string( *tuned_channel ) : "" }
+            };
+        }
+
+        std::vector<semantic_action_descriptor> semantic_actions() const {
+            std::vector<semantic_action_descriptor> actions;
+            for( int channel = 1; channel <= radio_contacts::channel_count; ++channel ) {
+                const bool voice = contacts.voices.test( channel - 1 );
+                const bool transmitted = get_avatar().maybe_get_value( transmission_key( channel ) ) != nullptr;
+                actions.push_back( { "radio_dial.tune", std::to_string( channel ),
+                                     string_format( voice ? _( "Channel %02d · Voice%s" ) : _( "Channel %02d · Quiet%s" ),
+                                                    channel, transmitted ? " ★" : "" ), true } );
+            }
+            actions.push_back( { "radio_dial.close", "", _( "Close dial" ), true } );
+            return actions;
+        }
 };
 } // namespace
 
@@ -981,6 +1221,10 @@ std::optional<int> radio_ui::scan_channels( Character *p, item *, const tripoint
 void radio_ui::scan_channels( Character &player )
 {
     if( player.is_avatar() ) {
+        std::optional<semantic_surface_manager_session> semantic_session;
+        if( !active_semantic_surface_manager() && openclaw_harness_semantic_session_active() ) {
+            semantic_session.emplace( openclaw_harness_semantic_surface_manager() );
+        }
         radio_dial dial( player );
         dial.show();
     }

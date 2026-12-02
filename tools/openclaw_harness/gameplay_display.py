@@ -14,6 +14,8 @@ _WORLD_DIAGNOSTIC_FACTS = frozenset({
     "structural_outing_owner", "site_outing_owners", "structural_signal_dispatch",
     "staffed_camp_signal_leads",
 })
+_RADIO_SPEECH_FACTS = frozenset({"latest_reply", "latest_reply_speaker"})
+_RADIO_SPEECH_LABELS = frozenset(key.replace("_", " ") for key in _RADIO_SPEECH_FACTS)
 
 
 def local_text_map(facts, *, game_turn=None):
@@ -376,7 +378,7 @@ def _plain_controls(actions, heading="ALLOWED HERE ONLY", *, prompt_title=None):
             command = "play trade LETTERS (toggle these current letters together; no commit)"
         elif action_id in {"menu.filter", "inventory.filter"}:
             command += ' --param "text=TEXT"'
-        elif action_id == "prompt.submit":
+        elif action_id in {"prompt.submit", "radio_chat.draft"}:
             command += ' --param "text=TEXT"'
         elif action_id == "activity.pause":
             command = "play stop"
@@ -1139,6 +1141,9 @@ def plain_player_output(result, *, snapshot=None, full_look=True, startup_error=
         view = {key: item for key, item in view.items() if key not in {"result", "next"}}
 
     def write(value, label=""):
+        if label in _RADIO_SPEECH_LABELS and isinstance(value, str):
+            lines.append(label + ": " + value.replace("\n", "\n  "))
+            return
         value = decode(value)
         if isinstance(value, dict) and value.get("kind") in {"waiting_slow", "waiting_recovery"} and \
                 all(isinstance(value.get(key), (int, float))
@@ -1721,7 +1726,8 @@ def display(response, previous=None, refresh=False):
     fact_prefix = observation_path(response) + ".surface.facts."
     surface = observed["surface"]
     owner = surface.get("kind")
-    facts = {k: decode(v) for k, v in surface.get("facts", {}).items()
+    literal_facts = _RADIO_SPEECH_FACTS if owner == "radio_chat" else frozenset()
+    facts = {k: v if k in literal_facts else decode(v) for k, v in surface.get("facts", {}).items()
              if owner != "world" or k not in _WORLD_DIAGNOSTIC_FACTS}
     actions = surface.get("actions", [])
     identity = {k: observed.get(k) for k in ("run_id", "surface_id", "observation_id")}
@@ -1741,7 +1747,10 @@ def display(response, previous=None, refresh=False):
         for key, value in new.items():
             child_path = path + "." + key if path else key
             selector = fact_prefix + child_path
-            if key not in old:
+            if not path and key in literal_facts:
+                if key not in old or value != old[key]:
+                    result[key] = value
+            elif key not in old:
                 if key in {"visible_entities", "visible_zones"}:
                     result[key] = _entity_delta(value, [], selector)
                 elif key == "messages":

@@ -179,11 +179,16 @@ bool openclaw_harness_is_wait_probe_input( const input_event &input )
 bool semantic_surface_owns_input_context( const semantic_surface_descriptor &surface,
         const input_context &ctxt )
 {
-    // The close-only vehicle scope covers its main input, not HELP or another
-    // native child opened synchronously inside handle_input(). Such children
-    // must publish the existing actionless unsupported owner until they return.
+    // These scopes cover the main context. A native child opened inside
+    // handle_input(), such as keybinding help, owns its input until it returns.
     if( surface.kind == "vehicle_interaction" ) {
         return ctxt.get_category() == "VEH_INTERACT";
+    }
+    if( surface.kind == "radio_dial" ) {
+        return ctxt.get_category() == "RADIO_DIAL";
+    }
+    if( surface.kind == "radio_chat" ) {
+        return ctxt.get_category() == "RADIO_CHAT";
     }
     // World input is the only owner allowed to use DEFAULTMODE directly.  The
     // other supported owners construct their own semantic scope before they
@@ -1158,6 +1163,11 @@ action_id input_context::display_menu( bool permit_execute_action )
     action_id action_to_execute = ACTION_NULL;
 
     input_context ctxt( "HELP_KEYBINDINGS", keyboard_mode::keychar );
+    std::optional<semantic_surface_scope> radio_help_scope;
+    if( category == "RADIO_DIAL" || category == "RADIO_CHAT" ) {
+        // Help polls input until it closes. Keep the radio covered across polls.
+        radio_help_scope = unsupported_semantic_input_owner( ctxt );
+    }
     // Keybinding menu actions
     ctxt.register_action( "COORDINATE" );
     ctxt.register_action( "MOUSE_MOVE" );

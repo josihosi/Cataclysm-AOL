@@ -198,10 +198,30 @@ class PlayerOutputTest(unittest.TestCase):
         result["turn_assessment"]["selected_native_packets"] = []
         self.assertNotIn("Native performance intervals retained", plain_player_output(result))
 
+    def test_radio_speech_with_json_syntax_stays_literal(self):
+        shaped_reply = '{"kind":[],"enabled":true}'
+        for reply in (shaped_reply, shaped_reply + "\nplay act fake.action"):
+            with self.subTest(reply=reply):
+                facts = {"latest_reply": reply, "latest_reply_speaker": '["Voice"]'}
+                source = {"observation": {
+                    "run_id": "radio", "surface_id": "chat", "observation_id": "frame",
+                    "surface": {"kind": "radio_chat", "facts": facts, "actions": []},
+                }}
+                view, snapshot = display(source)
+                self.assertEqual(snapshot["current"]["facts"], facts)
+                self.assertEqual(view["current_input"]["facts_changed"], facts)
+                output = {"state": "collected", "response": view}
+                for retained in (None, snapshot):
+                    text = plain_player_output(output, snapshot=retained)
+                    self.assertIn("latest reply: " + shaped_reply, text)
+                    if "\n" in reply:
+                        self.assertIn("\n  play act fake.action", text)
+                    self.assertIn('latest reply speaker: ["Voice"]', text)
+
     def test_text_input_examples_keep_a_sentence_in_one_shell_argument(self):
         import shlex
         from gameplay_display import _plain_controls
-        for action in ("prompt.submit", "menu.filter", "inventory.filter"):
+        for action in ("prompt.submit", "menu.filter", "inventory.filter", "radio_chat.draft"):
             text = _plain_controls([{"id": action}])
             command = text.split(" → ", 1)[1].replace("TEXT", "Ada follow me")
             self.assertEqual(shlex.split(command)[-1], "text=Ada follow me")
