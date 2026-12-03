@@ -58,13 +58,18 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         self.assertEqual(self.plain.read_bytes(), self.stale)
 
     def test_archive_mode_and_alternate_helper_root(self):
-        os.chmod(self.archive, 0o640)
+        if os.name != 'nt':
+            os.chmod(self.archive, 0o640)
         plain, version, data = harness.extract_overmap_payload(self.archive)
         harness.write_overmap_payload(plain, version, data)
-        self.assertEqual(self.archive.stat().st_mode & 0o777, 0o640)
+        if os.name != 'nt':
+            self.assertEqual(self.archive.stat().st_mode & 0o777, 0o640)
         alternate = self.world / 'alternate-repo'
         alternate.mkdir()
-        (alternate / 'zzip').symlink_to(Path(__file__).resolve().parents[2] / 'zzip')
+        helper = 'zzip.exe' if os.name == 'nt' else 'zzip'
+        shutil.copyfile(Path(__file__).resolve().parents[2] / helper, alternate / helper)
+        if os.name != 'nt':
+            os.chmod(alternate / helper, 0o755)
         with mock.patch.object(audit, 'zzip_binary', wraps=audit.zzip_binary) as selected:
             audit.load_text_from_overmap_file(alternate, self.archive)
         selected.assert_called_once_with(alternate)
@@ -133,6 +138,21 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         self.assertEqual(self.archive.read_bytes(), before)
         self.assertEqual(self.plain.read_bytes(), self.stale)
 
+    def test_helper_rejects_non_overmap_archive_name(self):
+        invalid = self.world / 'overmaps/worldoptions.json.zzip'
+        shutil.copyfile(self.archive, invalid)
+        before = (self.world / 'worldoptions.json').read_bytes()
+        with self.assertRaises(SystemExit):
+            harness.run_zzip(invalid)
+        self.assertEqual((self.world / 'worldoptions.json').read_bytes(), before)
+
+    def test_compressed_adoption_requires_overmap_dictionary(self):
+        (self.world / 'overmaps.dict').unlink()
+        (self.world / 'maps.dict').write_bytes(b'compressed world')
+        with self.assertRaisesRegex(SystemExit, 'missing overmaps.dict'):
+            harness._audit_staged_representative_source_geometry(
+                self.world, {'player_save': 'player.sav.zzip'}, preserve_existing_plaintext=True)
+
     def test_nested_dimension_and_failed_write_cleanup(self):
         dimension = self.world / 'dimension'
         (dimension / 'overmaps').mkdir(parents=True)
@@ -146,6 +166,25 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
                 harness.write_overmap_payload(plain, version, data)
         self.assertFalse(plain.exists())
         self.assertEqual(nested.read_bytes(), before)
+
+    def test_alias_and_audit_source_enumeration(self):
+        (self.world / 'overmaps/o.1.1').write_bytes(self.stale)
+        self.assertEqual(audit.iter_overmap_sources(self.world), [self.archive])
+        uncompressed = self.world / 'plain-world'
+        uncompressed.mkdir()
+        (uncompressed / 'worldoptions.json').write_text('[]')
+        (uncompressed / 'o.2.3').write_bytes(self.stale)
+        self.assertEqual(audit.iter_overmap_sources(uncompressed), [uncompressed / 'o.2.3'])
+        placement = {'overmap_special_placements': [{'special': 'bandit_camp', 'placements':
+                     [{'points': [{'p': [1, 2, 0]}]}]}]}
+        (uncompressed / 'o.2.3').write_text('# version 39\n' + json.dumps(placement, separators=(',', ':')))
+        found = audit.load_special_placements(Path(__file__).resolve().parents[2], uncompressed, {'bandit_camp'})
+        self.assertEqual([(item.overmap_file, item.points) for item in found], [('o.2.3', [(1, 2, 0)])])
+        if os.name != 'nt':
+            alias = self.world / 'overmaps/o.2.2.zzip'
+            alias.symlink_to(self.archive)
+            with self.assertRaises(SystemExit):
+                harness.extract_overmap_payload(alias)
 
 
 if __name__ == '__main__':

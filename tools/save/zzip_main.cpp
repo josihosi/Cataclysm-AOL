@@ -5,6 +5,7 @@
 #include <iostream>
 #include <optional>
 #include <map>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -615,6 +616,10 @@ static int handle_file_contextual( std::filesystem::path const &input_file )
         }
         if( parts[0] == kOvermapsFolder ) {
             // overmaps/o.x.y.zzip[o.x.y] -> o.x.y
+            static const std::regex overmap_name( R"(o\.-?[0-9]+\.-?[0-9]+\.zzip)" );
+            if( !std::regex_match( parts.back().generic_u8string(), overmap_name ) ) {
+                throw IDK( input_file );
+            }
             world_relative_output_folder = "";
         }
         if( parts[0].extension() == kMapMemoryExt ) {

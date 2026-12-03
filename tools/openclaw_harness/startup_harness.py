@@ -27988,6 +27988,11 @@ class _ExtractedOvermapPath(type(Path())):
 def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] = None) -> Tuple[Path, str, Dict[str, Any]]:
     """Read an archive in isolation; a plaintext sibling is never authoritative."""
     overmap_path = Path(overmap_path)
+    expected_name = overmap_path.name.removesuffix(".zzip")
+    if not re.fullmatch(r"o\.-?\d+\.-?\d+", expected_name):
+        raise SystemExit(f"Invalid overmap filename: {overmap_path}")
+    if overmap_path.is_symlink() or overmap_path.parent.is_symlink():
+        raise SystemExit(f"Overmap aliases are not supported: {overmap_path}")
     resolved = overmap_path.resolve()
     world_root = next((p for p in resolved.parents if (p / "worldoptions.json").is_file()), None)
     compressed = world_root is not None and any((world_root / name).exists() for name in
@@ -28001,6 +28006,8 @@ def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] =
             overmap_path = archive_dir / (resolved.name + ".zzip")
     scratch = None
     if overmap_path.suffix == ".zzip":
+        if overmap_path.is_symlink() or overmap_path.parent.is_symlink():
+            raise SystemExit(f"Overmap aliases are not supported: {overmap_path}")
         archive = overmap_path.resolve()
         if not archive.is_file():
             raise SystemExit(f"Overmap archive not found: {overmap_path}")
@@ -28881,6 +28888,8 @@ def _audit_staged_representative_source_geometry(
     # Existing native archive helpers extract next to their input. Stage only
     # required metadata, never a world/maps/body tree, to keep this audit read-only.
     player = transform["player_save"]
+    if any((world_dir / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict")) and not (world_dir / "overmaps.dict").is_file():
+        raise SystemExit("Compressed world is missing overmaps.dict")
     if Path(player).name != player:
         raise SystemExit("Representative metadata audit needs a local player filename")
     with tempfile.TemporaryDirectory(prefix="representative-home-metadata-") as temporary:

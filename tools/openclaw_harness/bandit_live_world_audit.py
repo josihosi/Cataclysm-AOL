@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -217,21 +218,19 @@ def load_text_from_overmap_file(repo_root: Path, path: Path) -> str:
 
 
 def iter_overmap_sources(save_dir: Path) -> list[Path]:
-    overmaps_dir = save_dir / "overmaps"
-    if not overmaps_dir.is_dir():
+    world_root = next((p for p in (save_dir, *save_dir.parents) if (p / "worldoptions.json").is_file()), save_dir)
+    compressed = any((world_root / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
+    source_dir = save_dir / "overmaps" if compressed else save_dir
+    if not source_dir.is_dir():
         return []
-    paths = [path for path in overmaps_dir.iterdir() if path.is_file() and (path.suffix == ".zzip" or path.name.startswith("o."))]
+    pattern = r"o\.-?\d+\.-?\d+\.zzip" if compressed else r"o\.-?\d+\.-?\d+"
+    paths = [path for path in source_dir.iterdir() if path.is_file() and re.fullmatch(pattern, path.name)]
     return sorted(paths)
 
 
 def load_special_placements(repo_root: Path, save_dir: Path, relevant_special_ids: set[str]) -> list[SpecialPlacement]:
     placements: list[SpecialPlacement] = []
-    seen_plain_names: set[str] = set()
     for path in iter_overmap_sources(save_dir):
-        if path.suffix != ".zzip":
-            seen_plain_names.add(path.name)
-            if f"{path.name}.zzip" in {candidate.name for candidate in iter_overmap_sources(save_dir)}:
-                continue
         text = load_text_from_overmap_file(repo_root, path)
         raw_placements = extract_json_array_after_key(text, '"overmap_special_placements":')
         for entry in raw_placements:
