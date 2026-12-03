@@ -300,7 +300,8 @@ struct ZzipStream {
 
 static int decompress_to( std::filesystem::path const &zzip_path,
                           std::filesystem::path output_folder,
-                          std::filesystem::path const &dict )
+                          std::filesystem::path const &dict,
+                          const std::optional<std::string> &expected_overmap = std::nullopt )
 {
     std::cout << "Decompressing " << zzip_path.generic_u8string() << " -> " <<
               output_folder.generic_u8string() << std::endl;
@@ -361,6 +362,12 @@ static int decompress_to( std::filesystem::path const &zzip_path,
         entry_map[filename] = std::move( *entry );
     }
 
+    // Validate every member before writing anything. An overmap archive owns
+    // exactly its named overmap, never an arbitrary path supplied by a save.
+    if( expected_overmap && ( entry_map.size() != 1 ||
+                             entry_map.begin()->first != *expected_overmap ) ) {
+        throw std::runtime_error( "Overmap archive has unexpected members" );
+    }
     for( const std::pair<const std::string, ZzipEntry> &entry : entry_map ) {
         const std::string &filename = entry.second.path;
         const char *entry_base = entry.second.base;
@@ -615,8 +622,10 @@ static int handle_file_contextual( std::filesystem::path const &input_file )
             world_relative_output_folder = parts[0];
         }
 
+        const std::optional<std::string> expected_overmap = parts[0] == kOvermapsFolder ?
+                std::optional<std::string>( parts.back().stem().generic_u8string() ) : std::nullopt;
         return decompress_to( world_root / relative_input, world_root / world_relative_output_folder,
-                              dict );
+                              dict, expected_overmap );
     }
 
     std::filesystem::path entry_key;

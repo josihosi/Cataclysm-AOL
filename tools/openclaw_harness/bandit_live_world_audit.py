@@ -209,7 +209,7 @@ def extract_json_array_after_key(text: str, key: str) -> list[Any]:
 def load_text_from_overmap_file(repo_root: Path, path: Path) -> str:
     # Share the isolated archive reader with the fixture and saved-state routes.
     from startup_harness import cleanup_extracted_overmap, extract_overmap_payload
-    plain_path, _, payload = extract_overmap_payload(path)
+    plain_path, _, payload = extract_overmap_payload(path, helper_root=repo_root)
     try:
         return plain_path.read_text(encoding="utf-8")
     finally:

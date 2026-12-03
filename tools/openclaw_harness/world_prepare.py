@@ -260,84 +260,87 @@ def _edit_geometry(world, terrain, specials, resolve):
         if not archived.exists():
             raise ValueError(f"unknown map at {next(iter(changes.values()))[0]}: overmap {ox},{oy} is unsaved")
         plain, version, payload = h.extract_overmap_payload(archived)
-        layers = payload["layers"]
-        planes = {}
-        occupied = {tuple(point["p"]): entry["special"]
-                    for entry in payload["overmap_special_placements"]
-                    for placement in entry["placements"] for point in placement["points"]}
-        known = {entry[0] for layer in layers for entry in layer}
-        dirty = []
-        existing_groups = {(entry["special"], tuple(site.get("origin") or site["points"][0]["p"]),
-                            frozenset(tuple(p["p"]) for p in site["points"]))
-                           for entry in payload["overmap_special_placements"] for site in entry["placements"]
-                           if site["points"]}
-        reused = {point for special, origin, footprint in groups[ox, oy]
-                  if (special, origin, frozenset(footprint)) in existing_groups for point in footprint}
-        for local, (absolute, identifier, special) in changes.items():
-            if local in occupied and (local not in reused or occupied[local] != special):
-                raise ValueError(f"{absolute} already belongs to special {occupied[local]}")
-            if special is None and identifier not in known:
-                if game_terrain is None:
-                    game_terrain = _defined_terrain(world)
-                if identifier not in game_terrain:
-                    raise ValueError(f"unknown terrain {identifier!r} in the save and active game data")
-            z = h.overmap_layer_index(local[2])
-            if z not in planes:
-                planes[z] = h.decode_overmap_layer(layers[z], context=str(archived))
-            idx = h.overmap_flat_index(local)
-            previous = planes[z][idx]
-            if local in reused:
-                if previous != identifier:
-                    raise ValueError(f"existing {special} footprint terrain disagrees at {absolute}: {previous}")
-                continue
-            if special:
-                if game_terrain is None:
-                    game_terrain = _defined_terrain(world)
-                terrain_type = game_terrain.get(previous, previous)
-                empty_layer = (absolute[2] > 0 and previous == "open_air") or (
-                    absolute[2] < 0 and previous in {"empty_rock", "solid_earth", "deep_rock"})
-                if not empty_layer and terrain_type not in special_locations[absolute]:
-                    raise ValueError(f"unsuitable terrain {previous!r} for {special} at {absolute}")
-            if special or previous != identifier:
-                dirty.append(absolute)
-            planes[z][idx] = identifier
-        existing = _generated_tiles(world, dirty)
-        if existing:
-            raise ValueError(f"existing generated local terrain at {sorted(existing)[0]}; choose an ungenerated tile")
-        if not dirty:
-            h.cleanup_extracted_overmap(plain, keep=not payload.get("_created_plain", False))
-            continue
-        for z, plane in planes.items():
-            layers[z] = h.encode_overmap_layer(plane)
-        for special, origin, footprint in groups[ox, oy]:
-            if (special, origin, frozenset(footprint)) in existing_groups:
-                continue
-            h.upsert_special_placement(payload, special_id=special, placement_origin=origin, placement_points=footprint)
-            # Native mapgen lazily rolls parameters once for the whole special.
-            # Each OMT must refer to the same initially empty argument slot,
-            # otherwise mapgendata cannot initialize the special on first visit.
-            storage = payload.setdefault("mapgen_arg_storage", [])
-            index = payload.setdefault("mapgen_arg_index", [])
-            if any(tuple(p) in footprint for p, _ in index):
-                raise ValueError(f"mapgen parameters already occupy the target of {special} at {origin}")
-            slot = len(storage)
-            storage.append(None)
-            index.extend([[list(p), slot] for p in footprint])
-        h.write_overmap_payload(plain, version, payload)
-
-        check_path, _, check = h.extract_overmap_payload(archived)
         try:
-            actual_layers = {z: h.decode_overmap_layer(check["layers"][z], context=str(archived)) for z in planes}
-            for local, (absolute, identifier, _) in changes.items():
-                if actual_layers[h.overmap_layer_index(local[2])][h.overmap_flat_index(local)] != identifier:
-                    raise ValueError(f"terrain readback mismatch at {absolute}")
+            layers = payload["layers"]
+            planes = {}
+            occupied = {tuple(point["p"]): entry["special"]
+                        for entry in payload["overmap_special_placements"]
+                        for placement in entry["placements"] for point in placement["points"]}
+            known = {entry[0] for layer in layers for entry in layer}
+            dirty = []
+            existing_groups = {(entry["special"], tuple(site.get("origin") or site["points"][0]["p"]),
+                                frozenset(tuple(p["p"]) for p in site["points"]))
+                               for entry in payload["overmap_special_placements"] for site in entry["placements"]
+                               if site["points"]}
+            reused = {point for special, origin, footprint in groups[ox, oy]
+                      if (special, origin, frozenset(footprint)) in existing_groups for point in footprint}
+            for local, (absolute, identifier, special) in changes.items():
+                if local in occupied and (local not in reused or occupied[local] != special):
+                    raise ValueError(f"{absolute} already belongs to special {occupied[local]}")
+                if special is None and identifier not in known:
+                    if game_terrain is None:
+                        game_terrain = _defined_terrain(world)
+                    if identifier not in game_terrain:
+                        raise ValueError(f"unknown terrain {identifier!r} in the save and active game data")
+                z = h.overmap_layer_index(local[2])
+                if z not in planes:
+                    planes[z] = h.decode_overmap_layer(layers[z], context=str(archived))
+                idx = h.overmap_flat_index(local)
+                previous = planes[z][idx]
+                if local in reused:
+                    if previous != identifier:
+                        raise ValueError(f"existing {special} footprint terrain disagrees at {absolute}: {previous}")
+                    continue
+                if special:
+                    if game_terrain is None:
+                        game_terrain = _defined_terrain(world)
+                    terrain_type = game_terrain.get(previous, previous)
+                    empty_layer = (absolute[2] > 0 and previous == "open_air") or (
+                        absolute[2] < 0 and previous in {"empty_rock", "solid_earth", "deep_rock"})
+                    if not empty_layer and terrain_type not in special_locations[absolute]:
+                        raise ValueError(f"unsuitable terrain {previous!r} for {special} at {absolute}")
+                if special or previous != identifier:
+                    dirty.append(absolute)
+                planes[z][idx] = identifier
+            existing = _generated_tiles(world, dirty)
+            if existing:
+                raise ValueError(f"existing generated local terrain at {sorted(existing)[0]}; choose an ungenerated tile")
+            if not dirty:
+                h.cleanup_extracted_overmap(plain, keep=not payload.get("_created_plain", False))
+                continue
+            for z, plane in planes.items():
+                layers[z] = h.encode_overmap_layer(plane)
             for special, origin, footprint in groups[ox, oy]:
-                if not any(entry["special"] == special and any(tuple(site["origin"]) == origin and
-                           {tuple(p["p"]) for p in site["points"]} == set(footprint) for site in entry["placements"])
-                           for entry in check["overmap_special_placements"]):
-                    raise ValueError(f"missing saved {special} footprint at {origin}")
+                if (special, origin, frozenset(footprint)) in existing_groups:
+                    continue
+                h.upsert_special_placement(payload, special_id=special, placement_origin=origin, placement_points=footprint)
+                # Native mapgen lazily rolls parameters once for the whole special.
+                # Each OMT must refer to the same initially empty argument slot,
+                # otherwise mapgendata cannot initialize the special on first visit.
+                storage = payload.setdefault("mapgen_arg_storage", [])
+                index = payload.setdefault("mapgen_arg_index", [])
+                if any(tuple(p) in footprint for p, _ in index):
+                    raise ValueError(f"mapgen parameters already occupy the target of {special} at {origin}")
+                slot = len(storage)
+                storage.append(None)
+                index.extend([[list(p), slot] for p in footprint])
+            h.write_overmap_payload(plain, version, payload)
+
+            check_path, _, check = h.extract_overmap_payload(archived)
+            try:
+                actual_layers = {z: h.decode_overmap_layer(check["layers"][z], context=str(archived)) for z in planes}
+                for local, (absolute, identifier, _) in changes.items():
+                    if actual_layers[h.overmap_layer_index(local[2])][h.overmap_flat_index(local)] != identifier:
+                        raise ValueError(f"terrain readback mismatch at {absolute}")
+                for special, origin, footprint in groups[ox, oy]:
+                    if not any(entry["special"] == special and any(tuple(site["origin"]) == origin and
+                               {tuple(p["p"]) for p in site["points"]} == set(footprint) for site in entry["placements"])
+                               for entry in check["overmap_special_placements"]):
+                        raise ValueError(f"missing saved {special} footprint at {origin}")
+            finally:
+                h.cleanup_extracted_overmap(check_path, keep=False)
         finally:
-            h.cleanup_extracted_overmap(check_path, keep=False)
+            h.cleanup_extracted_overmap(plain, keep=not payload.get("_created_plain", False))
     return receipt
 
 def _tile_samples(world, player_save, offsets):

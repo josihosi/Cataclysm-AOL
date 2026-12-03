@@ -27325,12 +27325,12 @@ def zzip_binary() -> Path:
     )
 
 
-def run_zzip(path: Path) -> None:
-    from bandit_live_world_audit import zzip_environment
+def run_zzip(path: Path, *, helper_root: Optional[Path] = None) -> None:
+    from bandit_live_world_audit import zzip_binary as audit_zzip_binary, zzip_environment
 
     proc = subprocess.run(
-        [str(zzip_binary()), str(path)],
-        env=zzip_environment(repo_root()),
+        [str(audit_zzip_binary(helper_root) if helper_root is not None else zzip_binary()), str(path)],
+        env=zzip_environment(helper_root if helper_root is not None else repo_root()),
         capture_output=True,
         text=True,
         check=False,
@@ -27969,17 +27969,29 @@ def overmap_plain_path(overmap_path: Path) -> Path:
 
 
 
-_overmap_extractions: Dict[Path, Tuple[tempfile.TemporaryDirectory, Path, Path]] = {}
+class _ExtractedOvermapPath(type(Path())):
+    """Path whose lifetime owns the private extraction and its write target."""
+
+    __slots__ = ("scratch", "archive", "staged_archive")
+
+    def __del__(self) -> None:
+        scratch = getattr(self, "scratch", None)
+        if scratch is not None:
+            scratch.cleanup()
 
 
-def extract_overmap_payload(overmap_path: Path) -> Tuple[Path, str, Dict[str, Any]]:
+def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] = None) -> Tuple[Path, str, Dict[str, Any]]:
     """Read an archive in isolation; a plaintext sibling is never authoritative."""
     overmap_path = Path(overmap_path)
+    resolved = overmap_path.resolve()
+    world_root = next((p for p in resolved.parents if (p / "worldoptions.json").is_file()), None)
+    compressed = world_root is not None and any((world_root / name).exists() for name in
+                                                 ("maps.dict", "mmr.dict", "overmaps.dict"))
+    if overmap_path.suffix == ".zzip" and world_root is not None and not compressed:
+        overmap_path = overmap_plain_path(overmap_path)
     if overmap_path.suffix != ".zzip":
         resolved = overmap_path.resolve()
-        world_root = next((p for p in resolved.parents if (p / "worldoptions.json").is_file()), None)
-        if world_root and any((world_root / name).exists() for name in
-                              ("maps.dict", "mmr.dict", "overmaps.dict")):
+        if compressed:
             archive_dir = resolved.parent if resolved.parent.name == "overmaps" else resolved.parent / "overmaps"
             overmap_path = archive_dir / (resolved.name + ".zzip")
     scratch = None
@@ -28002,7 +28014,10 @@ def extract_overmap_payload(overmap_path: Path) -> Tuple[Path, str, Dict[str, An
             staged_archive = root / "overmaps" / archive.name
             staged_archive.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(archive, staged_archive)
-            run_zzip(staged_archive)
+            if helper_root is None:
+                run_zzip(staged_archive)
+            else:
+                run_zzip(staged_archive, helper_root=helper_root)
             plain_path = overmap_plain_path(staged_archive)
             if not plain_path.is_file():
                 raise SystemExit(f"Overmap archive did not contain its payload: {overmap_path}")
@@ -28015,9 +28030,12 @@ def extract_overmap_payload(overmap_path: Path) -> Tuple[Path, str, Dict[str, An
             raise SystemExit(f"Overmap payload not found: {plain_path}")
     try:
         text = plain_path.read_text(encoding="utf-8")
-        version_line, sep, payload_text = text.partition("\n")
-        if not sep:
-            raise SystemExit(f"Overmap payload missing version header newline: {plain_path}")
+        if text.lstrip().startswith("{"):
+            version_line, payload_text = "", text
+        else:
+            version_line, sep, payload_text = text.partition("\n")
+            if not sep:
+                raise SystemExit(f"Overmap payload missing version header newline: {plain_path}")
         payload = json.loads(payload_text)
         if not isinstance(payload, dict):
             raise SystemExit(f"Overmap payload is not a JSON object: {plain_path}")
@@ -28026,16 +28044,18 @@ def extract_overmap_payload(overmap_path: Path) -> Tuple[Path, str, Dict[str, An
             scratch.cleanup()
         raise
     if scratch:
-        _overmap_extractions[plain_path] = (scratch, archive, staged_archive)
+        plain_path = _ExtractedOvermapPath(plain_path)
+        plain_path.scratch = scratch
+        plain_path.archive = archive
+        plain_path.staged_archive = staged_archive
     payload["_created_plain"] = scratch is not None
     return plain_path, version_line, payload
 
 
 
 def cleanup_extracted_overmap(plain_path: Path, *, keep: bool) -> None:
-    staged = _overmap_extractions.pop(plain_path, None)
-    if staged:
-        staged[0].cleanup()
+    if isinstance(plain_path, _ExtractedOvermapPath):
+        plain_path.scratch.cleanup()
 
 
 
@@ -28043,23 +28063,22 @@ def write_overmap_payload(plain_path: Path, version_line: str, payload: Dict[str
     payload_to_write = dict(payload)
     payload_to_write.pop("_created_plain", None)
     plain_path.write_text(
-        version_line + "\n" + json.dumps(payload_to_write, ensure_ascii=False, separators=(",", ":")),
+        (version_line + "\n" if version_line else "") + json.dumps(payload_to_write, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
-    staged = _overmap_extractions.get(plain_path)
-    if staged:
-        scratch, archive, staged_archive = staged
+    if isinstance(plain_path, _ExtractedOvermapPath):
+        scratch, archive, staged_archive = plain_path.scratch, plain_path.archive, plain_path.staged_archive
         replacement = None
         try:
             run_zzip(plain_path)
             with tempfile.NamedTemporaryFile(dir=archive.parent, delete=False) as out:
                 replacement = Path(out.name)
             shutil.copyfile(staged_archive, replacement)
+            shutil.copymode(archive, replacement)
             os.replace(replacement, archive)
         finally:
             if replacement:
                 replacement.unlink(missing_ok=True)
-            _overmap_extractions.pop(plain_path, None)
             scratch.cleanup()
     else:
         world_root = next((p for p in plain_path.resolve().parents

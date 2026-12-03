@@ -13113,20 +13113,19 @@ class ClosedWorldFixtureAdoptionTest(unittest.TestCase):
         self.assertTrue(temporary_paths)
         self.assertTrue(all(not path.exists() for path in temporary_paths))
 
-    def test_human_only_parse_failure_keeps_plaintext_and_all_entries(self) -> None:
+    def test_human_only_uses_archive_and_preserves_malformed_plaintext(self) -> None:
         self.prepare_human_only_guard_with_existing_plaintext()
-        # Native precedence actually consults this pre-existing plaintext. Do
-        # not erase it, replace it with the archive, or change the source policy.
+        # A compressed world ignores its plaintext sibling, even if malformed.
         (self.world / "o.0.0").write_text("# version 37\n{malformed existing plaintext")
         self.reference["source_sha256"], error = self.startup.sha256_tree(self.world)
         self.assertEqual(error, "")
         self.write_metadata()
         before, temporary_paths = self.snapshot_all_entries(), []
         with self.staging_temp_tracker(temporary_paths):
-            with self.assertRaises(json.JSONDecodeError):
-                self.adopt()
-        self.assertEqual(self.snapshot_all_entries(), before)
-        self.assertFalse(self.destination.exists())
+            self.adopt()
+        self.assertFalse(self.world.exists())
+        moved = self.destination / "save" / self.world.name
+        self.assertEqual(self.snapshot_all_entries(moved), before)
         self.assertTrue(temporary_paths)
         self.assertTrue(all(not path.exists() for path in temporary_paths))
 

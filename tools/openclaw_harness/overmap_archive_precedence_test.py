@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Compressed overmap reads follow the game's authoritative archive."""
 import json
+import gc
+import os
 import shutil
 import tempfile
 import unittest
@@ -54,6 +56,18 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         self.assertEqual(self.read(), [5, 6, 0])
         self.assertEqual(self.plain.read_bytes(), self.stale)
 
+    def test_archive_mode_and_alternate_helper_root(self):
+        os.chmod(self.archive, 0o640)
+        plain, version, data = harness.extract_overmap_payload(self.archive)
+        harness.write_overmap_payload(plain, version, data)
+        self.assertEqual(self.archive.stat().st_mode & 0o777, 0o640)
+        alternate = self.world / 'alternate-repo'
+        alternate.mkdir()
+        (alternate / 'zzip').symlink_to(Path(__file__).resolve().parents[2] / 'zzip')
+        with mock.patch.object(audit, 'zzip_binary', wraps=audit.zzip_binary) as selected:
+            audit.load_text_from_overmap_file(alternate, self.archive)
+        selected.assert_called_once_with(alternate)
+
     def test_missing_and_corrupt_archive_never_fall_back(self):
         nested_plain = self.archive.with_suffix('')
         nested_plain.write_bytes(self.stale)
@@ -87,6 +101,31 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertEqual(self.read(), [3, 4, 0])
         self.assertEqual(json.loads(source.read_text().split('\n', 1)[1])['npcs'][0]['location'], [7, 8, 0])
+        requested_archive = uncompressed / 'overmaps/o.0.0.zzip'
+        plain, _, data = harness.extract_overmap_payload(requested_archive)
+        self.assertEqual(data['npcs'][0]['location'], [7, 8, 0])
+        harness.cleanup_extracted_overmap(plain, keep=False)
+
+    def test_headerless_and_scratch_lifetime(self):
+        self.plain.write_text(json.dumps({'npcs': [{'id': 30, 'location': [9, 8, 0]}]}))
+        harness.run_zzip(self.plain)
+        plain, version, data = harness.extract_overmap_payload(self.archive)
+        self.assertEqual(version, '')
+        self.assertEqual(data['npcs'][0]['location'], [9, 8, 0])
+        scratch = plain.parent
+        del plain
+        gc.collect()
+        self.assertFalse(scratch.exists())
+
+    def test_archive_rejects_unexpected_member_before_extraction(self):
+        contents = self.archive.read_bytes()
+        self.assertEqual(contents.count(b'o.0.0'), 1)
+        self.archive.write_bytes(contents.replace(b'o.0.0', b'../ab'))
+        before = self.archive.read_bytes()
+        with self.assertRaises(SystemExit):
+            harness.extract_overmap_payload(self.archive)
+        self.assertEqual(self.archive.read_bytes(), before)
+        self.assertEqual(self.plain.read_bytes(), self.stale)
 
     def test_nested_dimension_and_failed_write_cleanup(self):
         dimension = self.world / 'dimension'
