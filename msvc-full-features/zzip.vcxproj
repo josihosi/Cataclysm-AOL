@@ -121,6 +121,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\tools\save\zzip_main.cpp" />
+    <ClCompile Include="..\src\third-party\flatbuffers\util.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="zstd.vcxproj">

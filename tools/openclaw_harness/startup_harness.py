@@ -28940,6 +28940,10 @@ def _audit_staged_representative_source_geometry(
         for name in names:
             shutil.copyfile(world_dir / name, staged / name)
         for source in iter_bandit_overmap_sources(world_dir):
+            for component in (world_dir, source.parent, source):
+                metadata = component.lstat()
+                if component.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
+                    raise SystemExit(f"Overmap aliases are not supported: {source}")
             target = staged / source.relative_to(world_dir)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)

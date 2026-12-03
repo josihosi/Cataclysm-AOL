@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Representative Mi-go geometry reads uncompressed native overmaps."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,20 @@ import startup_harness as harness
 
 class RepresentativeMigoPlaintextTest(unittest.TestCase):
     site = "mi-go-tower:(20,20,0)"
+
+    @unittest.skipIf(os.name == 'nt', 'symlink creation is not reliably available on Windows')
+    def test_staged_audit_rejects_source_overmap_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            world = Path(temporary) / 'World'
+            world.mkdir()
+            (world / 'worldoptions.json').write_text('[]')
+            (world / 'player.sav').write_text('{}')
+            (world / 'dimension_data.gsav').write_text('{}')
+            other = Path(temporary) / 'other'
+            other.write_text('{}')
+            (world / 'o.0.0').symlink_to(other)
+            with self.assertRaisesRegex(SystemExit, 'aliases'):
+                harness._audit_staged_representative_source_geometry(world, {'player_save': 'player.sav'})
 
     def test_uncompressed_staged_audit_reads_plain_overmap_and_preserves_source(self):
         with tempfile.TemporaryDirectory(prefix="representative-migo-plain-") as temporary:

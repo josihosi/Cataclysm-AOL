@@ -134,14 +134,96 @@ TEST_CASE( "zzip_helper_does_not_replace_malformed_existing_archive", "[.][zzip]
     CHECK( contents == "malformed archive" );
 }
 
+TEST_CASE( "zzip_helper_refuses_incomplete_scan_without_losing_checked_entry", "[.][zzip]" )
+{
+    temp_world world;
+    const auto maps = world.path / "maps/x.y.z";
+    const auto archive_path = world.path / "maps/x.y.z.zzip";
+    const auto first = maps / "a.b.c.map";
+    const auto second = maps / "d.e.f.map";
+    const auto third = maps / "g.h.i.map";
+    write_text( first, "first map" );
+    REQUIRE( compress( first ) == 0 );
+    write_text( second, "second map" );
+    REQUIRE( compress( second ) == 0 );
+    {
+        std::fstream archive( archive_path, std::ios::in | std::ios::out | std::ios::binary );
+        REQUIRE( archive.good() );
+        archive.seekp( 24 ); // Damage only the first entry's frame magic, not the footer.
+        archive.put( '\0' );
+    }
+    std::ifstream before_stream( archive_path, std::ios::binary );
+    const std::string before{ std::istreambuf_iterator<char>( before_stream ), {} };
+    {
+        auto reader = zzip::checked_reader::open( archive_path );
+        REQUIRE( reader.has_value() );
+        const auto second_data = reader->get_file( "d.e.f.map" );
+        REQUIRE( second_data.has_value() );
+        CHECK( view( *second_data ) == "second map" );
+    }
+    write_text( third, "third map" );
+    CHECK( compress( third ) != 0 );
+    std::ifstream after_stream( archive_path, std::ios::binary );
+    const std::string after{ std::istreambuf_iterator<char>( after_stream ), {} };
+    CHECK( after == before );
+    auto reader = zzip::checked_reader::open( archive_path );
+    REQUIRE( reader.has_value() );
+    const auto second_data = reader->get_file( "d.e.f.map" );
+    REQUIRE( second_data.has_value() );
+    CHECK( view( *second_data ) == "second map" );
+}
+
+TEST_CASE( "zzip_helper_preserves_checksum_first_metadata", "[.][zzip]" )
+{
+    temp_world world;
+    const auto maps = world.path / "maps/x.y.z";
+    const auto archive_path = world.path / "maps/x.y.z.zzip";
+    const auto first = maps / "a.b.c.map";
+    const auto second = maps / "d.e.f.map";
+    write_text( first, "first map" );
+    REQUIRE( compress( first ) == 0 );
+    std::ifstream input( archive_path, std::ios::binary );
+    std::string bytes{ std::istreambuf_iterator<char>( input ), {} };
+    const size_t filename_frame = 8 + std::string( "a.b.c.map" ).size();
+    constexpr size_t header_size = 24;
+    constexpr size_t checksum_frame = 16;
+    REQUIRE( bytes.size() > header_size + filename_frame + checksum_frame );
+    const auto name = bytes.substr( header_size, filename_frame );
+    const auto checksum = bytes.substr( header_size + filename_frame, checksum_frame );
+    bytes.replace( header_size, filename_frame + checksum_frame, checksum + name );
+    write_text( archive_path, bytes );
+    {
+        auto reader = zzip::checked_reader::open( archive_path );
+        REQUIRE( reader.has_value() );
+        const auto first_data = reader->get_file( "a.b.c.map" );
+        REQUIRE( first_data.has_value() );
+        CHECK( view( *first_data ) == "first map" );
+    }
+    write_text( second, "second map" );
+    REQUIRE( compress( second ) == 0 );
+    auto reader = zzip::checked_reader::open( archive_path );
+    REQUIRE( reader.has_value() );
+    const auto first_data = reader->get_file( "a.b.c.map" );
+    REQUIRE( first_data.has_value() );
+    CHECK( view( *first_data ) == "first map" );
+}
+
 #if !defined( _WIN32 )
 TEST_CASE( "safe_zzip_helper_rejects_input_symlink_inside_world", "[.][zzip]" )
 {
     temp_world world;
     const auto real_overmaps = world.path / "real_overmaps";
-    std::filesystem::create_directories( real_overmaps );
+    std::filesystem::create_directories( world.path / "overmaps" );
     std::ofstream( world.path / "overmaps.dict", std::ios::binary );
-    std::ofstream( real_overmaps / "o.0.0.zzip", std::ios::binary );
+    const auto plain = world.path / "o.0.0";
+    write_text( plain, "valid overmap" );
+    REQUIRE( compress( plain ) == 0 );
+    std::filesystem::remove( plain );
+    const std::string control = "./zzip --safe-overmap-v3 " +
+                                shell_quote( ( world.path / "overmaps/o.0.0.zzip" ).string() );
+    REQUIRE( std::system( control.c_str() ) == 0 );
+    std::filesystem::remove( plain );
+    std::filesystem::rename( world.path / "overmaps", real_overmaps );
     std::filesystem::create_directory_symlink( real_overmaps, world.path / "overmaps" );
 
     const std::string command = helper_command_prefix() + " --safe-overmap-v3 " +

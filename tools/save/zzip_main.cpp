@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -46,6 +47,138 @@ constexpr std::string_view kEntryLenKey{ "len" };
 constexpr std::string_view kMetaKey{ "meta" };
 constexpr std::string_view kMetaContentEndKey{ "content_end" };
 constexpr std::string_view kMetaTotalContentSizeKey{ "total_content_size" };
+
+// Match the native checked reader's bounded footer-shape validation before
+// consulting an untrusted flexbuffer index.
+static bool checked_footer_value( const uint8_t *data, size_t size, size_t at,
+                                  uint8_t parent_width, uint8_t packed_type, unsigned depth,
+                                  size_t &remaining )
+{
+    const auto valid_width = []( uint64_t width ) {
+        return width == 1 || width == 2 || width == 4 || width == 8;
+    };
+    if( !valid_width( parent_width ) || at > size || parent_width > size - at || remaining == 0 ) {
+        return false;
+    }
+    --remaining;
+    const auto type = static_cast<flexbuffers::Type>( packed_type >> 2 );
+    if( type == flexbuffers::FBT_UINT || type == flexbuffers::FBT_INT ) {
+        return true;
+    }
+    if( type != flexbuffers::FBT_MAP || depth == 0 ) {
+        return false;
+    }
+    const size_t width = 1U << ( packed_type & 3 );
+    const uint64_t offset = flexbuffers::ReadUInt64( data + at, parent_width );
+    if( offset > at ) {
+        return false;
+    }
+    const size_t values = at - offset;
+    if( values < 3 * width ) {
+        return false;
+    }
+    const uint64_t count = flexbuffers::ReadUInt64( data + values - width, width );
+    if( count > ( size - values ) / ( width + 1 ) ) {
+        return false;
+    }
+    const size_t keys_offset = values - 3 * width;
+    const uint64_t keys_back = flexbuffers::ReadUInt64( data + keys_offset, width );
+    const uint64_t keys_width = flexbuffers::ReadUInt64( data + keys_offset + width, width );
+    if( !valid_width( keys_width ) || keys_back > keys_offset ) {
+        return false;
+    }
+    const size_t keys = keys_offset - keys_back;
+    if( keys < keys_width || count > ( size - keys ) / keys_width ||
+        flexbuffers::ReadUInt64( data + keys - keys_width, keys_width ) != count ) {
+        return false;
+    }
+    const char *previous = nullptr;
+    for( size_t i = 0; i < count; ++i ) {
+        const size_t key_at = keys + i * keys_width;
+        const uint64_t key_back = flexbuffers::ReadUInt64( data + key_at, keys_width );
+        if( key_back == 0 || key_back > key_at ) {
+            return false;
+        }
+        const char *key = reinterpret_cast<const char *>( data + key_at - key_back );
+        if( !std::memchr( key, 0, size - ( key_at - key_back ) ) ||
+            ( previous && std::strcmp( previous, key ) >= 0 ) ||
+            !checked_footer_value( data, size, values + i * width, width,
+                                   data[values + count * width + i], depth - 1, remaining ) ) {
+            return false;
+        }
+        previous = key;
+    }
+    return true;
+}
+
+struct checked_index {
+    size_t content_end;
+    std::map<std::string, std::pair<size_t, size_t>> entries;
+};
+
+static std::optional<checked_index> checked_archive_index( const std::vector<char> &bytes )
+{
+    constexpr size_t header_size = ZSTD_SKIPPABLEHEADERSIZE + 2 * sizeof( uint64_t );
+    if( bytes.size() < header_size + 3 ) {
+        return std::nullopt;
+    }
+    const uint64_t footer_size = MEM_readLE64( bytes.data() + ZSTD_SKIPPABLEHEADERSIZE );
+    const uint64_t checksum = MEM_readLE64( bytes.data() + ZSTD_SKIPPABLEHEADERSIZE + sizeof( uint64_t ) );
+    if( footer_size < 3 || footer_size > bytes.size() - header_size ) {
+        return std::nullopt;
+    }
+    const auto *footer = reinterpret_cast<const uint8_t *>( bytes.data() + bytes.size() - footer_size );
+    if( XXH64( footer, footer_size, kCheckumSeed ) != checksum ) {
+        return std::nullopt;
+    }
+    const uint8_t width = footer[footer_size - 1];
+    if( ( width != 1 && width != 2 && width != 4 && width != 8 ) ||
+        width > footer_size - 2 || footer[footer_size - 2] >> 2 != flexbuffers::FBT_MAP ) {
+        return std::nullopt;
+    }
+    size_t remaining = footer_size;
+    if( !checked_footer_value( footer, footer_size, footer_size - 2 - width,
+                               width, footer[footer_size - 2], 3, remaining ) ) {
+        return std::nullopt;
+    }
+    const auto root = flexbuffers::GetRoot( footer, footer_size );
+    const auto meta = root.AsMap()[kMetaKey.data()];
+    if( !meta.IsMap() ) {
+        return std::nullopt;
+    }
+    const auto end = meta.AsMap()[kMetaContentEndKey.data()];
+    if( !end.IsIntOrUint() || ( end.IsInt() && end.AsInt64() < 0 ) ||
+        end.AsUInt64() < header_size || end.AsUInt64() > bytes.size() - footer_size ) {
+        return std::nullopt;
+    }
+    checked_index result{ static_cast<size_t>( end.AsUInt64() ), {} };
+    const auto indexed = root.AsMap()[kEntriesKey.data()];
+    if( !indexed.IsMap() ) {
+        return std::nullopt;
+    }
+    const auto map = indexed.AsMap();
+    const auto keys = map.Keys();
+    const auto values = map.Values();
+    for( size_t i = 0; i < values.size(); ++i ) {
+        const auto entry = values[i];
+        if( !entry.IsMap() ) {
+            return std::nullopt;
+        }
+        const auto offset = entry.AsMap()[kEntryOffsetKey.data()];
+        const auto length = entry.AsMap()[kEntryLenKey.data()];
+        if( !offset.IsIntOrUint() || !length.IsIntOrUint() ||
+            ( offset.IsInt() && offset.AsInt64() < 0 ) ||
+            ( length.IsInt() && length.AsInt64() < 0 ) ||
+            offset.AsUInt64() < header_size || offset.AsUInt64() > result.content_end ||
+            length.AsUInt64() > result.content_end - offset.AsUInt64() ) {
+            return std::nullopt;
+        }
+        result.entries.emplace( keys[i].AsKey(),
+                                std::make_pair( static_cast<size_t>( offset.AsUInt64() ),
+                                                static_cast<size_t>( length.AsUInt64() ) ) );
+    }
+    return result;
+}
 
 struct IDK : public std::runtime_error {
     IDK( std::filesystem::path file ) : runtime_error{ "Don't know what to do with " + file.generic_u8string() } {}
@@ -127,6 +260,11 @@ get_world_root_and_relative_content_path(
 
 static void reject_symlink_components( const std::filesystem::path &input )
 {
+    for( const auto &part : input ) {
+        if( part == ".." ) {
+            throw FsError( input, {}, "Parent traversal is not allowed in safe mode." );
+        }
+    }
     std::error_code ec;
     const std::filesystem::path absolute = ( input.is_absolute() ? input :
             std::filesystem::current_path( ec ) / input ).lexically_normal();
@@ -275,6 +413,7 @@ struct ZzipStream {
             std::string filename;
             uint64_t checksum = 0;
             size_t entry_offset = 0;
+            bool have_entry_metadata = false;
 
             while( remaining_len > 0 && ZSTD_isFrame( base, remaining_len ) ) {
                 size_t offset = zzip_contents.size() - remaining_len;
@@ -290,8 +429,12 @@ struct ZzipStream {
                     if( error_code ) {
                         RETURN_ERROR( ZstdError( zzip_path, offset, error_code, "Error reading frame header." ) );
                     }
-                    if( header.dictID == kEntryFileNameMagic ) {
+                    if( ( header.dictID == kEntryFileNameMagic || header.dictID == kEntryChecksumMagic ) &&
+                        !have_entry_metadata ) {
                         entry_offset = offset;
+                        have_entry_metadata = true;
+                    }
+                    if( header.dictID == kEntryFileNameMagic ) {
                         filename.resize( header.frameContentSize );
                         error_code = ZSTD_readSkippableFrame( filename.data(), filename.size(), nullptr, base,
                                                               remaining_len );
@@ -570,6 +713,14 @@ static int compress_to( std::filesystem::path const &zzip_path,
 
     size_t write_offset = zzip_contents.empty() ? 0 :
                           static_cast<size_t>( after_last_entry_ptr - zzip_contents.data() );
+    if( zzip_exists ) {
+        const auto index = checked_archive_index( zzip_contents );
+        const size_t scanned_end = write_offset == 0 ? ZSTD_SKIPPABLEHEADERSIZE + 2 * sizeof( uint64_t ) :
+                                   write_offset;
+        if( !index || index->content_end != scanned_end || index->entries != entries ) {
+            throw std::runtime_error( zzip_path_string + ": Refusing incomplete or unindexed archive scan." );
+        }
+    }
 
     // We have to add the `in` bit to avoid truncating the file, if it exists
     // But if it does not exist, we must omit it to create a new file.

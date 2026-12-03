@@ -182,6 +182,15 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
             harness.run_zzip(self.archive)
         self.assertEqual(self.plain.read_bytes(), self.stale)
 
+    def test_safe_helper_rejects_parent_traversal(self):
+        self.plain.unlink()
+        helper = Path(__file__).resolve().parents[2] / ('zzip.exe' if os.name == 'nt' else 'zzip')
+        path = str(self.world / 'overmaps') + '/../overmaps/o.0.0.zzip'
+        result = subprocess.run([str(helper), '--safe-overmap-v3', path], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Parent traversal', result.stderr)
+        self.assertFalse(self.plain.exists())
+
     def test_reader_ignores_metadata_in_overmap_storage(self):
         (self.world / 'overmaps/worldoptions.json').write_text('[]')
         self.assertEqual(self.read(), [3, 4, 0])

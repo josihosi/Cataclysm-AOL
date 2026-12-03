@@ -358,7 +358,23 @@ def _tile_samples(world, player_save, offsets):
         return {}
     # The common auditor decodes the native item and field arrays. An unsaved
     # submap yields no row, distinct from a saved tile containing no fire.
-    report = h.audit_map_tiles_near_player(world, player_save=player_save, offsets=sorted(offsets))
+    compressed = any((world / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
+    if compressed:
+        _, position = h.load_player_abs_omt(world, player_save)
+        with tempfile.TemporaryDirectory(prefix="world-tile-read-") as temporary:
+            staged = Path(temporary) / world.name
+            (staged / "maps").mkdir(parents=True)
+            for name in ("worldoptions.json", player_save, "maps.dict", "mmr.dict", "overmaps.dict"):
+                if (world / name).is_file():
+                    shutil.copyfile(world / name, staged / name)
+            for offset in offsets:
+                x, y, z = (a + b for a, b in zip(position, offset))
+                pack = f"{x // 24 // 32}.{y // 24 // 32}.{z}.zzip"
+                if (world / "maps" / pack).is_file():
+                    shutil.copyfile(world / "maps" / pack, staged / "maps" / pack)
+            report = h.audit_map_tiles_near_player(staged, player_save=player_save, offsets=sorted(offsets))
+    else:
+        report = h.audit_map_tiles_near_player(world, player_save=player_save, offsets=sorted(offsets))
     return {tuple(tile["offset_ms"]): tile for tile in report["tiles"]}
 
 
@@ -613,6 +629,8 @@ def verify_requirements(source: Path, preparation: dict, *, player_save: str | N
         staged = Path(temp) / original.name
         (staged / "maps").mkdir(parents=True)
         files = {Path("worldoptions.json"), Path(selected)}
+        compressed = any((original / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
+        files.update(Path(name) for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
         if any("staffed" in row for row in rows):
             files.add(Path("dimension_data.gsav"))
         for row in rows:
@@ -620,7 +638,7 @@ def verify_requirements(source: Path, preparation: dict, *, player_save: str | N
                 x, y, z = (a + b for a, b in zip(anchor, _point(row.get("offset_ms", [0, 0, 0]))))
                 pack = f"{x // 24 // 32}.{y // 24 // 32}.{z}"
                 plain = Path("maps") / pack / f"{x // 24}.{y // 24}.{z}.map"
-                if (original / plain).exists():
+                if not compressed and (original / plain).exists():
                     files.add(plain)
                 else:
                     files.update({Path("maps.dict"), Path("maps") / (pack + ".zzip")})

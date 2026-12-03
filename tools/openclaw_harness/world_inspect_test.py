@@ -6,7 +6,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import world_inspect
 from world_inspect import inspect_world, resolve_world
 from world_view import render
 
@@ -39,6 +41,18 @@ class InspectionTest(unittest.TestCase):
                                          "member_ids": [2, 3], "route_position": [0, 0, 0]}}
         write_json(self.world / "dimension_data.gsav",
                    {"overmapbuffer": {"bandit_live_world": {"sites": [self.tower]}}})
+
+    def test_compression_marker_change_invalidates_snapshot(self):
+        native_read = world_inspect._read_save
+
+        def mutate_after_read(*args):
+            value = native_read(*args)
+            (self.world / "maps.dict").touch()
+            return value
+
+        with mock.patch.object(world_inspect, "_read_save", side_effect=mutate_after_read):
+            with self.assertRaisesRegex(ValueError, "changed during inspection"):
+                inspect_world(self.world)
 
     def test_radius_zoom_seam_and_exact_terrain(self):
         report = inspect_world(self.world.parents[1], include_map=True)

@@ -286,7 +286,6 @@ def inspect_world(source: Path, *, player_save=None, radius=AI_RADIUS, center=No
     sites, npcs, planes = {}, {}, {}
     horde_tiles = {} if site_filters is None else None
     site_layers = {}
-    compressed_world = any((world / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
     # Verify a single saved snapshot across player, regions and population metadata.
     # Include absent paths so a concurrently installed overmap cannot become a silent gap.
     inputs = {}
@@ -304,12 +303,14 @@ def inspect_world(source: Path, *, player_save=None, radius=AI_RADIUS, center=No
         return inputs[path] is not None
 
     dim = world / "dimension_data.gsav"
+    markers = {name: present(name) for name in ("maps.dict", "mmr.dict", "overmaps.dict")}
+    compressed_world = any(markers.values())
     present(filename)
     has_dimension = present("dimension_data.gsav")
     with tempfile.TemporaryDirectory(prefix="caol-world-inspect-") as temp:
         stage = Path(temp)
         (stage / "worldoptions.json").write_text("[]", encoding="utf-8")
-        if present("overmaps.dict"):
+        if markers["overmaps.dict"]:
             shutil.copyfile(world / "overmaps.dict", stage / "overmaps.dict")
         saved = _read_save(world, filename, stage)
         pos = saved.get("player", {}).get("location")

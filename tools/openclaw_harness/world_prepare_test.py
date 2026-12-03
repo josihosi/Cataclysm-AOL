@@ -247,14 +247,14 @@ class PrepareTest(unittest.TestCase):
         pack_dir.mkdir()
         map_path.write_bytes(stale_bytes)
 
-        recipe = {"terrain": [{"id": "forest", "at": [160, 149, 0]}], "items": [{"id": "log"}]}
+        recipe = {"terrain": [{"id": "forest", "at": [160, 149, 0]}], "items": [{"id": "log"}],
+                  "requires": [{"item": "log", "active": False}]}
         built = wp.prepare_world(world, recipe, self.out)
         prepared = Path(built["world_dir"])
         prepared_pack = prepared / "maps" / pack_dir.name
         self.assertTrue((prepared_pack / map_path.name).is_file())
-        # Inspect the canonical archive without allowing the intentionally stale
-        # plaintext cache to shadow it in the legacy reader helper.
-        shutil.rmtree(prepared_pack)
+        self.assertTrue(built["requirements_met"])
+        self.assertTrue(wp.verify_requirements(prepared, built)["requirements_met"])
         samples = wp._tile_samples(prepared, PLAYER, {(0, 0, 0), (1, 0, 0)})
         counts = wp._item_counts(samples)
         self.assertEqual(counts[((1, 0, 0), "log")], 1)
