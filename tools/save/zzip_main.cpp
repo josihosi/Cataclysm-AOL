@@ -675,17 +675,26 @@ static int handle_file_contextual( std::filesystem::path const &input_file )
 
 int main( int argc, char **argv )
 {
-    if( argc == 2 ) {
+    const bool safe_overmap = argc == 3 && std::string_view( argv[1] ) == "--safe-overmap";
+    if( argc == 2 || safe_overmap ) {
         // If there's exactly one argument, it's 'something' that we need to deal with.
         // For example someone drag and dropping something onto the binary.
         // Use heuristics to figure out what to do.
         // For now we only support files, not folders.
-        std::filesystem::path input_file{ argv[1] };
+        std::filesystem::path input_file{ argv[safe_overmap ? 2 : 1] };
         try {
             if( !std::filesystem::is_regular_file( input_file ) ) {
                 throw IDK( input_file );
             }
-            return handle_file_contextual( input_file );
+            if( safe_overmap && ( input_file.parent_path().filename() != kOvermapsFolder ||
+                                  input_file.extension() != kZzipExt ) ) {
+                throw IDK( input_file );
+            }
+            const int result = handle_file_contextual( input_file );
+            if( safe_overmap && result == 0 ) {
+                std::cout << "CAOL_SAFE_OVERMAP_V1" << std::endl;
+            }
+            return result;
         } catch( const std::exception &e ) {
             std::cerr << "Unable to handle " << input_file << std::endl;
             std::cerr << e.what() << std::endl;

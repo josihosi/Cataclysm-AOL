@@ -3,6 +3,7 @@
 import json
 import gc
 import os
+import subprocess
 import shutil
 import tempfile
 import unittest
@@ -67,6 +68,11 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         with mock.patch.object(audit, 'zzip_binary', wraps=audit.zzip_binary) as selected:
             audit.load_text_from_overmap_file(alternate, self.archive)
         selected.assert_called_once_with(alternate)
+        # Older helpers silently return success for unknown arguments; do not
+        # let one bypass the member whitelist.
+        with mock.patch.object(harness.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):
+            with self.assertRaises(SystemExit):
+                audit.load_text_from_overmap_file(alternate, self.archive)
 
     def test_missing_and_corrupt_archive_never_fall_back(self):
         nested_plain = self.archive.with_suffix('')

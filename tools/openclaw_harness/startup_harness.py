@@ -27328,14 +27328,19 @@ def zzip_binary() -> Path:
 def run_zzip(path: Path, *, helper_root: Optional[Path] = None) -> None:
     from bandit_live_world_audit import zzip_binary as audit_zzip_binary, zzip_environment
 
+    safe_overmap = path.parent.name == "overmaps" and path.suffix == ".zzip"
+    command = [str(audit_zzip_binary(helper_root) if helper_root is not None else zzip_binary())]
+    if safe_overmap:
+        command.append("--safe-overmap")
+    command.append(str(path))
     proc = subprocess.run(
-        [str(audit_zzip_binary(helper_root) if helper_root is not None else zzip_binary()), str(path)],
+        command,
         env=zzip_environment(helper_root if helper_root is not None else repo_root()),
         capture_output=True,
         text=True,
         check=False,
     )
-    if proc.returncode != 0:
+    if proc.returncode != 0 or (safe_overmap and "CAOL_SAFE_OVERMAP_V1" not in proc.stdout.splitlines()):
         raise SystemExit(
             f"zzip failed for {path}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
