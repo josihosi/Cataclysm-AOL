@@ -228,6 +228,51 @@ class PrepareTest(unittest.TestCase):
             h.cleanup_extracted_overmap(plain, keep=False)
         self.assertTrue((prepared / "o.0.0").is_file())
         self.assertFalse((prepared / "overmaps/o.0.0.zzip").exists())
+        self.assertEqual(h.saved_overmap_terrain_id(prepared, (160, 149, 0)), "forest")
+
+    def test_generated_tiles_follow_world_compression_mode(self):
+        world = self.root / "generated-maps"
+        maps = world / "maps"
+        packed_dir = maps / "0.0.0"
+        packed = maps / "0.0.0.zzip"
+        expected = "1.2.0.map"
+        plain_tile = packed_dir / expected
+        packed_dir.mkdir(parents=True)
+        packed.touch()
+        (world / "overmaps.dict").touch()
+        (world / "maps.dict").touch()
+        (world / "worldoptions.json").write_text('[]')
+        plain_tile.write_text("stale plaintext")
+
+        def extract_archive(path):
+            self.assertEqual(path.name, packed.name)
+            self.assertNotEqual(path, packed)
+            self.assertEqual(plain_tile.read_text(), "stale plaintext")
+            staged_tile = path.parent / path.stem / expected
+            staged_tile.parent.mkdir()
+            staged_tile.write_text("packed payload")
+
+        with patch.object(h, "run_zzip", side_effect=extract_archive) as run_zzip:
+            self.assertEqual(wp._generated_tiles(world, [(1, 2, 0)]), [expected])
+        self.assertEqual(run_zzip.call_count, 1)
+        self.assertEqual(plain_tile.read_text(), "stale plaintext")
+
+        missing_archive_world = self.root / "compressed-missing-archive"
+        stale = missing_archive_world / "maps/0.0.0" / expected
+        stale.parent.mkdir(parents=True)
+        stale.write_text("stale plaintext")
+        (missing_archive_world / "overmaps.dict").touch()
+        with patch.object(h, "run_zzip") as run_zzip:
+            self.assertEqual(wp._generated_tiles(missing_archive_world, [(1, 2, 0)]), [])
+        run_zzip.assert_not_called()
+
+        plain_world = self.root / "plain-generated-maps"
+        plain_packed_dir = plain_world / "maps" / "0.0.0"
+        plain_packed_dir.parent.mkdir(parents=True)
+        (plain_packed_dir.with_name("0.0.0.zzip")).touch()
+        with patch.object(h, "run_zzip") as run_zzip:
+            self.assertEqual(wp._generated_tiles(plain_world, [(1, 2, 0)]), [])
+        run_zzip.assert_not_called()
 
     def test_refuse_unsuitable_home_terrain_and_reuse_matching_saved_home(self):
         at = [165, 149, 0]

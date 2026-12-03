@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <filesystem>
@@ -187,7 +188,8 @@ struct ZzipStream {
             size_t remaining_len = zzip_contents.size();
 
             // Skip the zzip header.
-            if( !ZSTD_isSkippableFrame( base, remaining_len ) ) {
+            if( remaining_len < ZSTD_SKIPPABLEHEADERSIZE + 2 * sizeof( uint64_t ) ||
+                !ZSTD_isSkippableFrame( base, remaining_len ) ) {
                 err = ZzipError( zzip_path, 0, "Zzip does not start with skippable frame." );
                 return;
             }
@@ -195,7 +197,7 @@ struct ZzipStream {
             // The first frame of a zzip should be a skippable frame of two 64 bit ints
             ZSTD_FrameHeader header;
             size_t error_code = ZSTD_getFrameHeader( &header, base, remaining_len );
-            if( ZSTD_isError( error_code ) ||
+            if( error_code != 0 ||
                 header.dictID != kFooterChecksumMagic ||
                 header.frameContentSize != 2 * sizeof( uint64_t ) ) {
                 err = ZzipError( zzip_path, 0, "Error reading zzip header." );
@@ -364,12 +366,24 @@ static int decompress_to( std::filesystem::path const &zzip_path,
 
         entry_map[filename] = std::move( *entry );
     }
+    if( !zs.good() ) {
+        zs.e().throw_exception();
+    }
 
     // Validate every member before writing anything. An overmap archive owns
     // exactly its named overmap, never an arbitrary path supplied by a save.
     if( expected_overmap && ( entry_map.size() != 1 ||
                              entry_map.begin()->first != *expected_overmap ) ) {
         throw std::runtime_error( "Overmap archive has unexpected members" );
+    }
+    for( const auto &entry : entry_map ) {
+        const std::filesystem::path member = std::filesystem::u8path( entry.first );
+        if( member.empty() || member.has_root_path() ||
+            std::any_of( member.begin(), member.end(), []( const auto &part ) {
+            return part == ".." || part == ".";
+        } ) ) {
+            throw std::runtime_error( "Archive contains an unsafe member path" );
+        }
     }
     for( const std::pair<const std::string, ZzipEntry> &entry : entry_map ) {
         const std::string &filename = entry.second.path;
@@ -417,10 +431,6 @@ static int decompress_to( std::filesystem::path const &zzip_path,
             throw FsError( output_file, {}, std::string{ "Error writing output: " } + e.what() );
         }
     }
-    if( !zs.good() ) {
-        zs.e().throw_exception();
-    }
-
     return 0;
 }
 
@@ -707,7 +717,7 @@ static int handle_file_contextual( std::filesystem::path const &input_file, bool
 
 int main( int argc, char **argv )
 {
-    const bool safe_overmap = argc == 3 && std::string_view( argv[1] ) == "--safe-overmap-v2";
+    const bool safe_overmap = argc == 3 && std::string_view( argv[1] ) == "--safe-overmap-v3";
     if( argc == 2 || safe_overmap ) {
         // If there's exactly one argument, it's 'something' that we need to deal with.
         // For example someone drag and dropping something onto the binary.
@@ -724,7 +734,7 @@ int main( int argc, char **argv )
             }
             const int result = handle_file_contextual( input_file, safe_overmap );
             if( safe_overmap && result == 0 ) {
-                std::cout << "CAOL_SAFE_OVERMAP_V2" << std::endl;
+                std::cout << "CAOL_SAFE_OVERMAP_V3" << std::endl;
             }
             return result;
         } catch( const std::exception &e ) {

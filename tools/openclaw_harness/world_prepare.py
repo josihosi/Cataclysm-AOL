@@ -125,18 +125,24 @@ def _generated_tiles(world, points):
     packs = defaultdict(set)
     for x, y, z in points:
         packs[f"{x // 32}.{y // 32}.{z}"].add(f"{x}.{y}.{z}.map")
+    compressed_world = any((world / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
     generated = []
     for stem, names in packs.items():
         folder = world / "maps" / stem
         packed = folder.with_name(stem + ".zzip")
-        extracted = not folder.exists() and packed.exists()
-        if extracted:
-            h.run_zzip(packed)
-        try:
+        if compressed_world and packed.exists():
+            with tempfile.TemporaryDirectory(prefix="caol-map-check-") as temporary:
+                staged = Path(temporary)
+                shutil.copyfile(world / "worldoptions.json", staged / "worldoptions.json")
+                shutil.copyfile(world / "maps.dict", staged / "maps.dict")
+                (staged / "maps").mkdir()
+                staged_pack = staged / "maps" / packed.name
+                shutil.copyfile(packed, staged_pack)
+                h.run_zzip(staged_pack)
+                staged_folder = staged / "maps" / stem
+                generated.extend(name for name in names if (staged_folder / name).is_file())
+        elif not compressed_world and folder.is_dir():
             generated.extend(name for name in names if (folder / name).is_file())
-        finally:
-            if extracted:
-                shutil.rmtree(folder)
     return generated
 
 

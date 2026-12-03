@@ -4,6 +4,7 @@ import json
 import gc
 import os
 import subprocess
+import struct
 import shutil
 import tempfile
 import unittest
@@ -75,7 +76,7 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         selected.assert_called_once_with(alternate)
         # Older helpers silently return success for unknown arguments; do not
         # let one bypass the member whitelist.
-        for output in ('', 'CAOL_SAFE_OVERMAP_V1\n'):
+        for output in ('', 'CAOL_SAFE_OVERMAP_V1\n', 'CAOL_SAFE_OVERMAP_V2\n'):
             with mock.patch.object(harness.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
                 with self.assertRaises(SystemExit):
                     audit.load_text_from_overmap_file(alternate, self.archive)
@@ -153,6 +154,32 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             harness.run_zzip(self.archive)
         self.assertEqual(self.plain.read_bytes(), self.stale)
+
+    def test_reader_ignores_metadata_in_overmap_storage(self):
+        (self.world / 'overmaps/worldoptions.json').write_text('[]')
+        self.assertEqual(self.read(), [3, 4, 0])
+        self.assertEqual(self.plain.read_bytes(), self.stale)
+
+    @unittest.skipIf(os.name == 'nt', 'symlink creation is not reliably available on Windows')
+    def test_nested_dimension_alias_is_rejected(self):
+        other = self.world / 'other'
+        (other / 'overmaps').mkdir(parents=True)
+        shutil.copyfile(self.archive, other / 'overmaps/o.0.0.zzip')
+        alias = self.world / 'dimension'
+        alias.symlink_to(other, target_is_directory=True)
+        before = (other / 'overmaps/o.0.0.zzip').read_bytes()
+        with self.assertRaises(SystemExit):
+            harness.extract_overmap_payload(alias / 'overmaps/o.0.0.zzip')
+        self.assertEqual((other / 'overmaps/o.0.0.zzip').read_bytes(), before)
+
+    def test_helper_refuses_truncated_header_and_late_scan_error_without_output(self):
+        valid = self.archive.read_bytes()
+        self.plain.unlink()
+        for content in (valid[:8], valid + struct.pack('<II', 0x184D2A50, 5) + b'o.0.0'):
+            self.archive.write_bytes(content)
+            with self.assertRaises(SystemExit):
+                harness.run_zzip(self.archive)
+            self.assertFalse(self.plain.exists())
 
     @unittest.skipIf(os.name == 'nt', 'symlink creation is not reliably available on Windows')
     def test_safe_helper_rejects_output_symlink_and_plain_alias(self):

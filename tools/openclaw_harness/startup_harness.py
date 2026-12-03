@@ -15278,9 +15278,10 @@ def saved_overmap_terrain_id(world_dir: Path, abs_omt: Sequence[int]) -> str:
     point = (int(abs_omt[0]), int(abs_omt[1]), int(abs_omt[2]))
     overmap_x, overmap_y, local_omt = overmap_file_coords_from_abs_omt(point)
     overmap_path = world_dir / "overmaps" / f"o.{overmap_x}.{overmap_y}.zzip"
-    if not overmap_path.exists():
-        raise RuntimeError(f"saved overmap terrain payload is unavailable: {overmap_path}")
-    plain_path, _version_line, payload = extract_overmap_payload(overmap_path)
+    try:
+        plain_path, _version_line, payload = extract_overmap_payload(overmap_path)
+    except SystemExit as error:
+        raise RuntimeError(f"saved overmap terrain payload is unavailable: {overmap_path}") from error
     try:
         layers = payload.get("layers")
         layer_index = overmap_layer_index(point[2])
@@ -27331,7 +27332,7 @@ def run_zzip(path: Path, *, helper_root: Optional[Path] = None) -> None:
     safe_overmap = path.parent.name == "overmaps" and path.suffix == ".zzip"
     command = [str(audit_zzip_binary(helper_root) if helper_root is not None else zzip_binary())]
     if safe_overmap:
-        command.append("--safe-overmap-v2")
+        command.append("--safe-overmap-v3")
     command.append(str(path))
     proc = subprocess.run(
         command,
@@ -27340,7 +27341,7 @@ def run_zzip(path: Path, *, helper_root: Optional[Path] = None) -> None:
         text=True,
         check=False,
     )
-    if proc.returncode != 0 or (safe_overmap and "CAOL_SAFE_OVERMAP_V2" not in proc.stdout.splitlines()):
+    if proc.returncode != 0 or (safe_overmap and "CAOL_SAFE_OVERMAP_V3" not in proc.stdout.splitlines()):
         raise SystemExit(
             f"zzip failed for {path}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
@@ -27987,31 +27988,42 @@ class _ExtractedOvermapPath(type(Path())):
 
 def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] = None) -> Tuple[Path, str, Dict[str, Any]]:
     """Read an archive in isolation; a plaintext sibling is never authoritative."""
-    overmap_path = Path(overmap_path)
+    overmap_path = Path(os.path.abspath(overmap_path))
     expected_name = overmap_path.name.removesuffix(".zzip")
     if not re.fullmatch(r"o\.-?\d+\.-?\d+", expected_name):
         raise SystemExit(f"Invalid overmap filename: {overmap_path}")
-    if overmap_path.is_symlink() or overmap_path.parent.is_symlink():
-        raise SystemExit(f"Overmap aliases are not supported: {overmap_path}")
-    resolved = overmap_path.resolve()
-    world_root = next((p for p in resolved.parents if (p / "worldoptions.json").is_file()), None)
+    # The overmaps storage directory is never a world root, even if it
+    # contains stray metadata. Keep the lexical path until aliases are checked.
+    dimension = overmap_path.parent.parent if overmap_path.parent.name == "overmaps" else overmap_path.parent
+    world_root = next((p for p in (dimension, *dimension.parents) if (p / "worldoptions.json").is_file()), None)
+
+    def reject_aliases(path: Path) -> None:
+        parts = (path, *path.parents)
+        for part in parts:
+            try:
+                reparse = bool(getattr(part.lstat(), "st_file_attributes", 0) & 0x400)
+            except FileNotFoundError:
+                reparse = False
+            if part.is_symlink() or reparse or getattr(os.path, "isjunction", lambda _: False)(part):
+                raise SystemExit(f"Overmap aliases are not supported: {path}")
+            if part == world_root or (world_root is None and part == path.parent):
+                break
+
+    reject_aliases(overmap_path)
     compressed = world_root is not None and any((world_root / name).exists() for name in
                                                  ("maps.dict", "mmr.dict", "overmaps.dict"))
     if overmap_path.suffix == ".zzip" and world_root is not None and not compressed:
         overmap_path = overmap_plain_path(overmap_path)
     if overmap_path.suffix != ".zzip":
-        resolved = overmap_path.resolve()
         if compressed:
-            archive_dir = resolved.parent if resolved.parent.name == "overmaps" else resolved.parent / "overmaps"
-            overmap_path = archive_dir / (resolved.name + ".zzip")
+            archive_dir = overmap_path.parent if overmap_path.parent.name == "overmaps" else overmap_path.parent / "overmaps"
+            overmap_path = archive_dir / (overmap_path.name + ".zzip")
+    reject_aliases(overmap_path)
     scratch = None
     if overmap_path.suffix == ".zzip":
-        if overmap_path.is_symlink() or overmap_path.parent.is_symlink():
-            raise SystemExit(f"Overmap aliases are not supported: {overmap_path}")
-        archive = overmap_path.resolve()
+        archive = overmap_path
         if not archive.is_file():
             raise SystemExit(f"Overmap archive not found: {overmap_path}")
-        world_root = next((p for p in archive.parents if (p / "worldoptions.json").is_file()), None)
         if world_root is None:
             raise SystemExit(f"Overmap world root not found: {overmap_path}")
         scratch = tempfile.TemporaryDirectory(prefix="caol-overmap-")
