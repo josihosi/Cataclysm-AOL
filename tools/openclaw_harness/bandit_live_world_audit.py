@@ -209,35 +209,13 @@ def extract_json_array_after_key(text: str, key: str) -> list[Any]:
 def load_text_from_overmap_file(repo_root: Path, path: Path) -> str:
     if path.suffix != ".zzip":
         return path.read_text(encoding="utf-8")
-
-    helper = zzip_binary(repo_root)
-
-    candidate_plain_paths = [path.with_suffix("")]
-    if path.parent.name == "overmaps":
-        candidate_plain_paths.append(path.parent.parent / path.stem)
-
-    plain_path = next((candidate for candidate in candidate_plain_paths if candidate.exists()), None)
-    created_plain = False
-    if plain_path is None:
-        subprocess.run(
-            [str(helper), str(path)],
-            cwd=path.parent,
-            env=zzip_environment(repo_root),
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        plain_path = next((candidate for candidate in candidate_plain_paths if candidate.exists()), None)
-        created_plain = True
-
-    if plain_path is None:
-        raise FileNotFoundError(f"zzip did not create a plain overmap for {path}")
-
+    # Share the isolated archive reader with the fixture and saved-state routes.
+    from startup_harness import cleanup_extracted_overmap, extract_overmap_payload
+    plain_path, _, payload = extract_overmap_payload(path)
     try:
         return plain_path.read_text(encoding="utf-8")
     finally:
-        if created_plain and plain_path.exists():
-            plain_path.unlink()
+        cleanup_extracted_overmap(plain_path, keep=not payload["_created_plain"])
 
 
 def iter_overmap_sources(save_dir: Path) -> list[Path]:

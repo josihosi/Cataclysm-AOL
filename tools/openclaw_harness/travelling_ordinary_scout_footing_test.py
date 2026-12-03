@@ -77,9 +77,9 @@ class OrdinaryScoutFootingTest(unittest.TestCase):
         self.assertEqual(read_bodies(self.world), old_bodies)
 
     def _prepare_unrelated_plain_overmap(self):
-        overmaps = self.world / 'overmaps'
-        shutil.copyfile(overmaps / 'o.0.0.zzip', overmaps / 'o.1.1.zzip')
         plain = self.world / 'o.1.1'
+        plain.write_text('# version 42\n' + json.dumps({'npcs': []}) + '\n')
+        harness.run_zzip(plain)
         plain.write_text('# version 42\n' + json.dumps({'npcs': [], 'sentinel': 'retain exact bytes'}) + '\n')
         return plain
 
@@ -92,22 +92,21 @@ class OrdinaryScoutFootingTest(unittest.TestCase):
         self.assertEqual(unrelated.read_bytes(), original)
 
     def test_selected_preexisting_plain_uses_normal_rewrite(self):
-        archive = self.world / 'overmaps/o.0.0.zzip'
-        plain, _, _ = harness.extract_overmap_payload(archive)
-        self.assertTrue(plain.exists())
+        plain = self.world / 'o.0.0'
+        plain.write_text('# version 42\n' + json.dumps({'sentinel': 'stale'}) + '\n')
+        original = plain.read_bytes()
         harness.apply_fixture_save_transforms(self.world, [self.footing])
-        self.assertFalse(plain.exists())
+        self.assertEqual(plain.read_bytes(), original)
         self.assertEqual(read_bodies(self.world)[4]['location'], [3388, 1005, 0])
-        self.assertFalse(plain.exists())
+        self.assertEqual(plain.read_bytes(), original)
 
     def test_preserves_preexisting_plain_on_rejected_missing_body(self):
         unrelated = self._prepare_unrelated_plain_overmap()
         archive = self.world / 'overmaps/o.0.0.zzip'
         plain, version, payload = harness.extract_overmap_payload(archive)
-        payload.pop('_created_plain', None)
         payload['npcs'] = [body for body in payload.get('npcs', []) if body.get('id') != 5]
-        plain.write_text(version + '\n' + json.dumps(payload) + '\n')
-        originals = {path: path.read_bytes() for path in (plain, unrelated)}
+        harness.write_overmap_payload(plain, version, payload)
+        originals = {path: path.read_bytes() for path in (archive, unrelated)}
         with self.assertRaises(SystemExit):
             harness.apply_fixture_save_transforms(self.world, [self.footing])
         read_bodies(self.world)
@@ -135,6 +134,7 @@ class OrdinaryScoutFootingTest(unittest.TestCase):
     def test_projection_lease_rejection_preserves_preexisting_plain(self):
         unrelated = self._prepare_unrelated_plain_overmap()
         plain, _, _ = harness.extract_overmap_payload(self.world / 'overmaps/o.0.0.zzip')
+        self.addCleanup(harness.cleanup_extracted_overmap, plain, keep=False)
         originals = {path: path.read_bytes() for path in (plain, unrelated)}
         invalid = dict(self.leases, npc_ids=[98, 99])
         with self.assertRaises(SystemExit):

@@ -27969,30 +27969,72 @@ def overmap_plain_path(overmap_path: Path) -> Path:
 
 
 
-def extract_overmap_payload(overmap_path: Path) -> Tuple[Path, str, Dict[str, Any]]:
-    plain_path = overmap_plain_path(overmap_path)
-    created_plain = False
-    if overmap_path.suffix == ".zzip" and not plain_path.exists():
-        run_zzip(overmap_path)
-        created_plain = True
-    if not plain_path.exists():
-        raise SystemExit(f"Overmap payload not found: {plain_path}")
+_overmap_extractions: Dict[Path, Tuple[tempfile.TemporaryDirectory, Path, Path]] = {}
 
-    text = plain_path.read_text(encoding="utf-8")
-    version_line, sep, payload_text = text.partition("\n")
-    if not sep:
-        raise SystemExit(f"Overmap payload missing version header newline: {plain_path}")
-    payload = json.loads(payload_text)
-    if not isinstance(payload, dict):
-        raise SystemExit(f"Overmap payload is not a JSON object: {plain_path}")
-    payload["_created_plain"] = created_plain
+
+def extract_overmap_payload(overmap_path: Path) -> Tuple[Path, str, Dict[str, Any]]:
+    """Read an archive in isolation; a plaintext sibling is never authoritative."""
+    overmap_path = Path(overmap_path)
+    if overmap_path.suffix != ".zzip":
+        resolved = overmap_path.resolve()
+        world_root = next((p for p in resolved.parents if (p / "worldoptions.json").is_file()), None)
+        if world_root and any((world_root / name).exists() for name in
+                              ("maps.dict", "mmr.dict", "overmaps.dict")):
+            overmap_path = resolved.parent / "overmaps" / (resolved.name + ".zzip")
+    scratch = None
+    if overmap_path.suffix == ".zzip":
+        archive = overmap_path.resolve()
+        if not archive.is_file():
+            raise SystemExit(f"Overmap archive not found: {overmap_path}")
+        world_root = next((p for p in archive.parents if (p / "worldoptions.json").is_file()), None)
+        if world_root is None:
+            raise SystemExit(f"Overmap world root not found: {overmap_path}")
+        scratch = tempfile.TemporaryDirectory(prefix="caol-overmap-")
+        try:
+            root = Path(scratch.name)
+            shutil.copyfile(world_root / "worldoptions.json", root / "worldoptions.json")
+            dictionary = world_root / "overmaps.dict"
+            if dictionary.exists():
+                shutil.copyfile(dictionary, root / dictionary.name)
+            # The zzip utility accepts an overmap directly under a world root,
+            # including when the original archive belongs to a dimension.
+            staged_archive = root / "overmaps" / archive.name
+            staged_archive.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(archive, staged_archive)
+            run_zzip(staged_archive)
+            plain_path = overmap_plain_path(staged_archive)
+            if not plain_path.is_file():
+                raise SystemExit(f"Overmap archive did not contain its payload: {overmap_path}")
+        except BaseException:
+            scratch.cleanup()
+            raise
+    else:
+        plain_path = overmap_path
+        if not plain_path.is_file():
+            raise SystemExit(f"Overmap payload not found: {plain_path}")
+    try:
+        text = plain_path.read_text(encoding="utf-8")
+        version_line, sep, payload_text = text.partition("\n")
+        if not sep:
+            raise SystemExit(f"Overmap payload missing version header newline: {plain_path}")
+        payload = json.loads(payload_text)
+        if not isinstance(payload, dict):
+            raise SystemExit(f"Overmap payload is not a JSON object: {plain_path}")
+    except BaseException:
+        if scratch:
+            scratch.cleanup()
+        raise
+    if scratch:
+        _overmap_extractions[plain_path] = (scratch, archive, staged_archive)
+    payload["_created_plain"] = scratch is not None
     return plain_path, version_line, payload
 
 
 
 def cleanup_extracted_overmap(plain_path: Path, *, keep: bool) -> None:
-    if not keep and plain_path.exists():
-        plain_path.unlink()
+    staged = _overmap_extractions.pop(plain_path, None)
+    if staged:
+        staged[0].cleanup()
 
 
 
@@ -28003,9 +28045,28 @@ def write_overmap_payload(plain_path: Path, version_line: str, payload: Dict[str
         version_line + "\n" + json.dumps(payload_to_write, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
-    run_zzip(plain_path)
-    if plain_path.exists():
-        plain_path.unlink()
+    staged = _overmap_extractions.get(plain_path)
+    if staged:
+        scratch, archive, staged_archive = staged
+        replacement = None
+        try:
+            run_zzip(plain_path)
+            with tempfile.NamedTemporaryFile(dir=archive.parent, delete=False) as out:
+                replacement = Path(out.name)
+            shutil.copyfile(staged_archive, replacement)
+            os.replace(replacement, archive)
+        finally:
+            if replacement:
+                replacement.unlink(missing_ok=True)
+            _overmap_extractions.pop(plain_path, None)
+            scratch.cleanup()
+    else:
+        world_root = next((p for p in plain_path.resolve().parents
+                           if (p / "worldoptions.json").is_file()), None)
+        if world_root and any((world_root / name).exists() for name in
+                              ("maps.dict", "mmr.dict", "overmaps.dict")):
+            run_zzip(plain_path)
+            plain_path.unlink(missing_ok=True)
 
 
 
@@ -33066,7 +33127,7 @@ def apply_bandit_mixed_load_bootstrap_transform(world_dir: Path, transform: Dict
                 found[npc_id] = body
                 if type(body.get("last_updated")) is not int or body["last_updated"] > turn:
                     raise SystemExit("Mixed-load bootstrap refuses future or missing native body clocks")
-            archives.append((plain, header, data))
+            archives.append((archive, header, data))
         finally:
             cleanup_extracted_overmap(plain, keep=False)
     if not set(members) <= set(found):
@@ -33108,9 +33169,13 @@ def apply_bandit_mixed_load_bootstrap_transform(world_dir: Path, transform: Dict
                     "active_outing", "active_hostile_operation", "home_activation", "home_rally"):
             site.pop(key, None)
     dimension.write_text(version + "\n" + json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    for plain, header, data in archives:
+    for archive, header, data in archives:
         if any(body.get("id") in members for body in data.get("npcs", [])):
-            write_overmap_payload(plain, header, data)
+            plain, _, staged_data = extract_overmap_payload(archive)
+            try:
+                write_overmap_payload(plain, header, data)
+            finally:
+                cleanup_extracted_overmap(plain, keep=not staged_data["_created_plain"])
     operations = []
     for cohort in cohorts:
         site_id = cohort["site_id"]
