@@ -186,7 +186,8 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         self.plain.unlink()
         helper = Path(__file__).resolve().parents[2] / ('zzip.exe' if os.name == 'nt' else 'zzip')
         path = str(self.world / 'overmaps') + '/../overmaps/o.0.0.zzip'
-        result = subprocess.run([str(helper), '--safe-overmap-v3', path], capture_output=True, text=True)
+        result = subprocess.run([str(helper), '--safe-overmap-v3', path], capture_output=True, text=True,
+                                env=audit.zzip_environment(helper.parent))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Parent traversal', result.stderr)
         self.assertFalse(self.plain.exists())

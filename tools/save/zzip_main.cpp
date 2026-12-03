@@ -52,7 +52,7 @@ constexpr std::string_view kMetaTotalContentSizeKey{ "total_content_size" };
 // consulting an untrusted flexbuffer index.
 static bool checked_footer_value( const uint8_t *data, size_t size, size_t at,
                                   uint8_t parent_width, uint8_t packed_type, unsigned depth,
-                                  size_t &remaining )
+                                  size_t &remaining, size_t &key_budget )
 {
     const auto valid_width = []( uint64_t width ) {
         return width == 1 || width == 2 || width == 4 || width == 8;
@@ -100,10 +100,14 @@ static bool checked_footer_value( const uint8_t *data, size_t size, size_t at,
             return false;
         }
         const char *key = reinterpret_cast<const char *>( data + key_at - key_back );
-        if( !std::memchr( key, 0, size - ( key_at - key_back ) ) ||
-            ( previous && std::strcmp( previous, key ) >= 0 ) ||
-            !checked_footer_value( data, size, values + i * width, width,
-                                   data[values + count * width + i], depth - 1, remaining ) ) {
+        const auto *terminator = static_cast<const char *>( std::memchr( key, 0,
+                                 std::min( key_budget, size - ( key_at - static_cast<size_t>( key_back ) ) ) ) );
+        if( !terminator || ( previous && std::strcmp( previous, key ) >= 0 ) ) {
+            return false;
+        }
+        key_budget -= static_cast<size_t>( terminator - key ) + 1;
+        if( !checked_footer_value( data, size, values + i * width, width,
+                                   data[values + count * width + i], depth - 1, remaining, key_budget ) ) {
             return false;
         }
         previous = key;
@@ -137,8 +141,9 @@ static std::optional<checked_index> checked_archive_index( const std::vector<cha
         return std::nullopt;
     }
     size_t remaining = footer_size;
+    size_t key_budget = footer_size;
     if( !checked_footer_value( footer, footer_size, footer_size - 2 - width,
-                               width, footer[footer_size - 2], 3, remaining ) ) {
+                               width, footer[footer_size - 2], 3, remaining, key_budget ) ) {
         return std::nullopt;
     }
     const auto root = flexbuffers::GetRoot( footer, footer_size );
@@ -412,8 +417,7 @@ struct ZzipStream {
 
             std::string filename;
             uint64_t checksum = 0;
-            size_t entry_offset = 0;
-            bool have_entry_metadata = false;
+            size_t entry_offset = zzip_contents.size() - remaining_len;
 
             while( remaining_len > 0 && ZSTD_isFrame( base, remaining_len ) ) {
                 size_t offset = zzip_contents.size() - remaining_len;
@@ -428,11 +432,6 @@ struct ZzipStream {
                     error_code = ZSTD_getFrameHeader( &header, base, remaining_len );
                     if( error_code ) {
                         RETURN_ERROR( ZstdError( zzip_path, offset, error_code, "Error reading frame header." ) );
-                    }
-                    if( ( header.dictID == kEntryFileNameMagic || header.dictID == kEntryChecksumMagic ) &&
-                        !have_entry_metadata ) {
-                        entry_offset = offset;
-                        have_entry_metadata = true;
                     }
                     if( header.dictID == kEntryFileNameMagic ) {
                         filename.resize( header.frameContentSize );

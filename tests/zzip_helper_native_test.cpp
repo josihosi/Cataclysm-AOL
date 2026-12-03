@@ -14,6 +14,9 @@
 #include "cata_catch.h"
 #include "std_hash_fs_path.h"
 #include "zzip.h"
+#include <flatbuffers/flexbuffers.h>
+#include <zstd/common/mem.h>
+#include <zstd/common/xxhash.h>
 
 namespace
 {
@@ -206,6 +209,60 @@ TEST_CASE( "zzip_helper_preserves_checksum_first_metadata", "[.][zzip]" )
     const auto first_data = reader->get_file( "a.b.c.map" );
     REQUIRE( first_data.has_value() );
     CHECK( view( *first_data ) == "first map" );
+}
+
+TEST_CASE( "zzip_helper_preserves_leading_extension_frame", "[.][zzip]" )
+{
+    temp_world world;
+    const auto maps = world.path / "maps/x.y.z";
+    const auto archive_path = world.path / "maps/x.y.z.zzip";
+    const auto first = maps / "a.b.c.map";
+    const auto second = maps / "d.e.f.map";
+    write_text( first, "first map" );
+    REQUIRE( compress( first ) == 0 );
+    std::ifstream input( archive_path, std::ios::binary );
+    std::string bytes{ std::istreambuf_iterator<char>( input ), {} };
+    constexpr size_t header_size = 24;
+    const size_t old_footer = MEM_readLE64( bytes.data() + 8 );
+    REQUIRE( old_footer < bytes.size() - header_size );
+    const size_t old_content_end = bytes.size() - old_footer;
+    const std::string extension{ "\x52\x2a\x4d\x18\x00\x00\x00\x00", 8 };
+    bytes.erase( old_content_end );
+    bytes.insert( header_size, extension );
+    const size_t end = old_content_end + extension.size();
+    flexbuffers::Builder builder;
+    const auto root = builder.StartMap();
+    const auto entries = builder.StartMap( "entries" );
+    const auto entry = builder.StartMap( "a.b.c.map" );
+    builder.UInt( "offset", header_size );
+    builder.UInt( "len", end - header_size );
+    builder.EndMap( entry );
+    builder.EndMap( entries );
+    const auto meta = builder.StartMap( "meta" );
+    builder.UInt( "content_end", end );
+    builder.UInt( "total_content_size", end - header_size );
+    builder.EndMap( meta );
+    builder.EndMap( root );
+    builder.Finish();
+    const auto &footer = builder.GetBuffer();
+    bytes.append( reinterpret_cast<const char *>( footer.data() ), footer.size() );
+    MEM_writeLE64( bytes.data() + 8, footer.size() );
+    MEM_writeLE64( bytes.data() + 16, XXH64( footer.data(), footer.size(), 0x1337C0DE ) );
+    write_text( archive_path, bytes );
+    auto before = zzip::checked_reader::open( archive_path );
+    REQUIRE( before.has_value() );
+    REQUIRE( before->get_file( "a.b.c.map" ).has_value() );
+    before.reset();
+    write_text( second, "second map" );
+    REQUIRE( compress( second ) == 0 );
+    auto after = zzip::checked_reader::open( archive_path );
+    REQUIRE( after.has_value() );
+    const auto first_data = after->get_file( "a.b.c.map" );
+    REQUIRE( first_data.has_value() );
+    CHECK( view( *first_data ) == "first map" );
+    const auto second_data = after->get_file( "d.e.f.map" );
+    REQUIRE( second_data.has_value() );
+    CHECK( view( *second_data ) == "second map" );
 }
 
 #if !defined( _WIN32 )

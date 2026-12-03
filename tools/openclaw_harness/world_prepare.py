@@ -367,9 +367,11 @@ def _tile_samples(world, player_save, offsets):
             for name in ("worldoptions.json", player_save, "maps.dict", "mmr.dict", "overmaps.dict"):
                 if (world / name).is_file():
                     shutil.copyfile(world / name, staged / name)
+            packs = set()
             for offset in offsets:
                 x, y, z = (a + b for a, b in zip(position, offset))
-                pack = f"{x // 24 // 32}.{y // 24 // 32}.{z}.zzip"
+                packs.add(f"{x // 24 // 32}.{y // 24 // 32}.{z}.zzip")
+            for pack in packs:
                 if (world / "maps" / pack).is_file():
                     shutil.copyfile(world / "maps" / pack, staged / "maps" / pack)
             report = h.audit_map_tiles_near_player(staged, player_save=player_save, offsets=sorted(offsets))
@@ -628,9 +630,16 @@ def verify_requirements(source: Path, preparation: dict, *, player_save: str | N
     with tempfile.TemporaryDirectory(prefix="world-recheck-") as temp:
         staged = Path(temp) / original.name
         (staged / "maps").mkdir(parents=True)
-        files = {Path("worldoptions.json"), Path(selected)}
-        compressed = any((original / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
-        files.update(Path(name) for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
+        def identity(relative):
+            try:
+                info = (original / relative).stat()
+            except FileNotFoundError:
+                return None
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+        markers = {Path(name): identity(Path(name)) for name in ("maps.dict", "mmr.dict", "overmaps.dict")}
+        compressed = any(value is not None for value in markers.values())
+        files = {Path("worldoptions.json"), Path(selected), *markers}
         if any("staffed" in row for row in rows):
             files.add(Path("dimension_data.gsav"))
         for row in rows:
@@ -643,14 +652,8 @@ def verify_requirements(source: Path, preparation: dict, *, player_save: str | N
                 else:
                     files.update({Path("maps.dict"), Path("maps") / (pack + ".zzip")})
 
-        def identity(relative):
-            try:
-                info = (original / relative).stat()
-            except FileNotFoundError:
-                return None
-            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-        identities = {relative: identity(relative) for relative in files}
+        identities = {relative: identity(relative) for relative in files if relative not in markers}
+        identities.update(markers)
         for relative in files:
             src = original / relative
             if identities[relative] is not None:
