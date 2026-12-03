@@ -27331,7 +27331,7 @@ def run_zzip(path: Path, *, helper_root: Optional[Path] = None) -> None:
     safe_overmap = path.parent.name == "overmaps" and path.suffix == ".zzip"
     command = [str(audit_zzip_binary(helper_root) if helper_root is not None else zzip_binary())]
     if safe_overmap:
-        command.append("--safe-overmap")
+        command.append("--safe-overmap-v2")
     command.append(str(path))
     proc = subprocess.run(
         command,
@@ -27340,7 +27340,7 @@ def run_zzip(path: Path, *, helper_root: Optional[Path] = None) -> None:
         text=True,
         check=False,
     )
-    if proc.returncode != 0 or (safe_overmap and "CAOL_SAFE_OVERMAP_V1" not in proc.stdout.splitlines()):
+    if proc.returncode != 0 or (safe_overmap and "CAOL_SAFE_OVERMAP_V2" not in proc.stdout.splitlines()):
         raise SystemExit(
             f"zzip failed for {path}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
@@ -28038,6 +28038,8 @@ def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] =
             raise
     else:
         plain_path = overmap_path
+        if plain_path.is_symlink() or plain_path.parent.is_symlink():
+            raise SystemExit(f"Overmap aliases are not supported: {plain_path}")
         if not plain_path.is_file():
             raise SystemExit(f"Overmap payload not found: {plain_path}")
     try:
@@ -28072,6 +28074,9 @@ def cleanup_extracted_overmap(plain_path: Path, *, keep: bool) -> None:
 
 
 def write_overmap_payload(plain_path: Path, version_line: str, payload: Dict[str, Any]) -> None:
+    if not isinstance(plain_path, _ExtractedOvermapPath) and (
+            plain_path.is_symlink() or plain_path.parent.is_symlink()):
+        raise SystemExit(f"Overmap aliases are not supported: {plain_path}")
     payload_to_write = dict(payload)
     payload_to_write.pop("_created_plain", None)
     plain_path.write_text(

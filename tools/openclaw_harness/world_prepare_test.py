@@ -204,6 +204,31 @@ class PrepareTest(unittest.TestCase):
                                  self.out)
         self.assertEqual(h.saved_overmap_terrain_id(Path(built["world_dir"]), (160, 149, 0)), "cannibal_camp_1_south")
 
+    def test_plain_world_geometry_uses_plain_overmap_payload(self):
+        world = self.root / "plain-world"
+        shutil.copytree(WORLD, world)
+        archive = world / "overmaps/o.0.0.zzip"
+        plain, _, _ = h.extract_overmap_payload(archive)
+        try:
+            plain_payload = plain.read_bytes()
+        finally:
+            h.cleanup_extracted_overmap(plain, keep=False)
+        archive.unlink()
+        (world / "o.0.0").write_bytes(plain_payload)
+        for marker in ("maps.dict", "mmr.dict", "overmaps.dict"):
+            (world / marker).unlink(missing_ok=True)
+
+        built = wp.prepare_world(world, {"terrain": [{"id": "forest", "at": [160, 149, 0]}]}, self.out)
+        prepared = Path(built["world_dir"])
+        plain, _, payload = h.extract_overmap_payload(prepared / "o.0.0")
+        try:
+            layer = h.decode_overmap_layer(payload["layers"][h.overmap_layer_index(0)], context=str(plain))
+            self.assertEqual(layer[h.overmap_flat_index((160, 149, 0))], "forest")
+        finally:
+            h.cleanup_extracted_overmap(plain, keep=False)
+        self.assertTrue((prepared / "o.0.0").is_file())
+        self.assertFalse((prepared / "overmaps/o.0.0.zzip").exists())
+
     def test_refuse_unsuitable_home_terrain_and_reuse_matching_saved_home(self):
         at = [165, 149, 0]
         camp = {"specials": [{"id": "cannibal_camp", "at": at}]}

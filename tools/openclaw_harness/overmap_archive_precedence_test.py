@@ -75,9 +75,10 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         selected.assert_called_once_with(alternate)
         # Older helpers silently return success for unknown arguments; do not
         # let one bypass the member whitelist.
-        with mock.patch.object(harness.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):
-            with self.assertRaises(SystemExit):
-                audit.load_text_from_overmap_file(alternate, self.archive)
+        for output in ('', 'CAOL_SAFE_OVERMAP_V1\n'):
+            with mock.patch.object(harness.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
+                with self.assertRaises(SystemExit):
+                    audit.load_text_from_overmap_file(alternate, self.archive)
 
     def test_missing_and_corrupt_archive_never_fall_back(self):
         nested_plain = self.archive.with_suffix('')
@@ -145,6 +146,49 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             harness.run_zzip(invalid)
         self.assertEqual((self.world / 'worldoptions.json').read_bytes(), before)
+
+    def test_safe_helper_rejects_misleading_world_root(self):
+        (self.world / 'overmaps/worldoptions.json').write_text('[]')
+        shutil.copyfile(self.world / 'overmaps.dict', self.world / 'overmaps/overmaps.dict')
+        with self.assertRaises(SystemExit):
+            harness.run_zzip(self.archive)
+        self.assertEqual(self.plain.read_bytes(), self.stale)
+
+    @unittest.skipIf(os.name == 'nt', 'symlink creation is not reliably available on Windows')
+    def test_safe_helper_rejects_output_symlink_and_plain_alias(self):
+        outside = self.world / 'outside'
+        outside.write_bytes(b'protected')
+        self.plain.unlink()
+        self.plain.symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            harness.run_zzip(self.archive)
+        self.assertEqual(outside.read_bytes(), b'protected')
+        uncompressed = self.world / 'plain-world'
+        uncompressed.mkdir()
+        (uncompressed / 'worldoptions.json').write_text('[]')
+        (uncompressed / 'o.0.0').symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            harness.extract_overmap_payload(uncompressed / 'overmaps/o.0.0.zzip')
+        self.assertEqual(outside.read_bytes(), b'protected')
+
+    @unittest.skipIf(os.name == 'nt', 'RLIMIT_FSIZE is a POSIX control')
+    def test_helper_reports_write_failure_without_publishing(self):
+        import resource
+        import signal
+        plain, _, _ = harness.extract_overmap_payload(self.archive)
+        before = self.archive.read_bytes()
+        helper = Path(__file__).resolve().parents[2] / 'zzip'
+
+        def limit_output():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))
+
+        try:
+            result = subprocess.run([str(helper), str(plain)], capture_output=True, preexec_fn=limit_output)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.archive.read_bytes(), before)
+        finally:
+            harness.cleanup_extracted_overmap(plain, keep=False)
 
     def test_compressed_adoption_requires_overmap_dictionary(self):
         (self.world / 'overmaps.dict').unlink()

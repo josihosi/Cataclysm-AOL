@@ -255,11 +255,15 @@ def _edit_geometry(world, terrain, specials, resolve):
         receipt.append({"special": special, "anchor_omt": list(anchor), "footprint_omt":
                         [list(edits[ox, oy][p][0]) for p in footprint]})
 
+    compressed_world = any((world / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
     for (ox, oy), changes in edits.items():
-        archived = world / "overmaps" / f"o.{ox}.{oy}.zzip"
-        if not archived.exists():
+        if compressed_world:
+            overmap = world / "overmaps" / f"o.{ox}.{oy}.zzip"
+        else:
+            overmap = world / f"o.{ox}.{oy}"
+        if not overmap.exists():
             raise ValueError(f"unknown map at {next(iter(changes.values()))[0]}: overmap {ox},{oy} is unsaved")
-        plain, version, payload = h.extract_overmap_payload(archived)
+        plain, version, payload = h.extract_overmap_payload(overmap)
         try:
             layers = payload["layers"]
             planes = {}
@@ -284,7 +288,7 @@ def _edit_geometry(world, terrain, specials, resolve):
                         raise ValueError(f"unknown terrain {identifier!r} in the save and active game data")
                 z = h.overmap_layer_index(local[2])
                 if z not in planes:
-                    planes[z] = h.decode_overmap_layer(layers[z], context=str(archived))
+                    planes[z] = h.decode_overmap_layer(layers[z], context=str(overmap))
                 idx = h.overmap_flat_index(local)
                 previous = planes[z][idx]
                 if local in reused:
@@ -326,9 +330,9 @@ def _edit_geometry(world, terrain, specials, resolve):
                 index.extend([[list(p), slot] for p in footprint])
             h.write_overmap_payload(plain, version, payload)
 
-            check_path, _, check = h.extract_overmap_payload(archived)
+            check_path, _, check = h.extract_overmap_payload(overmap)
             try:
-                actual_layers = {z: h.decode_overmap_layer(check["layers"][z], context=str(archived)) for z in planes}
+                actual_layers = {z: h.decode_overmap_layer(check["layers"][z], context=str(overmap)) for z in planes}
                 for local, (absolute, identifier, _) in changes.items():
                     if actual_layers[h.overmap_layer_index(local[2])][h.overmap_flat_index(local)] != identifier:
                         raise ValueError(f"terrain readback mismatch at {absolute}")

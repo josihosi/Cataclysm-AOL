@@ -1,4 +1,5 @@
 #include <array>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -302,7 +303,8 @@ struct ZzipStream {
 static int decompress_to( std::filesystem::path const &zzip_path,
                           std::filesystem::path output_folder,
                           std::filesystem::path const &dict,
-                          const std::optional<std::string> &expected_overmap = std::nullopt )
+                          const std::optional<std::string> &expected_overmap = std::nullopt,
+                          bool exclusive_output = false )
 {
     std::cout << "Decompressing " << zzip_path.generic_u8string() << " -> " <<
               output_folder.generic_u8string() << std::endl;
@@ -388,6 +390,23 @@ static int decompress_to( std::filesystem::path const &zzip_path,
         }
 
         std::filesystem::path output_file = output_folder / filename;
+        if( exclusive_output ) {
+#if defined(_WIN32)
+            FILE *out = _wfopen( output_file.c_str(), L"wbx" );
+#else
+            FILE *out = std::fopen( output_file.c_str(), "wbx" );
+#endif
+            if( !out ) {
+                throw FsError( output_file, {}, "Unable to create new output file." );
+            }
+            const bool written = std::fwrite( buf.data(), 1, actual, out ) == actual;
+            const bool closed = std::fclose( out ) == 0;
+            if( !written || !closed ) {
+                std::filesystem::remove( output_file );
+                throw FsError( output_file, {}, "Unable to write output file." );
+            }
+            continue;
+        }
         std::ofstream out{ output_file, std::ios::binary };
         if( !out ) {
             throw FsError( output_file, {}, "Unable to open output file." );
@@ -566,6 +585,10 @@ static int compress_to( std::filesystem::path const &zzip_path,
     }
     // And finally the compressed file.
     zip.write( buf.data(), buf.size() );
+    zip.close();
+    if( !zip ) {
+        throw std::runtime_error( zzip_path_string + ": Failed to write zzip." );
+    }
 
     return 0;
 }
@@ -578,12 +601,16 @@ static std::filesystem::path assert_exists( std::filesystem::path f )
     return f;
 }
 
-static int handle_file_contextual( std::filesystem::path const &input_file )
+static int handle_file_contextual( std::filesystem::path const &input_file, bool safe_overmap = false )
 {
     auto [world_root, relative_input] = get_world_root_and_relative_content_path( input_file );
     std::vector<std::filesystem::path> parts;
     for( std::filesystem::path part : relative_input ) {
         parts.emplace_back( part );
+    }
+    if( safe_overmap && ( parts.size() != 2 || parts[0] != kOvermapsFolder ||
+                          parts[1].extension() != kZzipExt ) ) {
+        throw IDK( input_file );
     }
 
     std::filesystem::path dict = [world_root_ = world_root, &parts]() -> std::filesystem::path {
@@ -630,7 +657,7 @@ static int handle_file_contextual( std::filesystem::path const &input_file )
         const std::optional<std::string> expected_overmap = parts[0] == kOvermapsFolder ?
                 std::optional<std::string>( parts.back().stem().generic_u8string() ) : std::nullopt;
         return decompress_to( world_root / relative_input, world_root / world_relative_output_folder,
-                              dict, expected_overmap );
+                              dict, expected_overmap, safe_overmap );
     }
 
     std::filesystem::path entry_key;
@@ -680,7 +707,7 @@ static int handle_file_contextual( std::filesystem::path const &input_file )
 
 int main( int argc, char **argv )
 {
-    const bool safe_overmap = argc == 3 && std::string_view( argv[1] ) == "--safe-overmap";
+    const bool safe_overmap = argc == 3 && std::string_view( argv[1] ) == "--safe-overmap-v2";
     if( argc == 2 || safe_overmap ) {
         // If there's exactly one argument, it's 'something' that we need to deal with.
         // For example someone drag and dropping something onto the binary.
@@ -695,9 +722,9 @@ int main( int argc, char **argv )
                                   input_file.extension() != kZzipExt ) ) {
                 throw IDK( input_file );
             }
-            const int result = handle_file_contextual( input_file );
+            const int result = handle_file_contextual( input_file, safe_overmap );
             if( safe_overmap && result == 0 ) {
-                std::cout << "CAOL_SAFE_OVERMAP_V1" << std::endl;
+                std::cout << "CAOL_SAFE_OVERMAP_V2" << std::endl;
             }
             return result;
         } catch( const std::exception &e ) {
