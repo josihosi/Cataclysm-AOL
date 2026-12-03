@@ -481,6 +481,12 @@ class radio_chat : public cataimgui::window
                 send_draft();
                 return { true };
             }
+            if( request.action_id == "radio_chat.transmit_again" && storm_is_warned() &&
+                can_transmit() && has_draft() ) {
+                // Invoke the same explicit footer choice as the native button.
+                activate( footer_button::transmit );
+                return { true };
+            }
             if( request.action_id == "radio_chat.review_offer" && can_review_offer() ) {
                 // Open the normal review outside transport dispatch. Its
                 // native child owns the explicit decision.
@@ -500,7 +506,7 @@ class radio_chat : public cataimgui::window
                 { "draft_ready", has_draft() ? "true" : "false" },
                 { "draft_revision", std::to_string( draft_revision ) },
                 { "transcript_lines", std::to_string( transcript.size() ) },
-                { "status", ending_due ? "ending" : storm_is_warned() ? "final_send_requires_native_controls" :
+                { "status", ending_due ? "ending" : storm_is_warned() ? "final_send_requires_explicit_action" :
                   awaiting_reply() ? "waiting_for_reply" :
                   human_no_reply ? "no_reply" : can_transmit() ? "ready" : "listening" }
             };
@@ -527,6 +533,7 @@ class radio_chat : public cataimgui::window
             return {
                 { "radio_chat.draft", "", _( "Set radio draft" ), can_transmit() },
                 { "radio_chat.send", "", _( "Send radio draft" ), can_transmit() && has_draft() && !storm_is_warned() },
+                { "radio_chat.transmit_again", "", _( "Transmit again" ), storm_is_warned() && can_transmit() && has_draft() },
                 { "radio_chat.review_offer", "", _( "Review meeting offer" ), can_review_offer() },
                 { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
             };

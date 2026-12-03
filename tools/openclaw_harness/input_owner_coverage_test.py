@@ -166,6 +166,8 @@ class InputOwnerCoverageTest( unittest.TestCase ):
         dispatch, actions = dispatch.split( "semantic_actions() const", 1 )
         self.assertRegex( dispatch, r'if\( request\.action_id == "radio_chat\.send" [^\n]*!storm_is_warned\(\)' )
         self.assertRegex( actions, r'\{ "radio_chat\.send", [^\n]*!storm_is_warned\(\)' )
+        self.assertRegex( dispatch, r'if\( request\.action_id == "radio_chat\.transmit_again" && storm_is_warned\(\) &&\s*can_transmit\(\) && has_draft\(\) \) \{\s*//[^\n]*\n\s*activate\( footer_button::transmit \)' )
+        self.assertRegex( actions, r'\{ "radio_chat\.transmit_again", [^\n]*storm_is_warned\(\) && can_transmit\(\) && has_draft\(\)' )
 
     def test_npc_inspection_has_focused_parent_and_child_owners( self ) -> None:
         source = ( SOURCE_ROOT / "npc_inspection.cpp" ).read_text()
