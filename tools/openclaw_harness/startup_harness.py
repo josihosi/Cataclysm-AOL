@@ -27980,7 +27980,8 @@ def extract_overmap_payload(overmap_path: Path) -> Tuple[Path, str, Dict[str, An
         world_root = next((p for p in resolved.parents if (p / "worldoptions.json").is_file()), None)
         if world_root and any((world_root / name).exists() for name in
                               ("maps.dict", "mmr.dict", "overmaps.dict")):
-            overmap_path = resolved.parent / "overmaps" / (resolved.name + ".zzip")
+            archive_dir = resolved.parent if resolved.parent.name == "overmaps" else resolved.parent / "overmaps"
+            overmap_path = archive_dir / (resolved.name + ".zzip")
     scratch = None
     if overmap_path.suffix == ".zzip":
         archive = overmap_path.resolve()

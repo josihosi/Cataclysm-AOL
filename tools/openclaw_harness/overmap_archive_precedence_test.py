@@ -55,6 +55,8 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         self.assertEqual(self.plain.read_bytes(), self.stale)
 
     def test_missing_and_corrupt_archive_never_fall_back(self):
+        nested_plain = self.archive.with_suffix('')
+        nested_plain.write_bytes(self.stale)
         for content in (None, b'not an archive'):
             if content is None:
                 self.archive.unlink()
@@ -64,6 +66,8 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
                 harness.extract_overmap_payload(self.archive)
             with self.assertRaises((SystemExit, ValueError, OSError)):
                 harness.extract_overmap_payload(self.plain)
+            with self.assertRaises((SystemExit, ValueError, OSError)):
+                audit.load_text_from_overmap_file(Path(__file__).resolve().parents[2], nested_plain)
             self.assertEqual(self.plain.read_bytes(), self.stale)
             if content is not None:
                 self.assertEqual(self.archive.read_bytes(), content)
