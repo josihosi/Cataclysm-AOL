@@ -97,6 +97,7 @@ _RELATION_PROOF_DEPTHS = {
 }
 
 _GAMEPLAY_PROOF_ALLOWED_V1 = frozenset({
+    "caol.radio_cannibal_safe_meeting_011_mcw",
     "caol.scratch_world",
     "caol.reference_camp_open_focused_mcw",
     "caol.reference_camp_closed_focused_mcw",

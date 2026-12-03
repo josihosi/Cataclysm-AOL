@@ -1,0 +1,140 @@
+{
+  "schema": "de67.worker-result-receipt.v1",
+  "lineage_id": "semantic-surface-cockpit",
+  "task_id": "R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011",
+  "claim_id": "R-RADIO-NATIVE-JOURNEYS",
+  "worker_id": "01a23a0c-e99b-7940-9c66-ebef7aef8def",
+  "disposition": "completed",
+  "verdict": "positive",
+  "outcome": "The channel-17 safe-meeting offer was approved and persisted as mission UID 8 for target (136,143,0), with camp members [7,22,30] and arrival deadline turn 5239454. Native save and exit completed before travel.",
+  "summary": "A camp-proposed daylight motel meeting with open-ground, visible-hands, no-goods/no-surprises terms was natively approved; exact destination, issued roster and arrival clock are present in the closed save.",
+  "material_changes": [
+    "Corrected the task-local 011 scenario name and coordinator brief to caol.radio_cannibal_safe_meeting_011_mcw.",
+    "Added only the exact 011 scenario name to the scoped gameplay-proof allowlist; no registry guards were weakened."
+  ],
+  "tests": [
+    "Scenario declaration lint passed.",
+    "Scoped registry query returned ready for the pinned immutable executable.",
+    "No unit tests were run."
+  ],
+  "live_actions": [
+    "Launched selected 011 token in a fresh writable profile from the exact closed post-refusal 010 continuation.",
+    "Sent the channel-17 safe-meeting question, reviewed the native offer, and accepted Bring nothing.",
+    "Used native Save and Quit, then native Quit; did not travel, move actors, or replay a call."
+  ],
+  "evidence_ceiling": [
+    "The saved mission resolves the motel reference to (136,143,0), but this assignment did not physically test the route or arrival.",
+    "Voice has no separate speaker NPC ID in the journal.",
+    "Journal J0033 World projection omitted the persisted outing; master.gsav and dimension_data.gsav provide the authoritative saved-state binding."
+  ],
+  "bindings": {
+    "arrival_deadline_turn": "5239454",
+    "binding_id": "a44a004b43b5075c8c093564bdc4320e5048aa3b512e6f1627cd1bb90fae0786",
+    "camp_site": "overmap_special:cannibal_camp@152,151,0",
+    "channel": "17",
+    "departure_turn": "-1",
+    "executable_sha256": "51179a78d54d18b432fcfcc156a89ce4d1b0a3dc81f7fefbd87bd7c1d1941f06",
+    "game_turn_at_approval": "5217854",
+    "hiding_tile": "135,144,0",
+    "issued_member_ids": "7,22,30",
+    "meeting_landmark_and_waiting_tile": "136,143,0",
+    "mission_npc_id": "7",
+    "mission_uid": "8",
+    "profile": "radio-cannibal-safe-meeting-011",
+    "registry_query_id": "593bd38baf2d9495aa70291d8d722804f184a4bf8d93f2cba3cd742d9e042abd",
+    "run_id": "7061e60084c5e2aae621e7894f112f557b2668027c328a30b56a86024d99c9ed",
+    "saved_world_tree_sha256": "226b7f5373751c9687bf4dd34d8667dfa72f16a2614f9e9834c4c7bcceccab0a",
+    "scenario_id": "4c7d9c9460ca7f48b020a54df9a023826a0ef9e0beaa76a3819d2514fee02d94",
+    "scenario_name": "caol.radio_cannibal_safe_meeting_011_mcw",
+    "session": "selected-e8833687ae6c4960ad6ddf4f8bdd058a",
+    "source_save_tree_sha256": "19bd5e9033a8107ef1056ec239a7b906686c18a5ca63e34430785dabe5a13168",
+    "source_save_turn": "5217854",
+    "split_tile": "138,143,0",
+    "world": "TestSetup00"
+  },
+  "journal_entries": [
+    {
+      "id": "J0023",
+      "sequence": "23",
+      "event_type": "observation",
+      "evidence_class": "native_dialogue",
+      "summary": "Channel 17 Voice reply gives daylight, open ground, hands visible, no goods/no surprises; persisted meeting mission resolves the referenced motel to (136,143,0).",
+      "artifact_ref": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011/result.md"
+    },
+    {
+      "id": "J0024",
+      "sequence": "24",
+      "event_type": "observation",
+      "evidence_class": "native_prompt",
+      "summary": "Native prompt Bring nothing. Agree to this meeting? was accepted at frame 15; result frame 16 said Meeting agreed.",
+      "artifact_ref": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011/result.md"
+    },
+    {
+      "id": "J0033",
+      "sequence": "33",
+      "event_type": "observation",
+      "evidence_class": "native_world_projection",
+      "summary": "Post-approval World projection omitted the outing; read-only parsing of the same closed save confirms mission UID 8, members [7,22,30] and arrival deadline 5239454.",
+      "artifact_ref": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011/result.md"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011/result.md",
+      "sha256": "60ad52b62a69afae1dae3484403176f603361261ce65bb19c37e88a3d7fa4129",
+      "role": "Corrected final result with direct save-state bindings and evidence limits"
+    },
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011/continuation.md",
+      "sha256": "30c5757c09bb3309d2fc59eb1fc0af0a14a4259d60ebf0b860f14498e8d7ca51",
+      "role": "Prelaunch checkpoint and corrected closed-run continuation"
+    },
+    {
+      "path": "tools/openclaw_harness/scenarios/caol.radio_cannibal_safe_meeting_011_mcw.json",
+      "sha256": "20512f3daaaad8d5dc19b3cc92cf1e0e98c63f2bd7891e4924fd175cbdac7a83",
+      "role": "Unique 011 launch declaration"
+    },
+    {
+      "path": "tools/openclaw_harness/charters/caol.radio_cannibal_safe_meeting_011-witness.json",
+      "sha256": "13ba4fa72c0ed702873be47605c30d16747e49f6829292bc927136c803b77268",
+      "role": "011 witness scope and limits"
+    },
+    {
+      "path": "tools/openclaw_harness/charters/caol.radio_cannibal_safe_meeting_011-coordinator-brief.json",
+      "sha256": "f33a7f1f96105cc8f39ea73e12aa81df5e80cc47084bab03c7520dca16705f75",
+      "role": "011 objective, launch bindings and constraints"
+    },
+    {
+      "path": "tools/openclaw_harness/scenario_registry.py",
+      "sha256": "0913c8ab1b011ac61fe393b150af1c5242d817ceadb85947fc61761e99729f7c",
+      "role": "Scoped admission source; only 011 name was added for this task, with other pre-existing worktree edits preserved"
+    },
+    {
+      "path": ".userdata/radio-cannibal-safe-meeting-011/save/TestSetup00/master.gsav",
+      "sha256": "f19cf29701a8dbe7d71471089879c906d984647f22ec6a9a805bed59db657715",
+      "role": "Exact closed-save mission, transcript, target and empty-goods source"
+    },
+    {
+      "path": ".userdata/radio-cannibal-safe-meeting-011/save/TestSetup00/dimension_data.gsav",
+      "sha256": "d53f8807d63334ff1b2391e18ab85d26c46b052430188b1b3cc1f5ad404311f3",
+      "role": "Exact closed-save cannibal camp outing, member IDs, deadline and route tiles"
+    }
+  ],
+  "first_divergence": null,
+  "accepted_no_replay": [
+    "No radio call replayed.",
+    "The 010 source/profile remained unchanged.",
+    "Cabin 007 and Travel 009 received no input.",
+    "No travel or actor movement was performed; the closed 011 save is reserved for the separate travel task."
+  ],
+  "active_work": [],
+  "first_open_boundary": "A separate travel task can begin from the retained 011 save and use the persisted mission/roster/deadline; this assignment stops before movement.",
+  "narrow_queries": [
+    "For the separate travel task, bind mission UID 8, members [7,22,30], target (136,143,0), arrival deadline 5239454 and current departure state before any movement."
+  ],
+  "entrypoints": [
+    ".userdata/radio-cannibal-safe-meeting-011/save/TestSetup00/master.gsav",
+    ".userdata/radio-cannibal-safe-meeting-011/save/TestSetup00/dimension_data.gsav"
+  ],
+  "context_metrics": {}
+}

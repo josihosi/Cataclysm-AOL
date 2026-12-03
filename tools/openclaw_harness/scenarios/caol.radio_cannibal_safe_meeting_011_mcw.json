@@ -1,0 +1,171 @@
+{
+  "manifest_version": 1,
+  "name": "caol.radio_cannibal_safe_meeting_011_mcw",
+  "description": "Continue the closed post-refusal cannibal radio conversation and let the camp propose a safe public meeting in a fresh writable profile.",
+  "profile": "radio-cannibal-safe-meeting-011",
+  "config_profile": "dev-harness",
+  "world": "TestSetup00",
+  "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-cannibal-offer-010-luna-next/save/TestSetup00",
+  "suppress_profile_startup_input": true,
+  "capabilities": {
+    "runtime.entry_mode": "cockpit_live_session",
+    "runtime.world": "TestSetup00",
+    "runtime.reference_variant": "closed",
+    "runtime.reference_save_tree_sha256": "19bd5e9033a8107ef1056ec239a7b906686c18a5ca63e34430785dabe5a13168",
+    "capabilities.caol.radio_lab": "native_three_cannibal_offer"
+  },
+  "runtime_contract": {
+    "permitted_input": [
+      "frame-bound semantic requests",
+      "cockpit:game.act",
+      "cockpit:run.witness",
+      "cockpit:run.finish",
+      "one ordinary safe-meeting negotiation on saved channel 17; review and approve a reachable native agreement, then save before movement"
+    ],
+    "forbidden_input": [
+      "editing the read-only post-refusal source save",
+      "replaying earlier cannibal calls",
+      "input to retained Cabin 007 or Travel 009 bandit sessions or prompts",
+      "teleporting or forcing tested actors",
+      "synthetic gameplay outcomes or receipts",
+      "travel, combat, recruitment, or forced schedule advancement after approval"
+    ],
+    "setup_only_debug": false,
+    "disposable_copy": true,
+    "helpers": [
+      "native-semantic-broker",
+      "Peekaboo"
+    ],
+    "permissions": [
+      "accessibility",
+      "screen-recording"
+    ],
+    "platform": [
+      "macos"
+    ],
+    "profile": "radio-cannibal-safe-meeting-011",
+    "fixture": "closed Cannibal Offer 010 continuation at turn 5217854; real camp (152,151,0)",
+    "requirements": {
+      "os": "macos",
+      "source": "current-worktree",
+      "executable": "explicit immutable Tiles source-bound receipt",
+      "profile": "radio-cannibal-safe-meeting-011",
+      "fixture": "closed post-refusal Cannibal Offer 010 continuation at turn 5217854; same camp and channel 17",
+      "helper": "native-semantic-broker",
+      "peekaboo": true,
+      "input": [
+        "frame-bound semantic requests",
+        "native radio UI and ordinary player movement"
+      ],
+      "ocr": false,
+      "cleanup": true
+    },
+    "grants_gameplay_proof": true
+  },
+  "steps": [
+    {
+      "kind": "native_semantic_bootstrap",
+      "label": "bind_post_refusal_save",
+      "native_semantic_checkpoint": {
+        "required_actions": [
+          "world.wait"
+        ],
+        "required_state": "world",
+        "allow_saved_native_input_owner": true
+      }
+    },
+    {
+      "kind": "cockpit_live_session",
+      "label": "cannibal_offer",
+      "cleanup_on_finish": true,
+      "objective": "Continue the same camp conversation on channel 17. Ask what conditions would make a meeting safe and invite the camp to choose a public place and terms. Review and approve a reachable native agreement, bind issued members and clock, then save and quit before travel; otherwise preserve the first exact refusal or native obstruction.",
+      "proof_targets": [
+        "same cannibal camp and saved channel-17 conversation under the configured Luna backend",
+        "native response to the open safety question and camp-proposed public location/terms",
+        "native review and approval of a reachable offer, with actual issued members and clock, or the first exact refusal/obstruction",
+        "closed saved continuation before travel"
+      ],
+      "authority": [
+        "currently advertised native semantic actions",
+        "game.act",
+        "run.witness",
+        "run.finish"
+      ],
+      "invariants": [
+        "post-refusal source save remains read-only",
+        "Cabin 007 and Travel 009 prompts and input remain untouched",
+        "no travel, combat, recruitment, forced actor movement or synthetic outcome"
+      ],
+      "live_operations": [
+        "game.act"
+      ],
+      "transition_timeout_seconds": 20.0,
+      "observe_interval_seconds": 0.1
+    }
+  ],
+  "proof_route": {
+    "precondition": [
+      "cannibal_offer"
+    ],
+    "production_behavior": [
+      "cannibal_offer"
+    ],
+    "terminal_persistence": [
+      "cannibal_offer"
+    ],
+    "artifact_verdict": [
+      "cannibal_offer"
+    ],
+    "disallowed_shortcuts": [
+      "cannibal_offer"
+    ]
+  },
+  "catalogue": {
+    "kind": "maintained",
+    "family_id": "radio-native-journeys",
+    "family_title": "Radio native journeys",
+    "family_purpose": "Qualify and follow native radio meetings and journeys.",
+    "variant": "Cannibal safe-meeting negotiation after Offer 010 refusal"
+  },
+  "playtest_recipe": {
+    "title": "Cannibal safe-meeting negotiation 011",
+    "question": "Can Sade ask what would make a meeting safe and receive a camp-proposed reachable public place and terms that can be approved natively?",
+    "starting_state": {
+      "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-cannibal-offer-010-luna-next/save/TestSetup00",
+      "fixture": "",
+      "profile": "radio-cannibal-safe-meeting-011",
+      "guidance": "Closed post-refusal Offer 010 save at turn 5217854, digest 19bd5e90…a13168. Continue channel 17 with the same camp; do not input to either bandit session."
+    },
+    "exercise": "On channel 17 ask what conditions would make a meeting safe, inviting the camp to choose its own public place and terms. Review and approve only a reachable matching native offer. Bind actual issued actors and deadline, then save and quit before movement.",
+    "controls": [
+      "play look — bind the live scene and input owner.",
+      "play controls — inspect the currently advertised native radio and world actions.",
+      "Use current stable actor IDs; rebind on reload.",
+      "Observe before each consequential move or wait; preserve exact request IDs.",
+      "Use play collect for pending actions instead of resubmission.",
+      "At first consequential branch save natively while retaining both actors and clocks."
+    ],
+    "batching": "Advance to the next meaningful actor, bridge or encounter transition, collecting and reading every pending native result.",
+    "success": "Reachable public meeting with camp-proposed terms is natively reviewed and approved, actual members/clock are bound, and the game is closed before travel.",
+    "failure": "Record the first exact refusal, unreachable native offer or other native obstruction without approval or travel.",
+    "inconclusive": "Unverified camp voice, target or issued roster remains open.",
+    "evidence": "Bind source continuation digest, executable receipt, channel/camp, exact natural-language exchange and reviewed offer, accepted terms, actual roster/clock or refusal, and closed save.",
+    "finish": "Save and quit natively; retain the continuation and witness.",
+    "reuse": "Task-specific cannibal offer; does not accept broader radio journeys.",
+    "references": [
+      ".agents/skills/caol-harness/GAME-MANUAL.md",
+      ".agents/skills/caol-harness/references/live-operation.md",
+      ".agents/skills/caol-harness/references/witness-and-finish.md"
+    ],
+    "guidance": "One ordinary changed-premise negotiation from the exact post-refusal continuation; no prior call replay and no bandit input."
+  },
+  "profile_option_overrides": {
+    "LLM_INTENT_ENABLE": "true",
+    "LLM_INTENT_BACKEND": "api",
+    "LLM_INTENT_PYTHON": "/opt/homebrew/opt/python@3.14/bin/python3.14",
+    "LLM_INTENT_API_PROVIDER": "openai",
+    "LLM_INTENT_API_MODEL": "gpt-6-luna",
+    "LLM_INTENT_API_KEY_ENV": "CATA_API_KEY",
+    "LLM_INTENT_RANDOM_CALL": "0"
+  }
+}

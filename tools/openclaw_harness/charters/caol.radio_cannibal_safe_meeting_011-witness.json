@@ -1,0 +1,27 @@
+{
+  "schema": "caol-playtest-witness-charter-v1",
+  "claim": "R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011",
+  "material_proof": "From the exact closed post-refusal Offer 010 save, ask the channel-17 cannibal camp what would make a meeting safe and let it choose a public destination and terms. Approve only a reachable matching native offer; bind the actual issued roster and deadline, or preserve the first exact refusal/obstruction. Save and quit before travel.",
+  "current_uncertainty": "Whether the camp will propose a reachable public meeting and terms under the changed safe-meeting premise, and whether native review/approval issues a three-member outing and clock.",
+  "material_contradiction": [
+    "wrong camp or channel",
+    "approval of a different/unreviewed offer or unreachable destination",
+    "travel or member movement before the closed checkpoint",
+    "input to either retained bandit prompt/session"
+  ],
+  "already_accepted_evidence": [
+    "Offer 010 first refusal and its exact closed continuation remain historical starting evidence only."
+  ],
+  "forbidden_shortcuts": [
+    "edit the source continuation",
+    "replay earlier radio calls",
+    "input to Cabin 007 or Travel 009",
+    "teleport or force tested actors",
+    "synthetic outcomes, direct save edits or forced clock advancement"
+  ],
+  "honest_stop_conditions": [
+    "reachable native agreement approved and saved before travel",
+    "first exact refusal or native obstruction saved before travel"
+  ],
+  "requested_evidence_ceiling": "focused"
+}

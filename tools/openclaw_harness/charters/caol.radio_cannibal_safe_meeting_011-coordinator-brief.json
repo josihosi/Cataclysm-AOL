@@ -1,0 +1,40 @@
+{
+  "schema": "caol-coordinator-brief-v1",
+  "task_id": "R-RADIO-NATIVE-JOURNEYS-cannibal-safe-meeting-011",
+  "scenario": "caol.radio_cannibal_safe_meeting_011_mcw",
+  "objective": "Continue the exact closed post-refusal Cannibal Offer 010 save. On channel 17 ask what conditions would make a meeting safe and let the camp propose its public location and terms. Use native review and approve any reachable agreement in the lab, bind actual issued members and clock, or record the first exact refusal/obstruction. Save and quit before travel.",
+  "witness_charter": "tools/openclaw_harness/charters/caol.radio_cannibal_safe_meeting_011-witness.json",
+  "outcome": "A reachable camp-proposed public meeting is natively approved with actual issued-member identities and clock bound, or a precise first refusal/native obstruction is preserved in a closed continuation before travel.",
+  "constraints": [
+    "Start from /Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-cannibal-offer-010-luna-next/save/TestSetup00 at the post-refusal turn 5217854 with canonical save tree SHA-256 19bd5e9033a8107ef1056ec239a7b906686c18a5ca63e34430785dabe5a13168; leave it read-only.",
+    "Use a fresh distinct writable profile and the immutable ownerfix Tiles build receipt from Offer 010.",
+    "Keep channel 17 and the same cannibal camp. Ask about safety and invite the camp to choose its own public place and terms.",
+    "Review only the actual matching native offer; approve it only if the destination is reachable within the lab.",
+    "Do not travel, fight, recruit, move actors artificially, or advance clocks after agreement.",
+    "Do not touch either retained bandit prompt or send input to Cabin 007 or Travel 009.",
+    "Use native Save and Quit and close before travel; preserve the exact outcome."
+  ],
+  "query": {
+    "requirements": [
+      {
+        "key": "capabilities.caol.radio_lab",
+        "op": "eq",
+        "value": "native_three_cannibal_offer",
+        "minimum_evidence": "declared"
+      },
+      {
+        "key": "runtime.entry_mode",
+        "op": "eq",
+        "value": "cockpit_live_session",
+        "minimum_evidence": "declared"
+      },
+      {
+        "key": "runtime.reference_save_tree_sha256",
+        "op": "eq",
+        "value": "19bd5e9033a8107ef1056ec239a7b906686c18a5ca63e34430785dabe5a13168",
+        "minimum_evidence": "declared"
+      }
+    ],
+    "preferences": []
+  }
+}
