@@ -530,13 +530,16 @@ class radio_chat : public cataimgui::window
         }
 
         std::vector<semantic_action_descriptor> semantic_actions() const {
-            return {
+            std::vector<semantic_action_descriptor> actions = {
                 { "radio_chat.draft", "", _( "Set radio draft" ), can_transmit() },
                 { "radio_chat.send", "", _( "Send radio draft" ), can_transmit() && has_draft() && !storm_is_warned() },
-                { "radio_chat.transmit_again", "", _( "Transmit again" ), storm_is_warned() && can_transmit() && has_draft() },
                 { "radio_chat.review_offer", "", _( "Review meeting offer" ), can_review_offer() },
                 { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
             };
+            if( storm_is_warned() ) {
+                actions.push_back( { "radio_chat.transmit_again", "", _( "Transmit again" ), can_transmit() && has_draft() } );
+            }
+            return actions;
         }
 
         bool storm_is_warned() const {
