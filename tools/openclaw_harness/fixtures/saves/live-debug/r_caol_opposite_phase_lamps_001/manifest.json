@@ -1,0 +1,79 @@
+{
+  "name": "r_caol_opposite_phase_lamps_001",
+  "setup_classification": {
+    "kind": "focused_control",
+    "reason": "Two stationary ground lamps at pre-audited saved map squares with opposite 900-turn source-discovery phases; no generated gameplay result is supplied.",
+    "representative_remote_credit": false
+  },
+  "description": "R-CAOL opposite-phase native source-discovery control. Adds two sustained ground smart lamps to existing saved, open grass tiles near opposite loaded-map edges. Preserves the authentic saved calendar. No smoke, sound, clue, dispatch, observation, report or source scan is pre-seeded.",
+  "save_transforms": [
+    {
+      "kind": "map_items_near_player",
+      "player_save": "#VGVzdDAw.sav.zzip",
+      "items": [
+        {
+          "typeid": "smart_lamp_on",
+          "offset_ms": [
+            -7,
+            -60,
+            0
+          ],
+          "active": true,
+          "contents": {
+            "contents": [
+              {
+                "pocket_type": 1,
+                "contents": [
+                  {
+                    "typeid": "battery",
+                    "charges": 33,
+                    "bday": 0,
+                    "last_temp_check": 0,
+                    "template_traits": []
+                  }
+                ],
+                "_sealed": false,
+                "no_rigid": []
+              }
+            ],
+            "additional_pockets": []
+          }
+        },
+        {
+          "typeid": "smart_lamp_on",
+          "offset_ms": [
+            59,
+            -23,
+            0
+          ],
+          "active": true,
+          "contents": {
+            "contents": [
+              {
+                "pocket_type": 1,
+                "contents": [
+                  {
+                    "typeid": "battery",
+                    "charges": 33,
+                    "bday": 0,
+                    "last_temp_check": 0,
+                    "template_traits": []
+                  }
+                ],
+                "_sealed": false,
+                "no_rigid": []
+              }
+            ],
+            "additional_pockets": []
+          }
+        }
+      ]
+    }
+  ],
+  "source_parent_fixture": "r050_rural_roof_bandit_only_v1",
+  "parent_pack_sha256": "779962e09150751a50f26cc2aede11aa6fb60095ab03db3d01dec4bf8c5a476a",
+  "recovered_pack_sha256": "68efd4b20aeaf8e43fae878b69a3780f331df74c6801246a9ebfbff34b7066a5",
+  "preparation_note": "Derived copy; native zzip recovery rebuilt the footer for maps/4.4.0.zzip. All 41 decompressed entries matched the parent before and after recovery; no gameplay credit.",
+  "saved_file_count": 45,
+  "saved_sha256_tree": "0bbad3d3dea3df7a2fc5a1a7509487d466f7e8fd57baa14f5ccee5aea101527c"
+}
