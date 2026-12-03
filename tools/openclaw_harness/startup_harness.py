@@ -50,6 +50,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Patte
 from harness_log_window import semantic_trace_identity, semantic_trace_path_identity
 from bandit_live_world_audit import load_special_placements as load_bandit_special_placements
 from bandit_live_world_audit import RELEVANT_SPECIAL_IDS as BANDIT_HOME_SPECIAL_IDS
+from bandit_live_world_audit import iter_overmap_sources as iter_bandit_overmap_sources
 from scenario_registry import (
     CHECKPOINT_CHAIN_MANIFEST_VERSION,
     ManifestValidationError,
@@ -28728,11 +28729,11 @@ def _representative_migo_home_geometry(
         return tuple(value)
 
     overmaps: Dict[Tuple[int, int], Dict[str, Any]] = {}
-    for archive in sorted((world_dir / "overmaps").iterdir()):
-        match = re.fullmatch(r"o\.(-?\d+)\.(-?\d+)\.zzip", archive.name)
+    for source in iter_bandit_overmap_sources(world_dir):
+        match = re.fullmatch(r"o\.(-?\d+)\.(-?\d+)(?:\.zzip)?", source.name)
         if not match:
             continue
-        plain, _, data = extract_overmap_payload(archive)
+        plain, _, data = extract_overmap_payload(source)
         try:
             overmaps[tuple(int(v) for v in match.groups())] = data
         finally:
@@ -28922,12 +28923,15 @@ def _audit_staged_representative_source_geometry(
         # not load game options; no held profile/configuration is copied.
         (staged / "worldoptions.json").write_text("[]", encoding="utf-8")
         names = ["dimension_data.gsav", player]
-        if (world_dir / "overmaps.dict").exists() or not preserve_existing_plaintext:
+        dictionary = world_dir / "overmaps.dict"
+        if dictionary.exists():
+            metadata = dictionary.lstat()
+            if not stat.S_ISREG(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & 0x400:
+                raise SystemExit(f"Overmap dictionary must be a regular, unaliased file: {dictionary}")
             names.append("overmaps.dict")
         if preserve_existing_plaintext:
-            # The legacy native readers can prefer an existing plain overmap,
-            # and player extraction can overwrite/unlink an existing sibling.
-            # Preserve that input precedence only inside the disposable view.
+            # Player extraction can overwrite/unlink an existing sibling;
+            # preserve it only inside the disposable view.
             plain_player = Path(player).with_suffix("").name
             if plain_player != player and (world_dir / plain_player).exists():
                 names.append(plain_player)
@@ -28935,10 +28939,10 @@ def _audit_staged_representative_source_geometry(
                          if re.fullmatch(r"o\.-?\d+\.-?\d+", entry.name))
         for name in names:
             shutil.copyfile(world_dir / name, staged / name)
-        overmaps = world_dir / "overmaps"
-        for archive in overmaps.iterdir() if overmaps.exists() else ():
-            if re.fullmatch(r"o\.-?\d+\.-?\d+(?:\.zzip)?", archive.name):
-                shutil.copyfile(archive, staged / "overmaps" / archive.name)
+        for source in iter_bandit_overmap_sources(world_dir):
+            target = staged / source.relative_to(world_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
         return _audit_representative_human_source_geometry(staged, transform)
 
 

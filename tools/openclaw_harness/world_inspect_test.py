@@ -31,7 +31,7 @@ class InspectionTest(unittest.TestCase):
                                                "levx": 354, "levy": -5, "om_x": -1, "om_y": 0})
         self.region = {"layers": [[["field", 32400]]] * 21, "npcs": [],
                        "overmap_special_placements": []}
-        write_json(self.world / "overmaps/o.-1.0", self.region)
+        write_json(self.world / "o.-1.0", self.region)
         self.tower = {"site_id": "camp", "anchor": [40, 1, 0], "footprint": [[40, 1, 0]],
                       "site_kind": "cannibal_camp", "living_total": 3, "members": [
                           {"npc_id": "2", "state": "outbound"}, {"npc_id": 3, "state": "outbound"}],
@@ -57,7 +57,7 @@ class InspectionTest(unittest.TestCase):
     def test_compact_site_cli_filters_and_reads_terrain_at_the_anchor_level(self):
         self.region["npcs"] = [{"id": 2, "name": "North Scout", "location": [24 * 41, 24, 0], "dead": False}]
         self.region["layers"][10] = [["forest", 32400]]
-        write_json(self.world / "overmaps/o.0.0", self.region)
+        write_json(self.world / "o.0.0", self.region)
         self.tower["active_outing"]["selected_watch_omt"] = [43, 1, 0]
         write_json(self.world / "dimension_data.gsav", {"overmapbuffer": {
             "bandit_live_world": {"sites": [self.tower]},
@@ -109,21 +109,21 @@ class InspectionTest(unittest.TestCase):
 
     def test_party_qualifies_by_living_member_outside_home_view(self):
         self.region["npcs"] = [{"id": 2, "name": "scout", "location": [-24 * 41, 0, 0], "dead": False}]
-        write_json(self.world / "overmaps/o.-1.0", self.region)
+        write_json(self.world / "o.-1.0", self.region)
         row, = inspect_world(self.world)["sites"]
         self.assertFalse(row["anchor_in_ai_range"])
         self.assertEqual(row["outing"]["saved_member_range"], "inside")
         self.assertEqual(row["members"][0]["omt"], [-41, 0, 0])
         self.assertIsNone(row["members"][1]["omt"])
         self.region["npcs"][0]["dead"] = True
-        write_json(self.world / "overmaps/o.-1.0", self.region)
+        write_json(self.world / "o.-1.0", self.region)
         self.assertEqual(inspect_world(self.world)["sites"][0]["outing"]["saved_member_range"], "unknown")
 
     def test_placements_readable_without_population_data(self):
         (self.world / "dimension_data.gsav").unlink()
         self.region["overmap_special_placements"] = [{"special": "cannibal_camp", "placements": [
             {"points": [{"p": [177, 1, 0]}, {"p": [178, 1, 0]}]}]}]
-        write_json(self.world / "overmaps/o.-1.0", self.region)
+        write_json(self.world / "o.-1.0", self.region)
         report = inspect_world(self.world)
         self.assertIsNone(report["sites"][0]["registered"])
         self.assertEqual(report["sites"][0]["edge_distance_omt"], 1)
@@ -150,7 +150,7 @@ class InspectionTest(unittest.TestCase):
             [-2, 25, 0], "mon_zombie", [0, 0, 0], 0, 0, 2,
             [-1, 24, 1], "mon_zombie", [0, 0, 0], 0, 0, 2, {},
         ]
-        write_json(self.world / "overmaps/o.-1.0", self.region)
+        write_json(self.world / "o.-1.0", self.region)
         result = inspect_world(self.world, include_map=True)
         self.assertEqual(result["horde_monster_counts"], {"mon_zombie": 3})
         self.assertEqual(result["horde_tiles"][0], {"omt": [-1, 1, 0], "types": {"mon_zombie": 2}})
@@ -158,7 +158,7 @@ class InspectionTest(unittest.TestCase):
 
     def test_invalid_horde_position_is_reported(self):
         self.region["horde_map"] = [None, "mon_zombie", [0, 0, 0], 0, 0, 2]
-        write_json(self.world / "overmaps/o.-1.0", self.region)
+        write_json(self.world / "o.-1.0", self.region)
         with self.assertRaisesRegex(SystemExit, "invalid position"):
             inspect_world(self.world)
 
@@ -170,7 +170,7 @@ class InspectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "local"):
             inspect_world(self.world, player_save="../other.sav")
         self.region["layers"][10] = [["field", 999999999]]
-        write_json(self.world / "overmaps/o.-1.0", self.region)
+        write_json(self.world / "o.-1.0", self.region)
         with self.assertRaisesRegex(ValueError, "Invalid saved terrain"):
             inspect_world(self.world, player_save="player.sav")
         with self.assertRaisesRegex(ValueError, "materialized"):

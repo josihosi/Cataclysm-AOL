@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import startup_harness as h
 import world_prepare as wp
+import world_inspect as wi
 
 
 FIXTURES = h.repo_root() / "tools/openclaw_harness/fixtures/saves/live-debug"
@@ -214,7 +215,6 @@ class PrepareTest(unittest.TestCase):
             plain_payload = plain.read_bytes()
         finally:
             h.cleanup_extracted_overmap(plain, keep=False)
-        archive.unlink()
         (world / "o.0.0").write_bytes(plain_payload)
         for marker in ("maps.dict", "mmr.dict", "overmaps.dict"):
             (world / marker).unlink(missing_ok=True)
@@ -228,8 +228,57 @@ class PrepareTest(unittest.TestCase):
         finally:
             h.cleanup_extracted_overmap(plain, keep=False)
         self.assertTrue((prepared / "o.0.0").is_file())
-        self.assertFalse((prepared / "overmaps/o.0.0.zzip").exists())
         self.assertEqual(h.saved_overmap_terrain_id(prepared, (160, 149, 0)), "forest")
+        self.assertTrue((prepared / "overmaps/o.0.0.zzip").is_file())
+        report = wi.inspect_world(prepared, radius=20, center=(160, 149), include_map=True)
+        self.assertEqual(report["terrain_rows"][20][20], "forest")
+
+    def test_compressed_mixed_geometry_and_items_ignore_stale_plain_map_cache(self):
+        world = self.root / "stale-map-world"
+        shutil.copytree(WORLD, world)
+        _, pack_dir, _, map_path, map_payload, submap, _, _, local_ms, _ = h.map_submap_for_ms_location(
+            world, h.load_player_abs_omt(world, PLAYER)[1]
+        )
+        stale_bytes = map_path.read_bytes()
+        submap.setdefault("items", []).extend([local_ms[0] + 1, local_ms[1], [{"typeid": "log", "bday": 0}]])
+        map_path.write_text(json.dumps(map_payload, separators=(",", ":")))
+        h.run_zzip(map_path)
+        shutil.rmtree(pack_dir)
+        pack_dir.mkdir()
+        map_path.write_bytes(stale_bytes)
+
+        recipe = {"terrain": [{"id": "forest", "at": [160, 149, 0]}], "items": [{"id": "log"}]}
+        built = wp.prepare_world(world, recipe, self.out)
+        prepared = Path(built["world_dir"])
+        prepared_pack = prepared / "maps" / pack_dir.name
+        self.assertTrue((prepared_pack / map_path.name).is_file())
+        # Inspect the canonical archive without allowing the intentionally stale
+        # plaintext cache to shadow it in the legacy reader helper.
+        shutil.rmtree(prepared_pack)
+        samples = wp._tile_samples(prepared, PLAYER, {(0, 0, 0), (1, 0, 0)})
+        counts = wp._item_counts(samples)
+        self.assertEqual(counts[((1, 0, 0), "log")], 1)
+        self.assertEqual(counts[((0, 0, 0), "log")], 1)
+        self.assertEqual(h.saved_overmap_terrain_id(prepared, (160, 149, 0)), "forest")
+
+    def test_compressed_item_readback_failure_does_not_publish_staged_archive(self):
+        world = self.root / "readback-failure-world"
+        (world / "maps").mkdir(parents=True)
+        (world / "maps.dict").touch()
+        archive = world / "maps/0.0.0.zzip"
+        archive.write_bytes(b"authoritative archive")
+
+        def mutate_staged(staged, _transform):
+            (staged / "maps/0.0.0.zzip").write_bytes(b"staged mutation")
+
+        with patch.object(wp, "_validate_item_ids"), \
+             patch.object(h, "load_player_abs_omt", return_value=((1, 2, 0), (24, 48, 0))), \
+             patch.object(wp, "_tile_samples", return_value={}), \
+             patch.object(h, "apply_map_items_near_player_transform", side_effect=mutate_staged):
+            with self.assertRaisesRegex(ValueError, "item readback mismatch"):
+                wp._items(world, [{"id": "log"}], "player.sav")
+
+        self.assertEqual(archive.read_bytes(), b"authoritative archive")
 
     def test_generated_tiles_follow_world_compression_mode(self):
         world = self.root / "generated-maps"
@@ -287,7 +336,7 @@ class PrepareTest(unittest.TestCase):
 
         tile.write_bytes(b"first native map payload")
         h.run_zzip(tile)
-        prior_size = archive.stat().st_size
+        packed_before = archive.read_bytes()
         tile.write_bytes(b"")
         h.run_zzip(tile)
 
@@ -295,8 +344,11 @@ class PrepareTest(unittest.TestCase):
         # the native tombstone marker and whose compressed payload is empty.
         packed = bytearray(archive.read_bytes())
         checksum_frame = struct.pack("<II", 0x184D2A51, 8)
-        checksum_offset = packed.find(checksum_frame, prior_size)
-        self.assertGreaterEqual(checksum_offset, prior_size)
+        first_checksum = packed.find(checksum_frame)
+        checksum_offset = packed.rfind(checksum_frame)
+        self.assertGreaterEqual(first_checksum, 24)
+        self.assertGreater(checksum_offset, first_checksum)
+        self.assertGreater(len(packed), len(packed_before))
         packed[checksum_offset + 8:checksum_offset + 16] = struct.pack("<Q", 0xDE1337ED)
         archive.write_bytes(packed)
         shutil.rmtree(tile.parent)

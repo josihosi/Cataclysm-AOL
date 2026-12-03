@@ -17,6 +17,7 @@
 #include <zstd/zstd.h>
 #include <zstd/common/mem.h>
 #include <zstd/common/xxhash.h>
+#include <flatbuffers/flexbuffers.h>
 
 // This is a c++ utility written like a oneshot python script.
 // Do not consider code here to exemplify best practices.
@@ -38,6 +39,13 @@ constexpr unsigned int kFooterChecksumMagic = 15;
 
 constexpr uint64_t kCheckumSeed = 0x1337C0DE;
 constexpr uint64_t kDeletedChecksumTombstone = 0xDE1337ED;
+
+constexpr std::string_view kEntriesKey{ "entries" };
+constexpr std::string_view kEntryOffsetKey{ "offset" };
+constexpr std::string_view kEntryLenKey{ "len" };
+constexpr std::string_view kMetaKey{ "meta" };
+constexpr std::string_view kMetaContentEndKey{ "content_end" };
+constexpr std::string_view kMetaTotalContentSizeKey{ "total_content_size" };
 
 struct IDK : public std::runtime_error {
     IDK( std::filesystem::path file ) : runtime_error{ "Don't know what to do with " + file.generic_u8string() } {}
@@ -117,6 +125,40 @@ get_world_root_and_relative_content_path(
     return std::pair{ world_root, absolute_content.lexically_relative( world_root ) };
 }
 
+static void reject_symlink_components( const std::filesystem::path &input )
+{
+    std::error_code ec;
+    const std::filesystem::path absolute = ( input.is_absolute() ? input :
+            std::filesystem::current_path( ec ) / input ).lexically_normal();
+    if( ec ) {
+        throw FsError( input, ec, "Unable to resolve input path." );
+    }
+    std::filesystem::path world_root = absolute;
+    while( world_root.has_relative_path() &&
+           !std::filesystem::exists( world_root / "worldoptions.json", ec ) && !ec ) {
+        world_root = world_root.parent_path();
+    }
+    if( ec || !world_root.has_relative_path() ) {
+        throw FsError( input, ec, "Unable to find world root for input path." );
+    }
+
+    std::filesystem::path current = world_root;
+    std::vector<std::filesystem::path> components{ current };
+    for( const std::filesystem::path &component : absolute.lexically_relative( world_root ) ) {
+        current /= component;
+        components.emplace_back( current );
+    }
+    for( const std::filesystem::path &candidate : components ) {
+        const auto status = std::filesystem::symlink_status( candidate, ec );
+        if( ec ) {
+            throw FsError( candidate, ec, "Unable to inspect input path component." );
+        }
+        if( std::filesystem::is_symlink( status ) ) {
+            throw FsError( candidate, {}, "Symbolic-link input paths are not allowed." );
+        }
+    }
+}
+
 struct Exn {
     virtual ~Exn() = default;
     [[noreturn]] virtual void throw_exception() = 0;
@@ -173,6 +215,8 @@ struct ZzipEntry {
     uint64_t checksum;
     const char *base;
     size_t size;
+    size_t offset;
+    size_t encoded_size;
 };
 
 struct ZzipStream {
@@ -230,6 +274,7 @@ struct ZzipStream {
 
             std::string filename;
             uint64_t checksum = 0;
+            size_t entry_offset = 0;
 
             while( remaining_len > 0 && ZSTD_isFrame( base, remaining_len ) ) {
                 size_t offset = zzip_contents.size() - remaining_len;
@@ -246,6 +291,7 @@ struct ZzipStream {
                         RETURN_ERROR( ZstdError( zzip_path, offset, error_code, "Error reading frame header." ) );
                     }
                     if( header.dictID == kEntryFileNameMagic ) {
+                        entry_offset = offset;
                         filename.resize( header.frameContentSize );
                         error_code = ZSTD_readSkippableFrame( filename.data(), filename.size(), nullptr, base,
                                                               remaining_len );
@@ -288,6 +334,9 @@ struct ZzipStream {
                 entry->checksum = checksum;
                 entry->path = std::move( filename );
                 entry->size = frame_size;
+                entry->offset = entry_offset;
+                entry->encoded_size = static_cast<size_t>( base + frame_size -
+                                      ( zzip_contents.data() + entry_offset ) );
 
                 base += frame_size;
 
@@ -501,13 +550,26 @@ static int compress_to( std::filesystem::path const &zzip_path,
     }
 
     const char *after_last_entry_ptr = zzip_contents.data();
+    std::map<std::string, std::pair<size_t, size_t>> entries;
     ZzipStream zs( zzip_path, zzip_contents );
+    if( zzip_exists && !zs.good() ) {
+        zs.e().throw_exception();
+    }
     while( std::optional<ZzipEntry> entry = zs.next_entry() ) {
         std::cout << zzip_path.generic_u8string() << ":" << entry->path << std::endl;
         after_last_entry_ptr = entry->base + entry->size;
+        if( entry->checksum == kDeletedChecksumTombstone ) {
+            entries.erase( entry->path );
+        } else {
+            entries[entry->path] = { entry->offset, entry->encoded_size };
+        }
     };
+    if( zzip_exists && !zs.good() ) {
+        zs.e().throw_exception();
+    }
 
-    size_t write_offset = after_last_entry_ptr - zzip_contents.data();
+    size_t write_offset = zzip_contents.empty() ? 0 :
+                          static_cast<size_t>( after_last_entry_ptr - zzip_contents.data() );
 
     // We have to add the `in` bit to avoid truncating the file, if it exists
     // But if it does not exist, we must omit it to create a new file.
@@ -596,9 +658,56 @@ static int compress_to( std::filesystem::path const &zzip_path,
     }
     // And finally the compressed file.
     zip.write( buf.data(), buf.size() );
+    const size_t new_entry_size = static_cast<size_t>( zip.tellp() ) - write_offset;
+    entries[archive_filename.generic_u8string()] = { write_offset, new_entry_size };
+
+    size_t content_end = 0;
+    size_t total_content_size = 0;
+    for( const auto &[name, location] : entries ) {
+        ( void )name;
+        content_end = std::max( content_end, location.first + location.second );
+        total_content_size += location.second;
+    }
+
+    flexbuffers::Builder footer_builder;
+    const size_t root = footer_builder.StartMap();
+    const size_t entries_map = footer_builder.StartMap( kEntriesKey.data() );
+    for( const auto &[name, location] : entries ) {
+        const size_t entry_map = footer_builder.StartMap( name.c_str() );
+        footer_builder.UInt( kEntryOffsetKey.data(), location.first );
+        footer_builder.UInt( kEntryLenKey.data(), location.second );
+        footer_builder.EndMap( entry_map );
+    }
+    footer_builder.EndMap( entries_map );
+    const size_t meta_map = footer_builder.StartMap( kMetaKey.data() );
+    footer_builder.UInt( kMetaContentEndKey.data(), content_end );
+    footer_builder.UInt( kMetaTotalContentSizeKey.data(), total_content_size );
+    footer_builder.EndMap( meta_map );
+    footer_builder.EndMap( root );
+    footer_builder.Finish();
+    const auto &footer = footer_builder.GetBuffer();
+    zip.seekp( content_end );
+    zip.write( reinterpret_cast<const char *>( footer.data() ), footer.size() );
+
+    std::array<uint64_t, 2> footer_header{};
+    MEM_writeLE64( &footer_header[0], footer.size() );
+    MEM_writeLE64( &footer_header[1], XXH64( footer.data(), footer.size(), kCheckumSeed ) );
+    std::array<char, ZSTD_SKIPPABLEHEADERSIZE + 2 * sizeof( uint64_t )> footer_frame{};
+    const size_t footer_frame_size = ZSTD_writeSkippableFrame(
+                                         footer_frame.data(), footer_frame.size(), footer_header.data(),
+                                         2 * sizeof( uint64_t ), kFooterChecksumMagic );
+    if( ZSTD_isError( footer_frame_size ) ) {
+        throw std::runtime_error( "How did this fail to write the footer header?" );
+    }
+    zip.seekp( 0 );
+    zip.write( footer_frame.data(), footer_frame_size );
     zip.close();
     if( !zip ) {
         throw std::runtime_error( zzip_path_string + ": Failed to write zzip." );
+    }
+    std::filesystem::resize_file( zzip_path, content_end + footer.size(), ec );
+    if( ec ) {
+        throw FsError( zzip_path, ec, "Unable to truncate outdated footer data." );
     }
 
     return 0;
@@ -726,6 +835,9 @@ int main( int argc, char **argv )
         // For now we only support files, not folders.
         std::filesystem::path input_file{ argv[safe_overmap ? 2 : 1] };
         try {
+            if( safe_overmap ) {
+                reject_symlink_components( input_file );
+            }
             if( !std::filesystem::is_regular_file( input_file ) ) {
                 throw IDK( input_file );
             }

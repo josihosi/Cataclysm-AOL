@@ -386,6 +386,12 @@ def _validate_item_ids(world, requested):
     raise ValueError(f"unknown item IDs in active game data: {', '.join(sorted(missing))}")
 
 
+def _verify_item_readback(before, after, additions):
+    for key, added in additions.items():
+        if after[key] != before[key] + added:
+            raise ValueError(f"item readback mismatch for {key[1]} at {key[0]}")
+
+
 def _items(world, rows, player_save):
     items = []
     additions = Counter()
@@ -407,12 +413,42 @@ def _items(world, rows, player_save):
         return []
     _validate_item_ids(world, [entry["typeid"] for entry in items])
     offsets = {offset for offset, _ in additions}
-    before = _item_counts(_tile_samples(world, player_save, offsets))
-    h.apply_map_items_near_player_transform(world, {"player_save": player_save, "items": items})
-    after = _item_counts(_tile_samples(world, player_save, offsets))
-    for key, added in additions.items():
-        if after[key] != before[key] + added:
-            raise ValueError(f"item readback mismatch for {key[1]} at {key[0]}")
+    compressed_world = any((world / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
+    if compressed_world:
+        # Native map edits must start from packed members. The helper treats an
+        # existing plaintext pack directory as authoritative, so give it a small
+        # isolated world view containing only authoritative archives.
+        _, player_location = h.load_player_abs_omt(world, player_save)
+        packs = set()
+        for offset in offsets:
+            target = tuple(a + b for a, b in zip(player_location, offset))
+            x, y, z = target[0] // 24, target[1] // 24, target[2]
+            packs.add(f"{x // 32}.{y // 32}.{z}")
+        with tempfile.TemporaryDirectory(prefix="world-items-") as temporary:
+            staged = Path(temporary) / world.name
+            staged.mkdir()
+            (staged / "maps").mkdir()
+            for name in ("worldoptions.json", player_save, "maps.dict", "mmr.dict", "overmaps.dict"):
+                source = world / name
+                if source.is_file():
+                    shutil.copyfile(source, staged / name)
+            for pack in packs:
+                archive = world / "maps" / f"{pack}.zzip"
+                if archive.is_file():
+                    shutil.copyfile(archive, staged / "maps" / archive.name)
+            before = _item_counts(_tile_samples(staged, player_save, offsets))
+            h.apply_map_items_near_player_transform(staged, {"player_save": player_save, "items": items})
+            after = _item_counts(_tile_samples(staged, player_save, offsets))
+            _verify_item_readback(before, after, additions)
+            for pack in packs:
+                archive = staged / "maps" / f"{pack}.zzip"
+                if archive.is_file():
+                    shutil.copyfile(archive, world / "maps" / archive.name)
+    else:
+        before = _item_counts(_tile_samples(world, player_save, offsets))
+        h.apply_map_items_near_player_transform(world, {"player_save": player_save, "items": items})
+        after = _item_counts(_tile_samples(world, player_save, offsets))
+        _verify_item_readback(before, after, additions)
     return [{"id": item, "offset_ms": list(offset), "added": added, "total_on_tile": after[offset, item]}
             for (offset, item), added in sorted(additions.items())]
 

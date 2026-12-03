@@ -286,6 +286,7 @@ def inspect_world(source: Path, *, player_save=None, radius=AI_RADIUS, center=No
     sites, npcs, planes = {}, {}, {}
     horde_tiles = {} if site_filters is None else None
     site_layers = {}
+    compressed_world = any((world / name).exists() for name in ("maps.dict", "mmr.dict", "overmaps.dict"))
     # Verify a single saved snapshot across player, regions and population metadata.
     # Include absent paths so a concurrently installed overmap cannot become a silent gap.
     inputs = {}
@@ -324,7 +325,8 @@ def inspect_world(source: Path, *, player_save=None, radius=AI_RADIUS, center=No
         for oy in range(y0 // OMAPY, y1 // OMAPY + 1):
             for ox in range(x0 // OMAPX, x1 // OMAPX + 1):
                 name = f"o.{ox}.{oy}"
-                candidates = (Path("overmaps") / (name + ".zzip"), Path("overmaps") / name, Path(name))
+                candidates = ((Path("overmaps") / (name + ".zzip"),) if compressed_world else
+                              (Path(name),))
                 relative = next((path for path in candidates if present(path)), None)
                 if relative is None:
                     continue

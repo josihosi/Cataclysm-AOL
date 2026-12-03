@@ -159,8 +159,8 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
 
     def test_archive_rejects_unexpected_member_before_extraction(self):
         contents = self.archive.read_bytes()
-        self.assertEqual(contents.count(b'o.0.0'), 1)
-        self.archive.write_bytes(contents.replace(b'o.0.0', b'../ab'))
+        self.assertGreaterEqual(contents.count(b'o.0.0'), 1)
+        self.archive.write_bytes(contents.replace(b'o.0.0', b'../ab', 1))
         before = self.archive.read_bytes()
         with self.assertRaises(SystemExit):
             harness.extract_overmap_payload(self.archive)
@@ -202,11 +202,22 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
     def test_helper_refuses_truncated_header_and_late_scan_error_without_output(self):
         valid = self.archive.read_bytes()
         self.plain.unlink()
-        for content in (valid[:8], valid + struct.pack('<II', 0x184D2A50, 5) + b'o.0.0'):
+        footer_size = struct.unpack_from('<Q', valid, 8)[0]
+        late_error = valid[:-footer_size] + struct.pack('<II', 0x184D2A50, 5) + b'o.0.0' + valid[-footer_size:]
+        for content in (valid[:8], late_error):
             self.archive.write_bytes(content)
             with self.assertRaises(SystemExit):
                 harness.run_zzip(self.archive)
             self.assertFalse(self.plain.exists())
+
+    def test_writer_refuses_late_scan_error_without_replacing_archive(self):
+        valid = self.archive.read_bytes()
+        footer_size = struct.unpack_from('<Q', valid, 8)[0]
+        corrupt = valid[:-footer_size] + struct.pack('<II', 0x184D2A50, 5) + b'o.0.0' + valid[-footer_size:]
+        self.archive.write_bytes(corrupt)
+        with self.assertRaises(SystemExit):
+            harness.run_zzip(self.plain)
+        self.assertEqual(self.archive.read_bytes(), corrupt)
 
     @unittest.skipIf(os.name == 'nt', 'symlink creation is not reliably available on Windows')
     def test_safe_helper_rejects_output_symlink_and_plain_alias(self):
