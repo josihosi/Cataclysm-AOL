@@ -1575,12 +1575,31 @@ std::string openclaw_harness_site_outing_snapshot()
         const bool contact = site.active_hostile_operation.is_active() &&
                              site.active_hostile_operation.phase ==
                              bandit_live_world::hostile_operation_phase::committed_contact;
+        std::ostringstream radio_snapshot;
+        JsonOut radio_json( radio_snapshot );
+        radio_json.start_object();
+        radio_json.member( "present", static_cast<bool>( site.radio_outing ) );
+        radio_json.member( "queued_mission_uid", site.queued_radio_mission_uid );
+        if( site.radio_outing ) {
+            const auto &radio = *site.radio_outing;
+            radio_json.member( "mission_uid", radio.mission_uid );
+            radio_json.member( "members", radio.members );
+            radio_json.member( "arrival_deadline_turn", radio.arrival_deadline_turn );
+            radio_json.member( "departure_turn", radio.departure_turn );
+            radio_json.member( "split_tile", radio.split_tile );
+            radio_json.member( "hiding_tile", radio.hiding_tile );
+            radio_json.member( "split", radio.split );
+            radio_json.member( "returning", radio.returning );
+        }
+        radio_json.member( "provenance", "diagnostic_read_only_global_camp_radio_state" );
+        radio_json.end_object();
         result << openclaw_harness_quote_action_value( site.site_id ) << ":{\"site_id\":"
                << openclaw_harness_quote_action_value( site.site_id )
                << ",\"outing\":" << ( structural ?
                                       openclaw_harness_structural_outing_owner_snapshot( &site, true ) : "{\"present\":false}" )
                << ",\"contact\":" << ( contact ?
-                                       openclaw_harness_hostile_contact_member_snapshot( &site, true ) : "{\"present\":false}" ) << '}';
+                                       openclaw_harness_hostile_contact_member_snapshot( &site, true ) : "{\"present\":false}" )
+               << ",\"radio_outing\":" << radio_snapshot.str() << '}';
     }
     result << "}}";
     return result.str();

@@ -1114,6 +1114,49 @@ TEST_CASE( "site scoped outing catalog preserves the requested retained body and
         CHECK( calendar::turn == turn_before );
         CHECK( rng_get_engine() == rng_before );
     }
+    SECTION( "radio-only outing is distinct from structural and hostile operations" ) {
+        auto &site = world.sites.back();
+        site.active_outing.clear();
+        bandit_live_world::radio_camp_outing radio;
+        radio.mission_uid = 8;
+        radio.members = { character_id( 7 ), character_id( 22 ), character_id( 30 ) };
+        radio.arrival_deadline_turn = 5239454;
+        radio.departure_turn = -1;
+        radio.split_tile = tripoint_abs_omt( 138, 143, 0 );
+        radio.hiding_tile = tripoint_abs_omt( 135, 144, 0 );
+        site.radio_outing = radio;
+        const auto catalog = json_loader::from_string(
+                                 openclaw_harness_site_outing_snapshot() ).get_object();
+        catalog.allow_omitted_members();
+        auto observed = object( object( catalog, "by_site" ), requested );
+        CHECK_FALSE( object( observed, "outing" ).get_bool( "present" ) );
+        CHECK_FALSE( object( observed, "contact" ).get_bool( "present" ) );
+        auto readback = object( observed, "radio_outing" );
+        CHECK( readback.get_bool( "present" ) );
+        CHECK( readback.get_int( "queued_mission_uid" ) == -1 );
+        CHECK( readback.get_int( "mission_uid" ) == 8 );
+        auto members = readback.get_array( "members" );
+        CHECK( members.next_int() == 7 );
+        CHECK( members.next_int() == 22 );
+        CHECK( members.next_int() == 30 );
+        CHECK( readback.get_int( "arrival_deadline_turn" ) == 5239454 );
+        CHECK( readback.get_int( "departure_turn" ) == -1 );
+        CHECK( readback.get_array( "split_tile" ).get_int( 0 ) == 138 );
+        CHECK( readback.get_array( "hiding_tile" ).get_int( 1 ) == 144 );
+        CHECK_FALSE( readback.get_bool( "split" ) );
+        CHECK_FALSE( readback.get_bool( "returning" ) );
+    }
+    SECTION( "queued radio agreement is not an issued outing" ) {
+        auto &site = world.sites.back();
+        site.queued_radio_mission_uid = 42;
+        const auto catalog = json_loader::from_string(
+                                 openclaw_harness_site_outing_snapshot() ).get_object();
+        catalog.allow_omitted_members();
+        auto radio = object( object( object( catalog, "by_site" ), requested ), "radio_outing" );
+        CHECK_FALSE( radio.get_bool( "present" ) );
+        CHECK( radio.get_int( "queued_mission_uid" ) == 42 );
+        CHECK_FALSE( radio.has_member( "mission_uid" ) );
+    }
     SECTION( "known inactive site has no substituted active operation" ) {
         world.sites.back().active_outing.clear();
         const auto catalog = json_loader::from_string(
