@@ -27329,7 +27329,7 @@ def zzip_binary() -> Path:
 def run_zzip(path: Path, *, helper_root: Optional[Path] = None) -> None:
     from bandit_live_world_audit import zzip_binary as audit_zzip_binary, zzip_environment
 
-    safe_overmap = path.parent.name == "overmaps" and path.suffix == ".zzip"
+    safe_overmap = path.parent.name == "overmaps" and bool(re.fullmatch(r"o\.-?\d+\.-?\d+\.zzip", path.name))
     command = [str(audit_zzip_binary(helper_root) if helper_root is not None else zzip_binary())]
     if safe_overmap:
         command.append("--safe-overmap-v3")
@@ -27992,9 +27992,12 @@ def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] =
     expected_name = overmap_path.name.removesuffix(".zzip")
     if not re.fullmatch(r"o\.-?\d+\.-?\d+", expected_name):
         raise SystemExit(f"Invalid overmap filename: {overmap_path}")
-    # The overmaps storage directory is never a world root, even if it
-    # contains stray metadata. Keep the lexical path until aliases are checked.
-    dimension = overmap_path.parent.parent if overmap_path.parent.name == "overmaps" else overmap_path.parent
+    # Prefer the enclosing world over stray metadata in its storage directory,
+    # but a world itself may also be named "overmaps".
+    parent = overmap_path.parent
+    enclosing = next((p for p in parent.parents if (p / "worldoptions.json").is_file()), None)
+    storage_dir = parent.name == "overmaps" and enclosing is not None
+    dimension = parent.parent if storage_dir else parent
     world_root = next((p for p in (dimension, *dimension.parents) if (p / "worldoptions.json").is_file()), None)
 
     def reject_aliases(path: Path) -> None:
@@ -28012,12 +28015,9 @@ def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] =
     reject_aliases(overmap_path)
     compressed = world_root is not None and any((world_root / name).exists() for name in
                                                  ("maps.dict", "mmr.dict", "overmaps.dict"))
-    if overmap_path.suffix == ".zzip" and world_root is not None and not compressed:
-        overmap_path = overmap_plain_path(overmap_path)
-    if overmap_path.suffix != ".zzip":
-        if compressed:
-            archive_dir = overmap_path.parent if overmap_path.parent.name == "overmaps" else overmap_path.parent / "overmaps"
-            overmap_path = archive_dir / (overmap_path.name + ".zzip")
+    if world_root is not None:
+        overmap_path = (dimension / "overmaps" / (expected_name + ".zzip") if compressed
+                        else dimension / expected_name)
     reject_aliases(overmap_path)
     scratch = None
     if overmap_path.suffix == ".zzip":
@@ -28029,10 +28029,16 @@ def extract_overmap_payload(overmap_path: Path, *, helper_root: Optional[Path] =
         scratch = tempfile.TemporaryDirectory(prefix="caol-overmap-")
         try:
             root = Path(scratch.name)
-            shutil.copyfile(world_root / "worldoptions.json", root / "worldoptions.json")
+            (root / "worldoptions.json").write_text("[]", encoding="utf-8")
             dictionary = world_root / "overmaps.dict"
-            if dictionary.exists():
-                shutil.copyfile(dictionary, root / dictionary.name)
+            try:
+                dictionary_stat = dictionary.lstat()
+            except FileNotFoundError as error:
+                raise SystemExit(f"Overmap dictionary not found: {dictionary}") from error
+            if (not stat.S_ISREG(dictionary_stat.st_mode) or
+                    getattr(dictionary_stat, "st_file_attributes", 0) & 0x400):
+                raise SystemExit(f"Overmap dictionary must be a regular, unaliased file: {dictionary}")
+            shutil.copyfile(dictionary, root / dictionary.name)
             # The zzip utility accepts an overmap directly under a world root,
             # including when the original archive belongs to a dimension.
             staged_archive = root / "overmaps" / archive.name

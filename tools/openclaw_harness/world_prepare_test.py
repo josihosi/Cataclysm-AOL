@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import struct
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -273,6 +274,35 @@ class PrepareTest(unittest.TestCase):
         with patch.object(h, "run_zzip") as run_zzip:
             self.assertEqual(wp._generated_tiles(plain_world, [(1, 2, 0)]), [])
         run_zzip.assert_not_called()
+
+    def test_native_map_pack_tombstone_does_not_restore_deleted_tile(self):
+        world = self.root / "tombstone-world"
+        world.mkdir()
+        shutil.copyfile(WORLD / "worldoptions.json", world / "worldoptions.json")
+        shutil.copyfile(WORLD / "maps.dict", world / "maps.dict")
+        tile_name = "1.2.0.map"
+        tile = world / "maps/0.0.0" / tile_name
+        tile.parent.mkdir(parents=True)
+        archive = tile.parent.with_name("0.0.0.zzip")
+
+        tile.write_bytes(b"first native map payload")
+        h.run_zzip(tile)
+        prior_size = archive.stat().st_size
+        tile.write_bytes(b"")
+        h.run_zzip(tile)
+
+        # A map pack deletion record is a normal entry whose checksum field is
+        # the native tombstone marker and whose compressed payload is empty.
+        packed = bytearray(archive.read_bytes())
+        checksum_frame = struct.pack("<II", 0x184D2A51, 8)
+        checksum_offset = packed.find(checksum_frame, prior_size)
+        self.assertGreaterEqual(checksum_offset, prior_size)
+        packed[checksum_offset + 8:checksum_offset + 16] = struct.pack("<Q", 0xDE1337ED)
+        archive.write_bytes(packed)
+        shutil.rmtree(tile.parent)
+
+        self.assertEqual(wp._generated_tiles(world, [(1, 2, 0)]), [])
+        self.assertFalse(tile.exists())
 
     def test_refuse_unsuitable_home_terrain_and_reuse_matching_saved_home(self):
         at = [165, 149, 0]

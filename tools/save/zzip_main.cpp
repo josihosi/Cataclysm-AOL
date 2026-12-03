@@ -362,6 +362,7 @@ static int decompress_to( std::filesystem::path const &zzip_path,
 
         if( checksum == kDeletedChecksumTombstone ) {
             entry_map.erase( filename );
+            continue;
         }
 
         entry_map[filename] = std::move( *entry );

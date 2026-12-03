@@ -118,6 +118,33 @@ class OvermapArchivePrecedenceTest(unittest.TestCase):
         plain, _, data = harness.extract_overmap_payload(requested_archive)
         self.assertEqual(data['npcs'][0]['location'], [7, 8, 0])
         harness.cleanup_extracted_overmap(plain, keep=False)
+        (uncompressed / 'overmaps').mkdir()
+        (uncompressed / 'overmaps/o.0.0').write_bytes(self.stale)
+        for requested in (uncompressed / 'overmaps/o.0.0', uncompressed / 'o.0.0.zzip'):
+            plain, _, data = harness.extract_overmap_payload(requested)
+            self.assertEqual(plain, source)
+            self.assertEqual(data['npcs'][0]['location'], [7, 8, 0])
+            harness.cleanup_extracted_overmap(plain, keep=False)
+
+    def test_world_named_overmaps_accepts_player_archive(self):
+        world = self.world / 'other' / 'overmaps'
+        world.mkdir(parents=True)
+        (world / 'worldoptions.json').write_text('[]')
+        player = world / 'player.sav'
+        player.write_text('{"player":{}}')
+        harness.run_zzip(player)
+        player.unlink()
+        harness.run_zzip(world / 'player.sav.zzip')
+        self.assertEqual(player.read_text(), '{"player":{}}')
+
+    @unittest.skipIf(os.name == 'nt', 'symlink creation is not reliably available on Windows')
+    def test_dictionary_alias_is_rejected(self):
+        dictionary = self.world / 'overmaps.dict'
+        other = self.world / 'other.dict'
+        dictionary.rename(other)
+        dictionary.symlink_to(other)
+        with self.assertRaisesRegex(SystemExit, 'regular, unaliased'):
+            harness.extract_overmap_payload(self.archive)
 
     def test_headerless_and_scratch_lifetime(self):
         self.plain.write_text(json.dumps({'npcs': [{'id': 30, 'location': [9, 8, 0]}]}))
