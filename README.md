@@ -1,12 +1,14 @@
 # Cataclysm: Arsenic and Old Lace
 
-C-AOL is a fork of Cataclysm: Dark Days Ahead and Cataclysm-TLG. If you already play CDDA, the biggest change is what happens around your shelter. Other groups can pick up signs that someone lives there, send scouts, and act on what those scouts bring home.
+C-AOL is a vibe-coded fork of Cataclysm: Dark Days Ahead (with a legacy Cataclysm-TLG build). The goal is to make the world feel alive: better NPC AI, conversations you can have in your own words, and improvements to everyday survival.
+
+Call another group on the radio and arrange to meet. Be careful where you light a fire. You’re not the only one who can see the smoke.
 
 **[Download a build](https://github.com/josihosi/Cataclysm-AOL/releases)** · **[Watch the gameplay video](https://www.youtube.com/watch?v=3-3gJbJabyI)** · [Setup and build guide](doc/SETUP.md)
 
 ## Set up AI dialogue
 
-**Set up one LLM backend before trying radio conversations or free-text NPC interactions.** Open **Options → LLM**, choose a backend, then run **Test runner**. If the main menu says **LLM runner unavailable**, use **LLM settings** to fix the setup and **Retry** to check it again. The game can still start without a working backend, but model-driven dialogue needs one.
+**A working LLM backend is required for the full C-AOL experience.** Open **Options → LLM**, choose a backend, then run **Test runner**. If the main menu says **LLM runner unavailable**, use **LLM settings** to fix the setup and **Retry** to check it again. The game can still start without a working backend, but model-driven dialogue needs one.
 
 - **[Ollama setup](doc/llm/ollama.md)**: Start here if you want to run the model locally without an API key.
 - **[API via any-llm setup](doc/llm/any-llm.md)**: Use a supported provider and a model your API key can access.
@@ -16,12 +18,12 @@ C-AOL is a fork of Cataclysm: Dark Days Ahead and Cataclysm-TLG. If you already 
 
 ## What’s different from CDDA?
 
-- **Your camp can give itself away.** Smoke by day, exposed light after dark, and loud sounds can give groups on the overmap clues on your location. Weather, terrain, and where you put the fire affect who can pick up the signal.
-- **Hostile camps send people to find out what’s there.** Bandits and cannibals can send a pair to a lookout. Scouts travel on the overmap, can be spotted or driven off, and bring home observations the camp can act on.
-- **A shakedown can turn into a return visit.** Bandits can demand payment, search for reachable supplies, or fight if things go badly. If the visit pays off, they can remember the place and come back later.
-- **Some threats hunt differently.** Mi-go patrols and towers can investigate smoke, and some roaming zombie hordes can be drawn toward visible light.
-- **Talk to people in your own words.** With a working LLM backend, tell a follower to wait or hand over an item. In the upcoming radio build, tune in and talk to survivors; a conversation can lead to a real meeting in the world.
-- **More to do with companions at camp.** Assign followers to patrol or use shared camp lockers to supply them.
+- Smoke and light can be seen on the overmap.
+- Hostile camps can notice and send scouts.
+- Some threats hunt differently.
+- Talk to NPCs in your own words.
+- Basecamp improvements.
+- Radio calls and in-person meetups in the upcoming radio build.
 
 ## Get started
 
@@ -31,7 +33,7 @@ C-AOL is an **alpha in active development**. Expect performance issues and bugs.
 
 ## Credits and license
 
-Thank you to Whales, the original Cataclysm author, and to Kevin Granade and the developers and contributors of [Cataclysm: Dark Days Ahead](https://github.com/CleverRaven/Cataclysm-DDA). Thanks also to the [Cataclysm-TLG](https://github.com/Cataclysm-TLG/Cataclysm-TLG) contributors. The current release doesnt cover TLG, but theres a legacy LLM release on TLG. C-AOL builds on their work and modifies the game systems described above. See the [in-game credits](data/credits/en.credits) for more names and contributions.
+Thank you to Whales, the original Cataclysm author, and to Kevin Granade and the developers and contributors of [Cataclysm: Dark Days Ahead](https://github.com/CleverRaven/Cataclysm-DDA). Thanks also to the [Cataclysm-TLG](https://github.com/Cataclysm-TLG/Cataclysm-TLG) contributors. The current release doesnt cover TLG, but theres a legacy LLM release on TLG. C-AOL builds on their work and modifies the game systems described above. See the [in-game credits](data/credits/en.credits) and [GitHub contributors](https://github.com/josihosi/Cataclysm-AOL/graphs/contributors) for more names and contributions.
 
 Cataclysm is licensed under [Creative Commons Attribution-ShareAlike 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/). See [LICENSE.txt](LICENSE.txt) for the project’s license and bundled component notices.
 

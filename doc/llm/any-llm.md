@@ -29,7 +29,7 @@ Launch the game executable **from that same terminal** so it inherits the key. O
 | Backend | API via any-llm |
 | Python executable or venv | The full Python path printed above |
 | API provider | `openai` |
-| API model | A model ID your API key can access, such as `gpt-4.1-mini` if available |
+| API model | Start with [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) (`gpt-6-luna`) or a more capable Chat Completions model your API key can access |
 | API key variable | `CATA_API_KEY` |
 
 Select **Test runner**. A missing-key error usually means the game wasn’t launched from the same terminal. Put only the variable **name**, never the key itself, in the game settings. For another provider, install its SDK extra and use that provider’s name, key and model.

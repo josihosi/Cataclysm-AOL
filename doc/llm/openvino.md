@@ -2,6 +2,8 @@
 
 Use this if you already have an OpenVINO setup or want to run a compatible exported model locally. For the simplest local setup, start with [Ollama](ollama.md).
 
+**Recommended on compatible hardware: [Gemma 4 12B Instruct, INT4 OpenVINO export](https://huggingface.co/shameez/gemma-4-12B-it-int4-ov).** This is a community conversion of Google’s Gemma model, not an Ollama tag. The export’s model card calls for OpenVINO GenAI 2026.4 or newer. Point the game at the downloaded export folder and run **Test runner** before playing.
+
 1. Follow the [OpenVINO GenAI installation guide](https://openvinotoolkit.github.io/openvino.genai/docs/getting-started/installation/) for your platform. If your Python environment supports the package, install `openvino-genai` in it.
 2. Download or export a compatible text-generation model. See [OpenVINO’s supported models](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/). You need the exported model **folder**, including tokenizer files, not a model name or an Ollama tag.
 3. In that Python environment run `python -c "import sys; print(sys.executable)"`, then open **Options → LLM** in C-AOL.
