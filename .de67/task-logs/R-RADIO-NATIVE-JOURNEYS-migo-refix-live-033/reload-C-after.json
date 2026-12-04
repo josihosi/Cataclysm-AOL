@@ -45,6 +45,62 @@
     ],
     "surface_frame": "39334394e1d810945915f13684091c233a142790b4c7f661ba2efb9634c0c4e5:frame:1"
   },
+  "position_reconciliation": {
+    "code_path": "game::do_turn handles the initial new_game pipeline without calendar increment, then calls migo_tower::service_operations before overmap_buffer.move_hordes and migo_population::service_loaded. service_operations refreshes each admitted operation member last_position from body.pos_abs(). The observed state is consistent with that same-turn snapshot refresh.",
+    "interpretation": "The C source already had the reloaded positions in migo_populations.current_position; only the operation-member last_position snapshot lagged. This supports normal service reconciliation, not additional member movement on reload.",
+    "reloaded_operation_last_position": {
+      "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws": [
+        4200,
+        3443,
+        0
+      ],
+      "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz": [
+        4207,
+        3446,
+        0
+      ],
+      "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt": [
+        4204,
+        3445,
+        0
+      ]
+    },
+    "source_migo_populations_current_position": {
+      "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws": [
+        4200,
+        3443,
+        0
+      ],
+      "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz": [
+        4207,
+        3446,
+        0
+      ],
+      "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt": [
+        4204,
+        3445,
+        0
+      ]
+    },
+    "source_operation_last_position": {
+      "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws": [
+        4201,
+        3444,
+        0
+      ],
+      "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz": [
+        4208,
+        3445,
+        0
+      ],
+      "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt": [
+        4205,
+        3445,
+        0
+      ]
+    },
+    "source_population_positions_equal_reloaded_operation_positions": true
+  },
   "process_exit": {
     "exit_code": 0,
     "identity_status": "exited"
@@ -189,7 +245,8 @@
   "source_tree_sha256_before_and_after": {
     "after": "c9f167a23ea79a3b886a87d46c12f1e82a61ce4119272dd7305c2140c91c3955",
     "before": "c9f167a23ea79a3b886a87d46c12f1e82a61ce4119272dd7305c2140c91c3955",
-    "matches": true
+    "matches": true,
+    "profile_source_equal": true
   },
   "source_world": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-migo-refix-live-033-c/save/TestSetup00"
 }
