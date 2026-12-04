@@ -4,19 +4,30 @@ C-AOL is a fork of Cataclysm: Dark Days Ahead and Cataclysm-TLG. If you already 
 
 **[Download a build](https://github.com/josihosi/Cataclysm-AOL/releases)** · **[Watch the gameplay video](https://www.youtube.com/watch?v=3-3gJbJabyI)** · [Setup and build guide](doc/SETUP.md)
 
+## Set up AI dialogue
+
+**Set up one LLM backend before trying radio conversations or free-text NPC interactions.** Open **Options → LLM**, choose a backend, then run **Test runner**. If the main menu says **LLM runner unavailable**, use **LLM settings** to fix the setup and **Retry** to check it again. The game can still start without a working backend, but model-driven dialogue needs one.
+
+- **[Ollama setup](doc/llm/ollama.md)**: Start here if you want to run the model locally without an API key.
+- **[API via any-llm setup](doc/llm/any-llm.md)**: Use a supported provider and a model your API key can access.
+- **[OpenVINO setup](doc/llm/openvino.md)**: Use a compatible local model exported for OpenVINO.
+
+**Coming soon:** Sign in with ChatGPT (OAuth) is planned. It is not available in this build.
+
 ## What’s different from CDDA?
 
 - **Your camp can give itself away.** Smoke by day, exposed light after dark, and loud sounds can give groups on the overmap clues on your location. Weather, terrain, and where you put the fire affect who can pick up the signal.
 - **Hostile camps send people to find out what’s there.** Bandits and cannibals can send a pair to a lookout. Scouts travel on the overmap, can be spotted or driven off, and bring home observations the camp can act on.
 - **A shakedown can turn into a return visit.** Bandits can demand payment, search for reachable supplies, or fight if things go badly. If the visit pays off, they can remember the place and come back later.
 - **Some threats hunt differently.** Mi-go patrols and towers can investigate smoke, and some roaming zombie hordes can be drawn toward visible light.
-- **More to do with companions at camp.** Assign followers to patrol or use shared camp lockers to supply them. You can also connect an LLM for free-text dialogue and a limited set of follower actions, such as asking someone to follow, wait, or hand over an item. No LLM setup is required to play.
+- **Talk to people in your own words.** With a working LLM backend, tell a follower to wait or hand over an item. In the upcoming radio build, tune in and talk to survivors; a conversation can lead to a real meeting in the world.
+- **More to do with companions at camp.** Assign followers to patrol or use shared camp lockers to supply them.
 
 ## Get started
 
-Pick an archive for your platform from [GitHub Releases](https://github.com/josihosi/Cataclysm-AOL/releases). For source builds and optional LLM setup, see the [setup guide](doc/SETUP.md). Start a fresh world for your first run and press **?** in game to see commands and key bindings.
+Pick an archive for your platform from [GitHub Releases](https://github.com/josihosi/Cataclysm-AOL/releases). For source builds, see the [build guide](doc/SETUP.md#building-from-source). Start a fresh world for your first run and press **?** in game to see commands and key bindings.
 
-C-AOL is an **alpha in active development**. Excpect performance issues and bugs. And tell me about them, please.
+C-AOL is an **alpha in active development**. Expect performance issues and bugs. And tell me about them, please.
 
 ## Credits and license
 

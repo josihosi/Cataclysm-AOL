@@ -1,6 +1,6 @@
 # Setup and building
 
-You can play C-AOL without an LLM. If you enable one, nearby followers can respond to what you type and propose actions the game knows how to carry out. Start with an **API** connection if you already have a key, or **Ollama** if you want to run a model locally.
+For a first run, choose a backend in [LLM Setup](#llm-setup). You need a working backend for model-driven conversations, not to start the game. If you only want to build from source, skip to [Building from source](#building-from-source).
 
 ## What the model actually sees
 
@@ -152,104 +152,19 @@ With an API backend, the provider receives the prompt, including dialogue and ga
 
 ## LLM Setup
 
-Choose a backend for your first setup:
+Use the guide for your backend:
 
-- **API** runs the model through a provider. Use this if you already have an API key.
-- **Ollama** runs a model on your computer. Local models need no API key.
-- **OpenVINO** is the legacy local option for existing OpenVINO setups.
-
-### Python setup
-
-C-AOL uses Python to launch its LLM runner for every backend. Install Python 3, unpack your [C-AOL build](https://github.com/josihosi/Cataclysm-AOL/releases), and open a terminal in the unpacked game folder. It should contain `tools/llm_runner/runner.py`.
-
-For the API setup, create a virtual environment in that folder, then print the full path to its Python executable.
-
-**Windows PowerShell**
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -c "import sys; print(sys.executable)"
-```
-
-**macOS and Linux**
-
-```bash
-python3 -m venv .venv
-./.venv/bin/python -c "import sys; print(sys.executable)"
-```
-
-For Ollama, you can use your regular Python installation. Run `python -c "import sys; print(sys.executable)"` on Windows or the same command with `python3` on macOS and Linux. For OpenVINO, use the Python executable from your existing OpenVINO environment.
-
-Open **Options → LLM**, choose your backend, and set **Python executable or venv** to the Python environment you installed. Select **Test runner** to save the settings and check the backend.
-
-### API backend
-
-This example uses an OpenAI API key with access to `gpt-6-luna`. If your account does not have access to Luna, use an available model in both the self-test and the game settings. The runner uses the [any-llm Python SDK](https://docs.mozilla.ai/any-llm/).
-
-#### Windows PowerShell
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install "any-llm-sdk[openai]"
-$env:CATA_API_KEY = "YOUR_API_KEY"
-.\.venv\Scripts\python.exe tools/llm_runner/runner.py --self-test --backend api --api-provider openai --api-model gpt-6-luna --api-key-env CATA_API_KEY
-```
-
-#### macOS and Linux
-
-```bash
-./.venv/bin/python -m pip install "any-llm-sdk[openai]"
-export CATA_API_KEY="YOUR_API_KEY"
-./.venv/bin/python tools/llm_runner/runner.py --self-test --backend api --api-provider openai --api-model gpt-6-luna --api-key-env CATA_API_KEY
-```
-
-Start the game from the same terminal so it inherits the key. In **Options → LLM**, set:
-
-| Setting | Value |
-| --- | --- |
-| Backend | API via any-llm |
-| API provider | `openai` |
-| Python executable or venv | Absolute path to `.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on macOS and Linux |
-| API key variable | `CATA_API_KEY` |
-| API model | `gpt-6-luna` or your chosen model |
-
-The **API key variable** field takes the variable name. Keep the key itself out of game settings and shared logs.
-
-### Ollama backend
-
-Install and start [Ollama](https://docs.ollama.com/quickstart). If the server is not already running, start it with `ollama serve` in a separate terminal. Pull a local model, for example [Mistral](https://ollama.com/library/mistral):
-
-```sh
-ollama pull mistral
-```
-
-Run this from the game directory with your Python 3 interpreter. Use `python3` instead of `python` if that’s how it’s installed on your system.
-
-```sh
-python tools/llm_runner/runner.py --self-test --backend ollama --ollama-url http://127.0.0.1:11434 --ollama-model mistral
-```
-
-Use that same interpreter in **Options → LLM**:
-
-| Setting | Value |
-| --- | --- |
-| Backend | Ollama |
-| Python executable or venv | Absolute path to your Python 3 executable |
-| Ollama server URL | `http://127.0.0.1:11434` |
-| Ollama model tag | `mistral` or the exact tag you downloaded |
-
-For this setup, Python’s standard library is enough. The local model needs no API key.
+- [Ollama](llm/ollama.md): local model, no API key.
+- [API via any-llm](llm/any-llm.md): hosted model using your provider’s API key.
+- [OpenVINO](llm/openvino.md): local model exported for OpenVINO.
 
 ### Try it in game
 
 Stand near a recruited follower who can hear you. Open the chat menu and choose **Say a sentence**. Try addressing the follower by name and asking them to wait or follow you.
 
-If it fails, use **Test runner** in the LLM options or **Retry** on the main menu. For API, check that the game inherited the key. For Ollama, check that the server is running and the model appears in `ollama list`. A passing test checks the backend connection. The in-game conversation checks the rest of the path.
+**Options → LLM → Test runner** checks that the backend responds. An in-game exchange checks that the conversation reaches the NPC. If the main menu shows **LLM runner unavailable**, open **LLM settings** or select **Retry**.
 
-To see actual prompts, replies, and action events, turn on **Write LLM logs** in **Options → LLM** for a short run. Look for `llm_intent.log` and `llm_intent_events.log`. Review them for private text before sharing, then turn logging off.
-
-### OpenVINO (legacy local backend)
-
-The `openvino` backend is still available for existing Intel/OpenVINO setups. It needs a compatible local model and a Python environment with the OpenVINO dependencies installed. Set **Python executable or venv**, **OpenVINO model folder**, and **OpenVINO device** (usually `AUTO`). For a fresh local setup, start with Ollama.
+To troubleshoot, turn on **Write LLM logs** briefly and see [LLM debugging](../tools/llm_runner/DEBUGGING.md). Review logs for private text before sharing them.
 
 ## Building from source
 
