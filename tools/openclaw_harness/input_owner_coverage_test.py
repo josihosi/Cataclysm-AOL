@@ -169,6 +169,13 @@ class InputOwnerCoverageTest( unittest.TestCase ):
         self.assertRegex( dispatch, r'if\( request\.action_id == "radio_chat\.transmit_again" && storm_is_warned\(\) &&\s*can_transmit\(\) && has_draft\(\) \) \{\s*//[^\n]*\n\s*activate\( footer_button::transmit \)' )
         self.assertRegex( actions, r'if\( storm_is_warned\(\) \) \{\s*actions\.push_back\( \{ "radio_chat\.transmit_again", [^\n]*can_transmit\(\) && has_draft\(\)' )
 
+    def test_radio_map_uses_native_footer_after_transport_dispatch( self ) -> None:
+        source = ( SOURCE_ROOT / "radio_ui.cpp" ).read_text()
+        dispatch = source.split( "dispatch_semantic_action( const semantic_action_request", 1 )[1]
+        dispatch, actions = dispatch.split( "semantic_actions() const", 1 )
+        self.assertRegex( dispatch, r'if\( request\.action_id == "radio_chat\.map" && !ending_due \)[\s\S]*?pending_button = footer_button::map;' )
+        self.assertIn( '{ "radio_chat.map", "", _( "Map" ), !ending_due }', actions )
+
     def test_npc_inspection_has_focused_parent_and_child_owners( self ) -> None:
         source = ( SOURCE_ROOT / "npc_inspection.cpp" ).read_text()
         self.assertIn( '"npc_inspection"', source )

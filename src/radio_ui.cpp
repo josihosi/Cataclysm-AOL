@@ -487,6 +487,12 @@ class radio_chat : public cataimgui::window
                 activate( footer_button::transmit );
                 return { true };
             }
+            if( request.action_id == "radio_chat.map" && !ending_due ) {
+                // Open the ordinary footer outside transport dispatch so the
+                // overmap owns input and chat can recreate its surface on return.
+                pending_button = footer_button::map;
+                return { true };
+            }
             if( request.action_id == "radio_chat.review_offer" && can_review_offer() ) {
                 // Open the normal review outside transport dispatch. Its
                 // native child owns the explicit decision.
@@ -533,6 +539,7 @@ class radio_chat : public cataimgui::window
             std::vector<semantic_action_descriptor> actions = {
                 { "radio_chat.draft", "", _( "Set radio draft" ), can_transmit() },
                 { "radio_chat.send", "", _( "Send radio draft" ), can_transmit() && has_draft() && !storm_is_warned() },
+                { "radio_chat.map", "", _( "Map" ), !ending_due },
                 { "radio_chat.review_offer", "", _( "Review meeting offer" ), can_review_offer() },
                 { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
             };
