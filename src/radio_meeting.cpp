@@ -852,7 +852,7 @@ std::optional<itype_id> resolve_item( const std::string &words )
                std::optional<itype_id>( alias->second ) : std::nullopt;
     }
     std::optional<itype_id> exact;
-    std::optional<itype_id> near;
+    std::optional<itype_id> near_match;
     bool exact_tie = false;
     bool near_tie = false;
     const auto add_match = []( std::optional<itype_id> & match, bool &tie, const itype_id &id ) {
@@ -868,15 +868,15 @@ std::optional<itype_id> resolve_item( const std::string &words )
         if( words == single || words == plural || words == item_words( type->id.str() ) ) {
             add_match( exact, exact_tie, type->id );
         } else if( one_typo( words, single ) || one_typo( words, plural ) ) {
-            add_match( near, near_tie, type->id );
+            add_match( near_match, near_tie, type->id );
         }
     }
     for( const auto &[alias, id] : aliases ) {
         if( one_typo( words, alias ) && id.is_valid() && !item_is_blacklisted( id ) ) {
-            add_match( near, near_tie, id );
+            add_match( near_match, near_tie, id );
         }
     }
-    return exact ? ( exact_tie ? std::nullopt : exact ) : ( near_tie ? std::nullopt : near );
+    return exact ? ( exact_tie ? std::nullopt : exact ) : ( near_tie ? std::nullopt : near_match );
 }
 
 // Parse into integer game units directly, so fractions never round or overflow.

@@ -377,11 +377,11 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
                 cell.urban = region->is_in_city( local );
             }
 
-            const std::string &type = terrain->get_type_id().str();
-            if( type.compare( 0, 11, "campground_" ) == 0 || type == "trailhead" ||
-                type.compare( 0, 14, "motel_entrance" ) == 0 || type == "bridgehead_ground" ||
-                type == "radio_tower" || type == "s_gas_rural" ||
-                type == "pump_station_1" || type == "pump_station_2" ) {
+            const std::string &terrain_type = terrain->get_type_id().str();
+            if( terrain_type.compare( 0, 11, "campground_" ) == 0 || terrain_type == "trailhead" ||
+                terrain_type.compare( 0, 14, "motel_entrance" ) == 0 || terrain_type == "bridgehead_ground" ||
+                terrain_type == "radio_tower" || terrain_type == "s_gas_rural" ||
+                terrain_type == "pump_station_1" || terrain_type == "pump_station_2" ) {
                 landmark_place landmark{ { position, terrain->get_name( om_vision_level::full ) } };
                 if( const auto origin = region->overmap_special_origin_at( local ) ) {
                     landmark.site_origin = project_combine( region_pos, origin->xy() );
