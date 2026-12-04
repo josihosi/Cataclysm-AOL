@@ -51,10 +51,10 @@ struct sketch_place {
 
 struct overmap_sketch {
     std::string text;
-    std::string coordinate_text;
-    point_abs_omt first_tile = point_abs_omt::zero;
+    point_abs_omt origin = point_abs_omt::zero;
     // The legend assigns A, B, ... in this order.
     std::vector<sketch_place> landmarks;
+    std::string offset_text( const point_abs_omt &position ) const;
 };
 
 overmap_sketch familiar_overmap( const tripoint_abs_omt &speaker );

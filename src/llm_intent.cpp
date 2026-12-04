@@ -78,6 +78,7 @@
 #include "path_info.h"
 #include "point.h"
 #include "radio_contacts.h"
+#include "radio_meeting.h"
 #include "radio_memory.h"
 #include "regional_settings.h"
 #include "ret_val.h"
@@ -2665,7 +2666,9 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
         { "{{season}}", calendar::name_season( season_of_year( calendar::turn ) ) },
         { "{{weather}}", radio_weather( speaker ) },
         { "{{agreed_mission_and_outcome}}", agreed_meeting },
-        { "{{radio_overmap}}", sketch.text },
+        { "{{radio_overmap}}", sketch.text +
+          "Compare the named places' offsets for directions. If several fit, ask which one. "
+          "If you don't know a place, say so.\n" },
         { "{{private_radio_role}}", private_role },
         { "{{meeting_instructions}}", meeting_instructions }
     } );
@@ -5330,7 +5333,8 @@ tripoint_abs_ms resolve_move_target_for_test( const tripoint_abs_ms &origin,
 
 std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
         const radio_contacts::human_contact &contact, int channel, const std::string &utterance,
-        const std::string &last_spoke, const std::optional<shared_context> &shared )
+        const std::string &last_spoke, const std::optional<shared_context> &shared,
+        const radio_meeting::offer *pending_offer )
 {
     const std::string key = radio_memory::key_for( contact, get_avatar().getID() );
     radio_memory::context memory = radio_memory::prepare( key );
@@ -5351,6 +5355,14 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
                          radio_memory::known_name( key, "player" ) );
     if( prompt.empty() ) {
         return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
+    }
+    if( pending_offer ) {
+        prompt += "\nYour outstanding offer to the caller:\n" + pending_offer->describe_exchange() +
+                  "\n" + pending_offer->describe_goods();
+        prompt += "\nOffered location on your private map: " + sketch.offset_text( pending_offer->landmark.xy() ) +
+                  " from @.";
+        prompt += "\nAnswer questions about this offer in ordinary speech. Use propose_meeting "
+                  "only when you are changing the destination or terms.";
     }
     if( !last_spoke.empty() ) {
         prompt += "\n\n" + last_spoke;
@@ -5424,13 +5436,17 @@ std::future<radio_dialogue::reply> radio_dialogue::request_meeting( npc &speaker
 {
     static const std::string instruction =
         "Use the recent radio exchange and the map to write one private meeting offer.\n"
-        "Choose the place discussed. Return a landmark letter or a map coordinate (column,row).\n"
+        "For a meeting at a landmark, return its letter. For any other spot, return its exact "
+        "overmap-tile offset from @ in the same format as the legend (east/west first, north/south second). "
+        "For 'just north of' a place, choose a tile immediately beyond its northern edge. "
+        "Apply the same rule to the other sides. Use the landmark's bounds when shown.\n"
         "Include any items and quantities the caller offered for this meeting. Use digits and no units. "
         "Use the latest quantities if the offer changed. Leave out goods for a meeting without goods. "
         "If goods are part of the offer but no quantity was agreed, return NEED_QUANTITY.\n"
         "Return one line with no spoken dialogue. If you cannot identify the proposed place, return NO_OFFER.\n"
-        "Examples:\nB;3 eggs;4 water\nB\n(06,21)";
-    std::string context = "Map\n" + meeting.sketch.coordinate_text;
+        "Example destinations: B for the landmark itself, or 4W 2N for a spot west and north of @. "
+        "With goods: 4W 2N;3 eggs;4 water";
+    std::string context = "Map\n" + meeting.sketch.text;
     if( !previous_offer.empty() ) {
         context += "\nPrevious offer:\n" + previous_offer + '\n';
     }
@@ -5467,8 +5483,7 @@ void radio_dialogue::resolve_meeting_reply( reply &result )
     if( !single_line ) {
         correction = "Return the offer on one line with no dialogue or Markdown.";
     } else if( !result.checked.meeting_tile ) {
-        correction = "The destination did not resolve. Use a landmark letter from the map "
-                     "or a coordinate on the grid.";
+        correction = "Use a landmark letter or an offset from @ such as 4W 2N, up to 40 tiles on each axis.";
     } else if( !radio_meeting::parse_goods( result.checked.goods ) ) {
         correction = "The goods could not be read. Keep the items and use the agreed "
                      "positive quantity before each item name. If the exchange gives no "

@@ -10,6 +10,10 @@
 #include "radio_memory.h"
 
 class npc;
+namespace radio_meeting
+{
+struct offer;
+}
 
 namespace radio_dialogue
 {
@@ -41,7 +45,8 @@ struct shared_context {
 
 std::future<reply> request_reply( npc &speaker,
         const radio_contacts::human_contact &contact, int channel, const std::string &utterance,
-        const std::string &last_spoke, const std::optional<shared_context> &shared = std::nullopt );
+        const std::string &last_spoke, const std::optional<shared_context> &shared = std::nullopt,
+        const radio_meeting::offer *pending_offer = nullptr );
 std::future<reply> request_meeting( npc &speaker, meeting_request meeting,
                                    const std::string &previous_offer );
 void resolve_meeting_reply( reply &result );

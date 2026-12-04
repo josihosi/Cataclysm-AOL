@@ -692,7 +692,7 @@ class radio_chat : public cataimgui::window
             }
             last_spoke = radio_memory::last_spoke( key, frequency );
             human_reply = radio_dialogue::request_reply( *speaker, candidate, frequency, {},
-                          last_spoke, context );
+                          last_spoke, context, entry.offer ? &*entry.offer : nullptr );
         }
 
         void show_storm_reply( std::size_t stage ) {
@@ -776,7 +776,7 @@ class radio_chat : public cataimgui::window
                 return;
             }
             human_reply = radio_dialogue::request_reply( *speaker, *human_contact, frequency, draft,
-                          last_spoke );
+                          last_spoke, std::nullopt, pending_offer ? &*pending_offer : nullptr );
         }
 
         void finish_reply() {

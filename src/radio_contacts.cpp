@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -12,6 +13,8 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "avatar.h"
@@ -21,6 +24,7 @@
 #include "catacharset.h"
 #include "city.h"
 #include "enums.h"
+#include "flood_fill.h"
 #include "item.h"
 #include "line.h"
 #include "math_parser_diag_value.h"
@@ -40,6 +44,74 @@ namespace
 using radio_contacts::human_role;
 using radio_contacts::radio_range_omt;
 constexpr int sketch_cell_size = 3;
+// The private meeting command accepts single letters A through Z.
+constexpr size_t max_landmarks = 26;
+
+enum class landmark_risk { low, medium, high };
+
+struct landmark_kind {
+    landmark_risk usual_risk;
+    bool original = false;
+    const char *name = nullptr;
+};
+
+// Use recognizable ground-level tiles. One representative tile is enough for a
+// large building even in older worlds without a recorded special placement.
+const landmark_kind *radio_landmark( const oter_id &terrain )
+{
+    using risk = landmark_risk;
+    static const std::unordered_map<std::string, landmark_kind> landmarks = {
+        { "trailhead", { risk::low, true } }, { "bridgehead_ground", { risk::medium, true } },
+        { "radio_tower", { risk::medium, true } }, { "s_gas_rural", { risk::medium, true } },
+        { "pump_station_1", { risk::medium, true } }, { "pump_station_2", { risk::medium, true } },
+        { "campground_1a", { risk::low, true } }, { "campground_1b", { risk::low, true } },
+        { "campground_2a", { risk::low, true } }, { "campground_2b", { risk::low, true } },
+        { "motel_entrance", { risk::medium, true } }, { "motel_entrance_no_sidewalk", { risk::medium, true } },
+        { "trailhead_shack_z0", { risk::low } }, { "trailhead_outhouse_z0", { risk::low } },
+        { "motel_twd_1", { risk::medium } }, { "billboard_0", { risk::low } },
+        { "roadstop", { risk::medium } }, { "roadstop_a", { risk::medium } }, { "roadstop_b", { risk::medium } },
+        { "s_reststop_1", { risk::medium } },
+        { "hw_clover_leaf_0_-4", { risk::medium, false, "highway interchange" } },
+        { "hw_trumpet_-2_1", { risk::medium, false, "highway interchange" } },
+        { "hw_diamond_interchange_2_-1", { risk::medium, false, "highway interchange" } },
+        { "radio_tower_1", { risk::medium } }, { "radio_tower_reverberation_mp3", { risk::medium } },
+        { "wasp_tower", { risk::medium } }, { "wasp_tower_1", { risk::medium } },
+        { "ws_fire_lookout_tower_base", { risk::medium } }, { "hunting_blind", { risk::low } },
+        { "lighthouse_ground", { risk::low } }, { "lighthouse_small_ground", { risk::low } },
+        { "marina_1", { risk::medium } }, { "boat_rental", { risk::medium } },
+        { "boat_rental_1", { risk::medium } }, { "boat_rental_2", { risk::medium } },
+        { "hot_springs", { risk::low } }, { "campsite", { risk::low } },
+        { "lodge_ground1", { risk::medium } }, { "lodge_ground_glooscap1", { risk::medium } },
+        { "house_farm", { risk::medium } }, { "dairy_farm_NW", { risk::medium } },
+        { "sugar_house", { risk::medium } }, { "orchard_processing", { risk::medium, false, "apple orchard" } },
+        { "rural_church", { risk::medium } }, { "Cemetery_1a", { risk::medium } },
+        { "cemetery_4square_00", { risk::medium } }, { "cemetery_4square_00_lacroix", { risk::medium } },
+        { "wind_turbine_ground", { risk::low } }, { "solar_farm", { risk::low } },
+        { "pwr_sub_s", { risk::medium } }, { "pwr_large_entrance", { risk::medium } },
+        { "supermarket_x1_y1_z0", { risk::high } }, { "sewage_treatment_0_0_0", { risk::medium } },
+        { "mine_entrance", { risk::high } }, { "lumbermill_0_0", { risk::high } },
+        { "lumbermill_0_0_ocu", { risk::high } }, { "toxic_dump", { risk::high } },
+        { "shelter", { risk::medium } }, { "evac_center_13", { risk::low } },
+        { "prison_1_3", { risk::high } }, { "control_tower_0", { risk::high, false, "regional airport" } },
+        { "s_air_term", { risk::high } }, { "outpost", { risk::high } },
+        { "fungal_bloom", { risk::high } }, { "fungal_tower", { risk::high } },
+        { "mi-go_scout_tower_1", { risk::high } }, { "barry_mi-go_scout_tower_1", { risk::high } }
+    };
+    const auto it = landmarks.find( terrain->get_type_id().str() );
+    return it == landmarks.end() ? nullptr : &it->second;
+}
+
+const char *risk_label( const oter_id &terrain, landmark_risk fallback )
+{
+    if( terrain->has_flag( oter_flags::risk_extreme ) || terrain->has_flag( oter_flags::risk_high ) ) {
+        return "high";
+    }
+    if( terrain->has_flag( oter_flags::risk_low ) || fallback == landmark_risk::low ) {
+        return "low";
+    }
+    return fallback == landmark_risk::high ? "high" : "medium";
+}
+
 constexpr int sketch_width = ( 2 * radio_range_omt + sketch_cell_size ) / sketch_cell_size;
 constexpr int radio_range_sm = radio_range_omt * coords::map_squares_per( coords::omt ) /
                                coords::map_squares_per( coords::sm );
@@ -284,10 +356,19 @@ npc *radio_contacts::find_speaker( const human_contact &contact, const tripoint_
     return speaker;
 }
 
+std::string radio_contacts::overmap_sketch::offset_text( const point_abs_omt &position ) const
+{
+    const point delta = ( position - origin ).raw();
+    return std::to_string( std::abs( delta.x ) ) + ( delta.x < 0 ? "W " : "E " ) +
+           std::to_string( std::abs( delta.y ) ) + ( delta.y < 0 ? "N" : "S" );
+}
+
 radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_abs_omt &speaker )
 {
     struct landmark_place {
         sketch_place place;
+        const char *risk;
+        bool original;
         std::optional<point_abs_omt> site_origin = std::nullopt;
     };
     struct sketch_cell {
@@ -315,7 +396,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
                               point( radio_range_omt, radio_range_omt ) );
     std::map<point_abs_om, const overmap *> regions;
     overmap_sketch result;
-    result.first_tile = center - point( radio_range_omt, radio_range_omt );
+    result.origin = center;
     std::vector<sketch_place> towns;
     for( int y = first.y(); y <= last.y(); ++y ) {
         for( int x = first.x(); x <= last.x(); ++x ) {
@@ -377,12 +458,11 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
                 cell.urban = region->is_in_city( local );
             }
 
-            const std::string &terrain_type = terrain->get_type_id().str();
-            if( terrain_type.compare( 0, 11, "campground_" ) == 0 || terrain_type == "trailhead" ||
-                terrain_type.compare( 0, 14, "motel_entrance" ) == 0 || terrain_type == "bridgehead_ground" ||
-                terrain_type == "radio_tower" || terrain_type == "s_gas_rural" ||
-                terrain_type == "pump_station_1" || terrain_type == "pump_station_2" ) {
-                landmark_place landmark{ { position, terrain->get_name( om_vision_level::full ) } };
+            const landmark_kind *kind = radio_landmark( terrain );
+            if( kind && !region->is_in_city( local ) ) {
+                landmark_place landmark{ { position, kind->name ? kind->name :
+                                           terrain->get_name( om_vision_level::full ) },
+                    risk_label( terrain, kind->usual_risk ), kind->original };
                 if( const auto origin = region->overmap_special_origin_at( local ) ) {
                     landmark.site_origin = project_combine( region_pos, origin->xy() );
                 }
@@ -392,6 +472,9 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
     }
     std::sort( landmarks.begin(), landmarks.end(),
     [&]( const landmark_place & lhs, const landmark_place & rhs ) {
+        if( lhs.original != rhs.original ) {
+            return lhs.original;
+        }
         return nearby_first( lhs.place, rhs.place );
     } );
     std::vector<landmark_place> keys;
@@ -399,11 +482,12 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
         const bool duplicate = std::any_of( keys.begin(), keys.end(), [&]( const landmark_place &other ) {
             return landmark.place.name == other.place.name && ( landmark.site_origin || other.site_origin ?
                     landmark.site_origin == other.site_origin :
+                    landmark.original && other.original &&
                     square_dist( landmark.place.position, other.place.position ) <= 2 );
         } );
         if( !duplicate ) {
             keys.push_back( landmark );
-            if( keys.size() == 12 ) {
+            if( keys.size() == max_landmarks ) {
                 break;
             }
         }
@@ -433,16 +517,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
     }
 
     std::ostringstream out;
-    out << "North up.\n";
-    std::ostringstream coordinate_map;
-    coordinate_map << "North up. Columns increase east. Rows increase south.\n";
-    for( int divisor : { 10, 1 } ) {
-        coordinate_map << "   ";
-        for( int x = 0; x < width; ++x ) {
-            coordinate_map << ( x + 1 ) / divisor % 10 << std::string( column_widths[x] - 1, ' ' );
-        }
-        coordinate_map << '\n';
-    }
+    out << "North up. Each sketch cell spans 3 by 3 overmap tiles.\n";
     for( int y = 0; y < width; ++y ) {
         const auto &row = sketch[y];
         std::string line;
@@ -452,7 +527,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
                 line += cell.label;
                 line.append( column_widths[i] - cell.label.size(), ' ' );
             } else if( !cell.road && cell.deep_water ) {
-                line += 'X';
+                line += '~';
                 line.append( column_widths[i] - 1, ' ' );
             } else if( !cell.road ) {
                 line.append( column_widths[i], cell.urban ? ':' : ' ' );
@@ -467,33 +542,55 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
             out << line.substr( 0, last_mark + 1 );
         }
         out << '\n';
-        coordinate_map << ( y < 9 ? "0" : "" ) << y + 1 << ' ' << line << '\n';
     }
     std::ostringstream legend;
     legend << "\nLegend\n"
-           << "@       Your position. The caller's position is unknown.\n";
+           << "@       Your position. The caller's position is unknown. Offsets are overmap tiles from @.\n";
     if( !towns.empty() ) {
         legend << "City centers\n";
         for( size_t i = 0; i < towns.size(); ++i ) {
-            legend << 'C' << i + 1 << "   " << towns[i].name << '\n';
+            legend << 'C' << i + 1 << "   " << towns[i].name << " | high risk | " <<
+                   result.offset_text( towns[i].position ) << '\n';
         }
     }
     legend << ":       Urban area. Cities are dangerous.\n"
         << "-       East-west road.\n"
         << "|       North-south road.\n"
         << "+       Road bend, junction, or road segments sharing one cell.\n"
-        << "X       Deep water. Impassable on foot.\n"
-        << "blank   Open terrain, meadow, field.\n"
-        << "\nFamiliar landmarks\n";
+        << "~       Deep water. Impassable on foot.\n"
+        << "blank   No mapped detail.\n"
+        << "\nFamiliar landmarks (typical risk; current occupants unknown)\n";
     if( keys.empty() ) {
         legend << "No known public meeting landmarks.\n";
     }
     for( size_t i = 0; i < keys.size(); ++i ) {
-        legend << static_cast<char>( 'A' + i ) << "   " << keys[i].place.name << '\n';
+        const point_abs_omt position = keys[i].place.position;
+        legend << static_cast<char>( 'A' + i ) << "   " << keys[i].place.name << " | " <<
+               keys[i].risk << " risk | " << result.offset_text( position );
+        // Include the visible extent of the building so that its far side can
+        // be described in the same offsets as its representative tile.
+        point_abs_om region_pos;
+        tripoint_om_omt local;
+        std::tie( region_pos, local ) = project_remain<coords::om>( tripoint_abs_omt( position, 0 ) );
+        const overmap &region = *regions.at( region_pos );
+        const auto placement = region.overmap_special_origin_at( local );
+        const std::string terrain_name = region.ter( local )->get_name( om_vision_level::full );
+        std::unordered_set<tripoint_om_omt> visited;
+        const auto footprint = ff::point_flood_fill_4_connected<std::vector>( local, visited,
+        [&]( const tripoint_om_omt & p ) {
+            return overmap::inbounds( p ) && in_sketch( ( project_combine( region_pos, p.xy() ) - center ).raw() ) &&
+                   region.overmap_special_origin_at( p ) == placement &&
+                   region.ter( p )->get_name( om_vision_level::full ) == terrain_name;
+        } );
+        if( footprint.size() > 1 ) {
+            legend << " | bounds NW " << result.offset_text( project_combine( region_pos,
+                    construct_min( footprint ).xy() ) ) << ", SE " <<
+                   result.offset_text( project_combine( region_pos, construct_max( footprint ).xy() ) );
+        }
+        legend << '\n';
         result.landmarks.push_back( std::move( keys[i].place ) );
     }
     result.text = out.str() + legend.str();
-    result.coordinate_text = coordinate_map.str() + legend.str();
     return result;
 }
 
@@ -524,18 +621,15 @@ radio_contacts::checked_reply radio_contacts::check_meeting_reply( const overmap
             tile = sketch.landmarks[index].position;
         }
     } else {
-        if( destination.size() > 2 && destination.front() == '(' && destination.back() == ')' ) {
-            destination = destination.substr( 1, destination.size() - 2 );
-        }
-        static const std::regex coordinates( R"(^[ \t]*([0-9]{1,2})[ \t]*,[ \t]*([0-9]{1,2})[ \t]*$)" );
+        static const std::regex offset( R"(^([0-9]{1,2})([EeWw])[ \t]+([0-9]{1,2})([NnSs])$)" );
         std::match_results<std::string_view::const_iterator> match;
-        if( std::regex_match( destination.begin(), destination.end(), match, coordinates ) ) {
-            const int column = std::stoi( match[1].str() );
-            const int row = std::stoi( match[2].str() );
-            if( column >= 1 && column <= sketch_width && row >= 1 && row <= sketch_width ) {
-                const point offset( ( column - 1 ) * sketch_cell_size + sketch_cell_size / 2,
-                                    ( row - 1 ) * sketch_cell_size + sketch_cell_size / 2 );
-                tile = sketch.first_tile + offset;
+        if( std::regex_match( destination.begin(), destination.end(), match, offset ) ) {
+            const int x = std::stoi( match[1].str() );
+            const int y = std::stoi( match[3].str() );
+            if( x <= radio_range_omt && y <= radio_range_omt ) {
+                const bool west = *match[2].first == 'W' || *match[2].first == 'w';
+                const bool north = *match[4].first == 'N' || *match[4].first == 'n';
+                tile = sketch.origin + point( west ? -x : x, north ? -y : y );
             }
         }
     }

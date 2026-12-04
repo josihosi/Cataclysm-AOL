@@ -70,8 +70,9 @@ Keep the following slots in conversation.txt:
 - Instructions: {{private_radio_role}}, {{meeting_instructions}}
 
 A radio reply can append the bare | propose_meeting trigger after the speech.
-The focused request gets the recent exchange and coordinate map. It returns
-a landmark letter or (column,row), followed by an optional list of goods.
+The focused request gets the recent exchange and the same map as the speaker.
+It returns a landmark letter or a compass offset from the speaker, such as
+4W 2N, followed by an optional list of goods. Offsets count individual overmap tiles.
 Use one semicolon field per item with positive quantities and omit units.
 The caller reviews and can accept the offer in the radio UI.
 
