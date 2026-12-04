@@ -391,7 +391,17 @@ void main_menu::print_menu( const catacurses::window &w_open, int iSel, const po
                   vdaytip ) );
 
     int iLine = 0;
-    const int iOffsetX = std::max( 0, ( window_width - FULL_SCREEN_WIDTH ) / 2 - 9 );
+    // Ignore right padding in the artwork so it cannot wrap the final cell.
+    std::vector<std::string_view> title_lines;
+    int title_width = 0;
+    for( std::string_view line : mmenu_title ) {
+        const size_t last = line.find_last_not_of( ' ' );
+        line = line.substr( 0, last == std::string_view::npos ? 0 : last + 1 );
+        title_width = std::max( title_width, utf8_width( line, true ) );
+        title_lines.push_back( line );
+    }
+    const bool title_fits = title_width < window_width &&
+                            static_cast<int>( title_lines.size() ) + 1 < window_height - 4;
 
     if( get_option<bool>( "SEASONAL_TITLE" ) ) {
         switch( current_holiday ) {
@@ -412,14 +422,16 @@ void main_menu::print_menu( const catacurses::window &w_open, int iSel, const po
         }
     }
 
-    if( mmenu_title.size() > 1 ) {
-        for( const std::string &i_title : mmenu_title ) {
+    if( title_lines.size() > 1 && title_fits ) {
+        const int title_x = ( window_width - title_width ) / 2;
+        for( const std::string_view line : title_lines ) {
             nc_color cur_color = c_white;
             nc_color base_color = c_white;
-            print_colored_text( w_open, point( iOffsetX, iLine++ ), cur_color, base_color, i_title );
+            print_colored_text( w_open, point( title_x, iLine++ ), cur_color, base_color, line );
         }
     } else {
-        center_print( w_open, iLine++, c_light_cyan, mmenu_title[0] );
+        center_print( w_open, iLine++, c_light_cyan, mmenu_title.size() == 1 ?
+                      mmenu_title.front() : _( "Cataclysm: Dark Days Ahead" ) );
     }
 
     iLine++;
@@ -479,12 +491,9 @@ void main_menu::init_windows()
         return;
     }
 
-    // main window should also expand to use available display space.
-    // expanding to evenly use up half of extra space, for now.
-    extra_w = ( ( TERMX - FULL_SCREEN_WIDTH ) / 2 ) - 1;
-    int extra_h = ( ( TERMY - FULL_SCREEN_HEIGHT ) / 2 ) - 1;
-    extra_w = ( extra_w > 0 ? extra_w : 0 );
-    extra_h = ( extra_h > 0 ? extra_h : 0 );
+    // Use three quarters of the room above the minimum menu size.
+    extra_w = std::max( 0, ( TERMX - FULL_SCREEN_WIDTH ) * 3 / 4 - 1 );
+    const int extra_h = std::max( 0, ( TERMY - FULL_SCREEN_HEIGHT ) * 3 / 4 - 1 );
     const int total_w = FULL_SCREEN_WIDTH + extra_w;
     const int total_h = FULL_SCREEN_HEIGHT + extra_h;
 
