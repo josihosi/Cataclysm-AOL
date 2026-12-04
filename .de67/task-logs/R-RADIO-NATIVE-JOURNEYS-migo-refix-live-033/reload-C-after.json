@@ -1,0 +1,195 @@
+{
+  "evidence_archive": {
+    "cockpit_archive": {
+      "bytes": 339968,
+      "path": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/openclaw_harness/bridge-sessions/selected-23c3062225724461b0dfbe19750650da/cockpit-evidence.sqlite",
+      "sha256": "8fe0c3dcaff91022fa912cf74434818eb801a9b874ee6e2f2e920d964171d8bb"
+    },
+    "final_report": {
+      "bytes": 8990,
+      "path": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-migo-refix-live-033-c-reload/harness_runs/20261204_032902_0424c4aa49cf40f6b0b225d060bb5aaf/migo_refix_post_C_reload_033.cockpit.live.final.json",
+      "sha256": "04e49db8995f36de72242ca1362e5d5bd1ec6d3710fd8a52be7ea4726c4fac63"
+    },
+    "finish_state": "safe_to_cleanup",
+    "report_reference": {
+      "bytes": 10118,
+      "path": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-migo-refix-live-033-c-reload/harness_runs/20261204_032902_0424c4aa49cf40f6b0b225d060bb5aaf/migo_refix_post_C_reload_033.cockpit.live.final.ref.json",
+      "sha256": "b0264535d9d690817c001d62659c6c379c2c54994e6a08b2677a9f815ffdf9ef"
+    },
+    "session_archive": "selected-23c3062225724461b0dfbe19750650da"
+  },
+  "native_save": {
+    "event": "native_save_completion",
+    "game_minutes": 7764,
+    "game_turn": 5217892,
+    "player_save_id": "Test00",
+    "save_succeeded": true,
+    "serializer_result": "saved",
+    "world_name": "TestSetup00"
+  },
+  "native_world": {
+    "avatar": "Test00",
+    "game_minutes": 7764,
+    "game_turn": 5217892,
+    "initial_world_ready": true,
+    "observation_note": "Subsequent read-only play.look calls retained observation generation 0 and were labeled stale or unchanged; the native World frame and accepted save action remained at the same turn.",
+    "position_ms": [
+      3840,
+      3240,
+      0
+    ],
+    "position_omt": [
+      160,
+      135,
+      0
+    ],
+    "surface_frame": "39334394e1d810945915f13684091c233a142790b4c7f661ba2efb9634c0c4e5:frame:1"
+  },
+  "process_exit": {
+    "exit_code": 0,
+    "identity_status": "exited"
+  },
+  "raw_state_comparison": {
+    "generation_equal": true,
+    "last_service_world": 5217892,
+    "last_service_world_equal": true,
+    "member_last_positions_after": {
+      "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws": [
+        4200,
+        3443,
+        0
+      ],
+      "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz": [
+        4207,
+        3446,
+        0
+      ],
+      "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt": [
+        4204,
+        3445,
+        0
+      ]
+    },
+    "member_last_positions_before": {
+      "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws": [
+        4201,
+        3444,
+        0
+      ],
+      "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz": [
+        4208,
+        3445,
+        0
+      ],
+      "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt": [
+        4205,
+        3445,
+        0
+      ]
+    },
+    "member_last_positions_equal": false,
+    "operation_source": {
+      "kind": "radio",
+      "observed_turn": 5217890,
+      "observer_member": "",
+      "observer_position": [
+        0,
+        0,
+        0
+      ],
+      "sample_id": "radio:5217890:1",
+      "source_ms": null,
+      "source_omt": [
+        153,
+        138,
+        0
+      ]
+    },
+    "operation_source_equal": true,
+    "overdue_after_active": 89472,
+    "overdue_after_active_equal": true,
+    "per_npc_orders": {
+      "available": false,
+      "raw_file_hits": {
+        "dimension_data.gsav": [
+          "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws",
+          "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt",
+          "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz"
+        ]
+      },
+      "reason": "The three member IDs occur only in dimension_data.gsav; no corresponding per-NPC records or orders are exposed in this closed save tree."
+    },
+    "resolved_equal": true,
+    "roster": [
+      {
+        "member_id": "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws",
+        "returned": false,
+        "settled": false
+      },
+      {
+        "member_id": "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt",
+        "returned": false,
+        "settled": false
+      },
+      {
+        "member_id": "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz",
+        "returned": false,
+        "settled": false
+      }
+    ],
+    "roster_and_return_state_equal": true,
+    "signal": {
+      "kind": "radio",
+      "observed_turn": 5217891,
+      "observer_member": "",
+      "observer_position": [
+        0,
+        0,
+        0
+      ],
+      "sample_id": "radio:5217891:1",
+      "source_ms": null,
+      "source_omt": [
+        160,
+        135,
+        0
+      ]
+    },
+    "signal_equal": true,
+    "site_active_elapsed": 37,
+    "site_active_elapsed_equal": true,
+    "sweep": {
+      "active_elapsed": 1,
+      "candidate_started": 0,
+      "cursor": 0,
+      "generation": 1,
+      "last_progress": 0,
+      "last_world": 5217892,
+      "retry_after_active": 1800,
+      "source": [
+        153,
+        138,
+        0
+      ]
+    },
+    "sweep_equal": true
+  },
+  "run": {
+    "binding_id": "6766ddd58bd2f2bb699a1631eddab1172e76cd586e2bef58221c03ce84f79858",
+    "executable": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/cataclysm-radio-footer-029-final",
+    "executable_sha256": "04f8d48b4be88b4b5bab243e113cb6ec211c53f8b8840a67796ce731eeb8d5fd",
+    "process_birth_identity": "posix-lstart:Fri Dec  4 03:29:03 2026",
+    "process_pid": 97075,
+    "product_source_sha256": "8dffded4b66340a6ca04fbb9b950d013c5f9524cd5f5e71ce00e0449dc35abc2",
+    "profile": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-migo-refix-live-033-c-reload",
+    "run_id": "39334394e1d810945915f13684091c233a142790b4c7f661ba2efb9634c0c4e5",
+    "session_id": "selected-23c3062225724461b0dfbe19750650da"
+  },
+  "schema": "caol-migo-033-post-C-reload-result-v1",
+  "source_tree_sha256_before_and_after": {
+    "after": "c9f167a23ea79a3b886a87d46c12f1e82a61ce4119272dd7305c2140c91c3955",
+    "before": "c9f167a23ea79a3b886a87d46c12f1e82a61ce4119272dd7305c2140c91c3955",
+    "matches": true
+  },
+  "source_world": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-migo-refix-live-033-c/save/TestSetup00"
+}
