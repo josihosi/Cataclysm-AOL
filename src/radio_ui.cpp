@@ -491,7 +491,7 @@ class radio_chat : public cataimgui::window
                 // Open the ordinary footer outside transport dispatch so the
                 // overmap owns input and chat can recreate its surface on return.
                 pending_button = footer_button::map;
-                return { true };
+                return { true, "", "", true };
             }
             if( request.action_id == "radio_chat.review_offer" && can_review_offer() ) {
                 // Open the normal review outside transport dispatch. Its

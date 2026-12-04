@@ -174,6 +174,7 @@ class InputOwnerCoverageTest( unittest.TestCase ):
         dispatch = source.split( "dispatch_semantic_action( const semantic_action_request", 1 )[1]
         dispatch, actions = dispatch.split( "semantic_actions() const", 1 )
         self.assertRegex( dispatch, r'if\( request\.action_id == "radio_chat\.map" && !ending_due \)[\s\S]*?pending_button = footer_button::map;' )
+        self.assertRegex( dispatch, r'pending_button = footer_button::map;\s*return \{ true, "", "", true \};' )
         self.assertIn( '{ "radio_chat.map", "", _( "Map" ), !ending_due }', actions )
 
     def test_npc_inspection_has_focused_parent_and_child_owners( self ) -> None:
