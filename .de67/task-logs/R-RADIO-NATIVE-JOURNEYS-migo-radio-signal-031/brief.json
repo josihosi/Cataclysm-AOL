@@ -1,0 +1,17 @@
+{
+  "schema": "caol-coordinator-brief-v1",
+  "task_id": "R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031",
+  "scenario": "caol.radio_migo_radio_signal_031_mcw",
+  "objective": "Use one separate writable copy of the exact 030 east motel parent and the final 029 build. Verify the current handheld controls and tower ID/anchor/population. Capture tower signal state before sending; send exactly one native channel 30 message; distinguish the anonymous Voice reply from the tower's signal. Advance ordinary game time through an eligible tower service and observe the resulting operation/responder identities or exact refusal. Close normally.",
+  "witness_charter": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/witness.json",
+  "outcome": "A run-bound channel-30 transmission and tower signal followed by an identified operation/party or exact native refusal, with Voice transcript kept separate.",
+  "constraints": [
+    "Use read-only source .userdata/radio-lab-east-motel-setup-001/save/TestSetup00, source tree SHA-256 25cd30671340149ae77aa8ecb7cc4bca3abdaa518505800a82f882c8b22f0607, turn 5217854; create a separately selected writable profile.",
+    "Use exact source-bound cataclysm-radio-footer-029-final executable SHA-256 04f8d48b4be88b4b5bab243e113cb6ec211c53f8b8840a67796ce731eeb8d5fd and its immutable build receipt.",
+    "Revalidate live tower site ID mi-go-tower:(176,143,0), anchor, resident identities/count, channel 30, radio and actual source OMT; do not assume 030 state persisted without checking.",
+    "Record pre-send tower signal/operation state, make exactly one ordinary native channel-30 send, and capture the accepted action receipt and independent Voice/tower records.",
+    "Advance only ordinary game time until the next eligible tower service. Record exact service turn and operation, responder IDs, route/source, or refusal reason. No debug setup, teleport, equipment/protection change, extra send, or retry.",
+    "Preserve the source parent, 030 evidence, 028/029 storm evidence and both bandit prompts; save/quit and reconcile all owned process identities."
+  ],
+  "query": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/query.json"
+}

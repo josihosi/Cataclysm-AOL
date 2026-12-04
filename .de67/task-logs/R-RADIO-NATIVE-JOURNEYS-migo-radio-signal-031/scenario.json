@@ -1,0 +1,145 @@
+{
+  "manifest_version": 1,
+  "name": "caol.radio_migo_radio_signal_031_mcw",
+  "description": "Native Mi-go radio signal and tower service observation from the qualified east motel checkpoint.",
+  "profile": "radio-migo-radio-signal-031",
+  "config_profile": "dev-harness",
+  "world": "TestSetup00",
+  "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-lab-east-motel-setup-001/save/TestSetup00",
+  "suppress_profile_startup_input": true,
+  "capabilities": {
+    "runtime.entry_mode": "cockpit_live_session",
+    "runtime.world": "TestSetup00",
+    "runtime.reference_variant": "closed",
+    "runtime.reference_archive_sha256": "4b11469931507c49f0b373934730fed6b729b7a29b87c6f78eca0f728e8320c3",
+    "runtime.reference_save_tree_sha256": "25cd30671340149ae77aa8ecb7cc4bca3abdaa518505800a82f882c8b22f0607",
+    "runtime.reference_save_path": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/radio-lab-east-motel-setup-001/save/TestSetup00",
+    "capabilities.caol.radio_lab": "native_migo_radio_signal_service",
+    "runtime.reference_executable_sha256": "04f8d48b4be88b4b5bab243e113cb6ec211c53f8b8840a67796ce731eeb8d5fd"
+  },
+  "runtime_contract": {
+    "permitted_input": [
+      "frame-bound semantic requests",
+      "native handheld radio scan, dial, channel 30 chat, one draft and one send",
+      "ordinary game.wait to reach the next eligible tower service",
+      "run.witness",
+      "run.finish",
+      "native save and quit"
+    ],
+    "forbidden_input": [
+      "edit the read-only east motel source save or live state",
+      "debug setup, teleportation, equipment or protection changes",
+      "more than one scored radio transmission",
+      "attribute anonymous Voice reply to the Mi-go tower without tower signal evidence",
+      "input to retained bandit prompts or storm sessions"
+    ],
+    "setup_only_debug": false,
+    "disposable_copy": true,
+    "helpers": [
+      "native-semantic-broker",
+      "Peekaboo"
+    ],
+    "permissions": [
+      "accessibility",
+      "screen-recording"
+    ],
+    "platform": [
+      "macos"
+    ],
+    "profile": "radio-migo-radio-signal-031",
+    "fixture": "Exact qualified 030 east motel parent turn 5217854; tree SHA-256 25cd30671340149ae77aa8ecb7cc4bca3abdaa518505800a82f882c8b22f0607; separate writable copy.",
+    "requirements": {
+      "os": "macos",
+      "source": "current-worktree",
+      "executable": "source-bound cataclysm-radio-footer-029-final SHA-256 04f8d48b4be88b4b5bab243e113cb6ec211c53f8b8840a67796ce731eeb8d5fd",
+      "profile": "radio-migo-radio-signal-031",
+      "fixture": "qualified east motel Mi-go tower checkpoint at turn 5217854",
+      "helper": "native-semantic-broker",
+      "peekaboo": true,
+      "input": [
+        "frame-bound semantic requests",
+        "ordinary radio control and one channel-30 transmission",
+        "ordinary wait for the next eligible tower service"
+      ],
+      "ocr": false,
+      "cleanup": true
+    },
+    "grants_gameplay_proof": false
+  },
+  "steps": [
+    {
+      "kind": "native_semantic_bootstrap",
+      "label": "bind_reference_world",
+      "native_semantic_checkpoint": {
+        "required_actions": [
+          "world.wait"
+        ],
+        "required_state": "world",
+        "allow_saved_native_input_owner": true
+      }
+    },
+    {
+      "kind": "cockpit_live_session",
+      "label": "migo_radio_signal_service",
+      "cleanup_on_finish": true,
+      "objective": "On the exact qualified east motel copy and 029-final build, verify the live channel 30 controls and receiving tower. Record tower signal state before sending; send one native message and distinguish anonymous Voice text from the tower signal receipt. Advance ordinary game time through an eligible tower service and observe its operation, issued responder identities, or exact refusal. Save and close normally.",
+      "proof_targets": [
+        "exact read-only source tree, writable profile, selected 029-final executable receipt, run, player and World owner",
+        "same-run live dial/control receipt for channel 30 and stable tower site ID/anchor/population identity",
+        "tower signal state before send and after the single accepted native send, including sample ID, source OMT, pending flag and service turn",
+        "anonymous Voice reply kept separate from tower signal and operation receipts",
+        "next eligible ordinary tower service and exact resulting operation, responder IDs, route/destination or refusal reason",
+        "normal save/quit and verified process closure; both bandit prompts and storm evidence untouched"
+      ],
+      "authority": [
+        "currently advertised native semantic actions",
+        "ordinary radio scan/dial/chat",
+        "radio_chat.send exactly once after one ready draft",
+        "ordinary game.wait through eligible tower service",
+        "run.witness",
+        "run.finish",
+        "native save and quit"
+      ],
+      "invariants": [
+        "only the separate writable copy may change; preserve the qualified source tree",
+        "reconfirm tower identity, population and channel on the live copy before sending",
+        "exactly one native channel 30 player transmission; no duplicate, stale or retry sends",
+        "record tower radio_signal and operation state independently of displayed Voice transcript",
+        "advance ordinary game time without debug mutation, teleportation, or equipment/protection changes",
+        "no input to retained bandit prompts or storm sessions"
+      ],
+      "live_operations": [
+        "game.act",
+        "game.wait",
+        "run.witness",
+        "run.finish"
+      ],
+      "transition_timeout_seconds": 20.0,
+      "observe_interval_seconds": 0.1
+    }
+  ],
+  "proof_route": {
+    "precondition": [
+      "migo_radio_signal_service"
+    ],
+    "production_behavior": [
+      "migo_radio_signal_service"
+    ],
+    "terminal_persistence": [
+      "migo_radio_signal_service"
+    ],
+    "artifact_verdict": [
+      "migo_radio_signal_service"
+    ],
+    "disallowed_shortcuts": [
+      "migo_radio_signal_service"
+    ]
+  },
+  "catalogue": {
+    "kind": "diagnostic",
+    "family_id": "radio-native-journeys",
+    "family_title": "Radio native journeys",
+    "family_purpose": "Qualify and follow native radio meetings and journeys.",
+    "variant": "Mi-go native setup qualification"
+  }
+}

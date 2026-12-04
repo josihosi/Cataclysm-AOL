@@ -1,0 +1,55 @@
+{
+  "schema": "caol-radio-migo-signal-observation-v1",
+  "run_id": "f0edab71b6126b85a7c4466e4e563270f734fcf5405cb9abb40a697e07ec81cf",
+  "source_save_tree_sha256": "25cd30671340149ae77aa8ecb7cc4bca3abdaa518505800a82f882c8b22f0607",
+  "executable_sha256": "04f8d48b4be88b4b5bab243e113cb6ec211c53f8b8840a67796ce731eeb8d5fd",
+  "native_send_request_id": "cockpit:harness-7d8943b4180c4fd1a505911d7f28bd10:f0edab71b6126b85a7c4466e4e563270f734fcf5405cb9abb40a697e07ec81cf:frame:12:radio_chat.send:59525e1979fb95ac",
+  "draft": "Test00 on channel 30. Is anyone receiving this?",
+  "voice_reply": {
+    "speaker": "Voice",
+    "text": "Can you help me?",
+    "transcript_line": 2
+  },
+  "saved_turn": 5217854,
+  "saved_dimension_data_path": ".userdata/radio-migo-radio-signal-031/save/TestSetup00/dimension_data.gsav",
+  "saved_dimension_data_sha256": "57fee0e6f9e7d4de8807908c6f8a4da0461302e04a9f83a06d3ad9ce3ee9f027",
+  "tower": {
+    "site_id": "mi-go-tower:(176,143,0)",
+    "anchor": [
+      176,
+      143,
+      0
+    ],
+    "radio_signal": {
+      "sample_id": "radio:5217854:1",
+      "kind": "radio",
+      "source_omt": [
+        152,
+        138,
+        0
+      ],
+      "source_ms": null,
+      "observer_member": "",
+      "observer_position": [
+        0,
+        0,
+        0
+      ],
+      "observed_turn": 5217854
+    },
+    "radio_response_pending": true,
+    "operation": null,
+    "last_service_world": -1,
+    "living_member_ids": [
+      "gplhMQghVyVhDBoBxgoHeJEGdnLdcRdb",
+      "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws",
+      "OkgNlNSmyymsOYtJrMIaZfiNETJORkjg",
+      "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt",
+      "ScxQNkBqBOBdMAoVFJPrJmWtaDlWtrFg",
+      "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz",
+      "LihTmcEszaybxUJFomHZwbjnpktvLLzX",
+      "lZwnzziMjuEZUMUcicnIGEVexLHOoLEH"
+    ],
+    "living_member_count": 8
+  }
+}

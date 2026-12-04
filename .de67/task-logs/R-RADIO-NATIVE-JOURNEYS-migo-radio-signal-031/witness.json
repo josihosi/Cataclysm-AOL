@@ -1,0 +1,29 @@
+{
+  "schema": "caol-playtest-witness-charter-v1",
+  "claim": "R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031",
+  "material_proof": "On the qualified east motel parent and exact 029-final build, one native channel 30 transmission produces a distinguishable tower radio signal; ordinary scheduler service then admits an identified Mi-go response party or records its exact refusal.",
+  "current_uncertainty": "030 binds a populated tower and ready channel 30 controls but did not send. The native Voice transcript is anonymous and cannot establish the tower signal or response by itself.",
+  "material_contradiction": [
+    "wrong source tree, executable, channel, tower ID or anchor",
+    "no tower radio_signal after the accepted one-time send",
+    "tower signal sample or source differs from the actual sender and current turn",
+    "no eligible service opportunity or no operation/refusal evidence",
+    "duplicate or stale action acceptance",
+    "input to retained bandit prompts or storm sessions"
+  ],
+  "already_accepted_evidence": [
+    "030 setup-only live World, powered handheld, passive 40-channel scan, Voice channel 30 and unsent chat on the exact east motel parent; eight saved living tower members"
+  ],
+  "forbidden_shortcuts": [
+    "edit the source save or live state",
+    "debug, teleport, change equipment/protection or manufacture a service opportunity",
+    "send more than one scored player transmission or replay a stale/duplicate request",
+    "equate Voice text, a map icon, or a plausible ETA with a queued tower signal or party",
+    "input to either retained bandit prompt or any storm session"
+  ],
+  "honest_stop_conditions": [
+    "one accepted send and direct tower signal plus service/operation or exact refusal evidence",
+    "first exact tower, action, signal, eligibility or service obstruction"
+  ],
+  "requested_evidence_ceiling": "focused"
+}

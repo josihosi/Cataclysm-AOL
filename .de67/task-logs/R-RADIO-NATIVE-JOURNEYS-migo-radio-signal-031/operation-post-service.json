@@ -1,0 +1,110 @@
+{
+  "schema": "caol-radio-migo-service-observation-v1",
+  "run_id": "f0edab71b6126b85a7c4466e4e563270f734fcf5405cb9abb40a697e07ec81cf",
+  "native_send_request_id": "cockpit:harness-7d8943b4180c4fd1a505911d7f28bd10:f0edab71b6126b85a7c4466e4e563270f734fcf5405cb9abb40a697e07ec81cf:frame:12:radio_chat.send:59525e1979fb95ac",
+  "saved_turn": 5217914,
+  "game_time": "9:25:14 AM; 7765 minutes",
+  "saved_dimension_data_path": ".userdata/radio-migo-radio-signal-031/save/TestSetup00/dimension_data.gsav",
+  "saved_dimension_data_sha256": "1f7707ad841c146a3f61a3829d8cb50d572ca06d423d44dd58d3cae70ab22845",
+  "tower": {
+    "site_id": "mi-go-tower:(176,143,0)",
+    "anchor": [
+      176,
+      143,
+      0
+    ],
+    "radio_signal": {
+      "sample_id": "radio:5217854:1",
+      "kind": "radio",
+      "source_omt": [
+        152,
+        138,
+        0
+      ],
+      "source_ms": null,
+      "observer_member": "gplhMQghVyVhDBoBxgoHeJEGdnLdcRdb",
+      "observer_position": [
+        4231,
+        3443,
+        0
+      ],
+      "observed_turn": 5217854
+    },
+    "radio_response_pending": false,
+    "last_service_world": 5217914,
+    "last_service_active_elapsed": 59,
+    "decision_members": [
+      "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws",
+      "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt",
+      "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz"
+    ],
+    "decision_reason": "uncertain_signal_ordinary_party",
+    "decision_home_reserve": 2,
+    "projection_known": true,
+    "projection_sufficient": true,
+    "projection_casualties": 0,
+    "operation": {
+      "generation": 1,
+      "resolved": false,
+      "adopted_world_turn": 5217855,
+      "last_world_turn": 5217914,
+      "active": true,
+      "source": {
+        "sample_id": "radio:5217854:1",
+        "kind": "radio",
+        "source_omt": [
+          152,
+          138,
+          0
+        ],
+        "source_ms": null,
+        "observer_member": "gplhMQghVyVhDBoBxgoHeJEGdnLdcRdb",
+        "observer_position": [
+          4231,
+          3443,
+          0
+        ],
+        "observed_turn": 5217854
+      },
+      "members": [
+        {
+          "member_id": "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws",
+          "settled": false,
+          "returned": false,
+          "last_position": [
+            4199,
+            3444,
+            0
+          ]
+        },
+        {
+          "member_id": "JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt",
+          "settled": false,
+          "returned": false,
+          "last_position": [
+            4200,
+            3444,
+            0
+          ]
+        },
+        {
+          "member_id": "HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz",
+          "settled": false,
+          "returned": false,
+          "last_position": [
+            4199,
+            3442,
+            0
+          ]
+        }
+      ],
+      "sweep_source": [
+        152,
+        138,
+        0
+      ],
+      "sweep_candidate_count": 45
+    },
+    "living_member_count": 8
+  }
+}

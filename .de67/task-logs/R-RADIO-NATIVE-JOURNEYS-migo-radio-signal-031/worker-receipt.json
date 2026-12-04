@@ -1,0 +1,95 @@
+{
+  "schema": "de67.worker-result-receipt.v1",
+  "lineage_id": "semantic-surface-cockpit",
+  "task_id": "R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031",
+  "claim_id": "R-RADIO-NATIVE-JOURNEYS",
+  "worker_id": "01a23e07-67b8-7c61-9b5e-38b98ec6883f",
+  "disposition": "completed",
+  "verdict": "positive",
+  "outcome": "One native channel 30 send on the exact 030 parent created a saved Mi-go tower signal; ordinary service admitted an active operation with three identified members.",
+  "summary": "The 030 saved tower audit and same-run channel 30 controls qualified the send. Signal radio:5217854:1 records source OMT (152,138,0) at mi-go-tower:(176,143,0); service at turn 5217914 created generation 1 with three named members. The anonymous Voice reply remains separate.",
+  "material_changes": [
+    "Recorded the successful run, pre-service signal and post-service operation in this task log."
+  ],
+  "tests": [
+    "No code or test changes; this was a native playtest assignment."
+  ],
+  "live_actions": [
+    "Inspected the exact selected run and existing 030 tower audit; used the same-run handheld to passively scan channels, tune channel 30, enter one draft and send exactly once.",
+    "Captured the anonymous Voice reply and saved signal, then advanced one ordinary game minute with safe wait through the offered hostile/noise prompt handling; saved and quit normally."
+  ],
+  "evidence_ceiling": [
+    "The saved source audit, same-run channel controls, native send receipt and saved tower state bind the signal and operation to the tower and player source.",
+    "The three members are issued in an active saved operation; physical arrival or player encounter is not claimed.",
+    "The Voice reply is anonymous and is not evidence that the tower sent it."
+  ],
+  "bindings": {
+    "binding_id": "e500c78b24dad69576fbc8400442e37ebb7712973da3fb9899341b95bfe3b7a6",
+    "build_sha256": "04f8d48b4be88b4b5bab243e113cb6ec211c53f8b8840a67796ce731eeb8d5fd",
+    "dial_request": "cockpit:harness-7d8943b4180c4fd1a505911d7f28bd10:f0edab71b6126b85a7c4466e4e563270f734fcf5405cb9abb40a697e07ec81cf:frame:10:radio_dial.tune:47a27aeac380af9a",
+    "game_pid_birth": "19795; 2026-12-04 01:04:11",
+    "journal_request": "play-abcec0ae893f43be98e2e7e4a8f3ecbc",
+    "parent_tree_sha256": "25cd30671340149ae77aa8ecb7cc4bca3abdaa518505800a82f882c8b22f0607",
+    "responders": "DCHYGKQkDVgqIVuVmqKmXJixgNCEngws; JOdhbqXGGzFrdkbdTJwVgbxWELSkvoQt; HzRmWUCUnNgZeRVdpKVMZDYohmffQsyz",
+    "run_id": "f0edab71b6126b85a7c4466e4e563270f734fcf5405cb9abb40a697e07ec81cf",
+    "send_request": "cockpit:harness-7d8943b4180c4fd1a505911d7f28bd10:f0edab71b6126b85a7c4466e4e563270f734fcf5405cb9abb40a697e07ec81cf:frame:12:radio_chat.send:59525e1979fb95ac",
+    "service_turn": "5217914; operation adopted 5217855",
+    "session": "selected-8266475c37854feda39b0c9e27341d05",
+    "signal": "radio:5217854:1",
+    "source_omt": "152,138,0",
+    "tower": "mi-go-tower:(176,143,0)"
+  },
+  "journal_entries": [],
+  "artifacts": [
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/result.md",
+      "sha256": "5c927386a96c46659c181a8f16d929c7e7f6bf9debd90833b002b7858ff181b6",
+      "role": "Outcome, bindings, run history, evidence ceiling and cleanup result"
+    },
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/parent-tower-audit.json",
+      "sha256": "afc9b259712d39cbf0a3b0ba63ed94346cb276ba1348c7db1ecf9bdceb941cad",
+      "role": "Exact unchanged 030 saved tower and population audit"
+    },
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/signal-pre-service.json",
+      "sha256": "e5bb109673722762999560c8245d9f4dd74e3471bad3a0172cd4310d28068402",
+      "role": "Pre-service saved radio signal and source snapshot"
+    },
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/operation-post-service.json",
+      "sha256": "e70723f98604b167e069b2428dd56e87ecccca8a7a10a1d5014a4c4906d93943",
+      "role": "Post-service saved tower operation and responder snapshot"
+    },
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/selection-retry.json",
+      "sha256": "e9b642131e178a0976f3a75bde4016e618971a4c4cffa6f57edfb64df5baea5c",
+      "role": "Selected run and exact build receipt binding"
+    },
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/scenario.json",
+      "sha256": "dff71bede80a9f7338108a655a6ac639bebe1973454379121f1185fdbca4a5ee",
+      "role": "Assigned native scenario declaration"
+    },
+    {
+      "path": ".de67/task-logs/R-RADIO-NATIVE-JOURNEYS-migo-radio-signal-031/witness.json",
+      "sha256": "842d79ef3bdf8138a733ea2cf3a7c07a51b3235d74ed01fa927624de7f533fd4",
+      "role": "Assigned witness charter"
+    }
+  ],
+  "first_divergence": null,
+  "accepted_no_replay": [
+    "Earlier run b3ae9745c970acd0bb21b71c7fcdf8ae621a6e0a4cd8956db2bcad69a082769a stopped before transmission; the changed step used the exact 030 audit plus current handheld controls. No second or duplicate send occurred."
+  ],
+  "active_work": [],
+  "first_open_boundary": "Physical arrival or encounter by the three admitted responders is not observed; the assigned proof ends at saved operation admission.",
+  "narrow_queries": [
+    "If a separate journey task follows up, trace physical approach and arrival by the three issued member IDs; do not infer arrival from this operation record."
+  ],
+  "entrypoints": [
+    "src/radio_ui.cpp",
+    "src/migo_tower_native.cpp",
+    "src/migo_tower_ai.h"
+  ],
+  "context_metrics": {}
+}

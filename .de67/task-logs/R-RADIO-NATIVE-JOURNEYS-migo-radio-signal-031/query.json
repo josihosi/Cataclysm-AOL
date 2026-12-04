@@ -1,0 +1,9 @@
+{
+  "requirements": [
+    {"key":"capabilities.caol.radio_lab","op":"eq","value":"native_migo_radio_signal_service","minimum_evidence":"declared"},
+    {"key":"runtime.entry_mode","op":"eq","value":"cockpit_live_session","minimum_evidence":"declared"},
+    {"key":"runtime.reference_save_tree_sha256","op":"eq","value":"25cd30671340149ae77aa8ecb7cc4bca3abdaa518505800a82f882c8b22f0607","minimum_evidence":"declared"},
+    {"key":"runtime.reference_executable_sha256","op":"eq","value":"04f8d48b4be88b4b5bab243e113cb6ec211c53f8b8840a67796ce731eeb8d5fd","minimum_evidence":"declared"}
+  ],
+  "preferences": []
+}
