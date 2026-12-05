@@ -130,6 +130,7 @@
 #include "popup.h"
 #include "proficiency.h"
 #include "radio_meeting_handoff.h"
+#include "radio_meeting_travel.h"
 #include "ranged.h"
 #include "recipe.h"
 #include "recipe_groups.h"
@@ -2186,6 +2187,16 @@ void avatar::talk_to( std::unique_ptr<talker> talk_with, bool radio_contact,
                       bool is_computer, bool is_not_conversation, const std::string &debug_topic,
                       const std::string &remote_name )
 {
+    if( !radio_contact && !is_computer && !is_not_conversation && debug_topic.empty() &&
+        remote_name.empty() ) {
+        if( const npc *participant = talk_with->get_npc() ) {
+            // A camp participant can start a blocking conversation before the end-of-turn hail check.
+            if( npc *collector = radio_meeting::take_camp_hail( *this, participant ) ) {
+                radio_meeting::prompt_camp_reveal( *this, *collector );
+                return;
+            }
+        }
+    }
     const bool has_mind_control = has_trait( trait_DEBUG_MIND_CONTROL );
     const bool force_topic = !debug_topic.empty();
     if( !talk_with->will_talk_to_u( *this, has_mind_control || force_topic ) ) {

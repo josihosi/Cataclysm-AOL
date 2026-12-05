@@ -1436,7 +1436,7 @@ static bool watch_position_safe_impl( const npc &observer,
     // ordinary physical range for loaded and abstract observers, never magnified.
     for( const Creature *enemy : threats ) {
         if( here.inbounds( observer.pos_abs() ) && here.inbounds( enemy->pos_abs() ) ) {
-            if( observer.sees_without_clairvoyance( here, *enemy ) ) {
+            if( scout_observation::sees_loaded_creature( observer, *enemy, here ) ) {
                 if( observer.scouting_creature_requires_response( *enemy, "watch", here ) ) {
                     record_threat( *enemy );
                 }
@@ -1605,6 +1605,12 @@ std::vector<tripoint_abs_ms> site_reader::perceived_threats( const npc &observer
     std::vector<tripoint_abs_ms> positions;
     watch_position_safe_impl( observer, impl->vehicles, impl->views, nullptr, &positions );
     return positions;
+}
+
+bool sees_loaded_creature( const npc &observer, const Creature &target, const map &here )
+{
+    return here.inbounds( observer.pos_abs() ) && here.inbounds( target.pos_abs() ) &&
+           observer.sees_without_clairvoyance( here, target );
 }
 size_t site_reader::cached_vehicle_scan_count() const
 {

@@ -18483,6 +18483,11 @@ bool radio_meeting::confirmed_camp_member_death( const character_id &id )
 
 npc *radio_meeting::take_camp_hail( avatar &player )
 {
+    return take_camp_hail( player, nullptr );
+}
+
+npc *radio_meeting::take_camp_hail( avatar &player, const npc *participant )
+{
     using namespace bandit_live_world;
     constexpr int talking_range = 6; // Same range as npc::address_player.
     const bool player_can_listen = !player.is_dead_state() && !player.in_sleep_state() &&
@@ -18501,6 +18506,10 @@ npc *radio_meeting::take_camp_hail( avatar &player )
             continue;
         }
         const radio_camp_outing &outing = *site.radio_outing;
+        if( participant && std::find( outing.members.begin(), outing.members.end(),
+                                     participant->getID() ) == outing.members.end() ) {
+            continue;
+        }
         const int deadline = outing.departure_turn >= 0 ? outing.departure_turn :
                              outing.arrival_deadline_turn;
         if( outing.returning || outing.members.size() < 2 || camp_combat_active( outing.mission_uid ) ||
@@ -18522,7 +18531,7 @@ npc *radio_meeting::take_camp_hail( avatar &player )
         const bool regrouping = outing.split && bandit_regrouping( *speaker, outing.mission_uid );
         const bool can_speaker_hail = can_hail( *speaker );
         const bool bandits = profile_for_site_kind( site.site_kind ) == hostile_site_profile::camp_style;
-        const bool lookout_can_intercept = bandits && outing.split && player_can_listen &&
+        const bool lookout_can_intercept = outing.split && player_can_listen &&
                                           ( !regrouping || !can_speaker_hail );
         bool support_visible = false;
         npc *intercepting_lookout = nullptr;
@@ -18557,16 +18566,23 @@ npc *radio_meeting::take_camp_hail( avatar &player )
         if( !collector ) {
             continue;
         }
-        reveal_camp_speaker( *speaker, *quest );
-        if( collector != speaker.get() ) {
-            reveal_camp_speaker( *collector, *quest );
+        reveal_camp_speaker( *collector, *quest );
+        if( bandits && collector != speaker.get() ) {
+            reveal_camp_speaker( *speaker, *quest );
         }
         if( !bandits ) {
-            settle_camp_reveal( player, *speaker, false );
+            settle_camp_reveal( player, *collector, false );
         }
         return collector;
     }
     return nullptr;
+}
+
+void radio_meeting::service_camp_hail( avatar &player )
+{
+    if( npc *speaker = take_camp_hail( player ) ) {
+        prompt_camp_reveal( player, *speaker );
+    }
 }
 
 void radio_meeting::prompt_camp_reveal( avatar &player, npc &speaker )
@@ -28097,9 +28113,7 @@ bool game::do_turn()
         monmove();
     }
     if( uquit == QUIT_NO ) {
-        if( npc *speaker = radio_meeting::take_camp_hail( u ) ) {
-            radio_meeting::prompt_camp_reveal( u, *speaker );
-        }
+        radio_meeting::service_camp_hail( u );
         radio_meeting::service_camp_combat( u );
     }
     note_live_bandit_local_turn_sight_avoid();

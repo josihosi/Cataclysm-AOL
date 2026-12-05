@@ -11,12 +11,15 @@
 #include <limits>
 #include <map>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "avatar.h"
 #include "bandit_live_world.h"
 #include "calendar.h"
 #include "dialogue_chatbin.h"
+#include "effect.h"
 #include "game.h"
 #include "game_constants.h"
 #include "global_vars.h"
@@ -34,6 +37,7 @@
 #include "npc.h"
 #include "npctalk.h"
 #include "npctrade.h"
+#include "overmap.h"
 #include "overmapbuffer.h"
 #include "pathfinding.h"
 #include "physical_navigation.h"
@@ -76,8 +80,69 @@ const std::string arrival_vehicle = "radio_meeting_arrival_vehicle";
 const std::string arrival_position = "radio_meeting_arrival_position";
 constexpr int hiding_radius = 3;
 constexpr int preferred_hiding_distance = 2;
+// Zombies just across the edge of an overmap tile can reach the same approach.
+constexpr int crowd_edge_distance = 6;
+// Four road tiles' worth of travel cost per city tile. City destinations and
+// necessary crossings are still reachable.
+constexpr int radio_city_penalty = 96;
 constexpr time_duration travel_window = 6_hours;
 constexpr time_duration meeting_wait = 2_hours;
+
+using omt_set = std::unordered_set<tripoint_abs_omt>;
+
+enum class route_policy { ordinary, outbound_camp };
+
+bool surface_city_tile( const tripoint_abs_omt &tile )
+{
+    if( tile.z() != 0 ) {
+        return false;
+    }
+    const auto region = overmap_buffer.get_existing_om_global( tile );
+    return region.om && region.om->is_in_city( region.local );
+}
+
+struct local_camp_threats {
+    omt_set occupied;
+    omt_set approaches;
+};
+
+local_camp_threats read_local_camp_threats( const npc &who )
+{
+    local_camp_threats result;
+    const map &here = get_map();
+    if( !who.is_active() || who.is_dead_state() || who.in_sleep_state() || who.is_blind() ||
+        who.has_effect( efftype_id( "no_sight" ) ) || who.has_effect( efftype_id( "narcosis" ) ) ||
+        !here.inbounds( who.pos_abs() ) ) {
+        return result;
+    }
+
+    std::unordered_map<tripoint_abs_omt, int> occupants;
+    std::unordered_map<tripoint_abs_omt, int> nearby;
+    for( const monster &critter : g->all_monsters() ) {
+        if( critter.is_dead_state() || critter.is_hallucination() ||
+            critter.attitude_to( who ) != Creature::Attitude::HOSTILE ||
+            !scout_observation::sees_loaded_creature( who, critter, here ) ) {
+            continue;
+        }
+        const tripoint_abs_ms pos = critter.pos_abs();
+        if( ++occupants[critter.pos_abs_omt()] == HORDE_VISIBILITY_SIZE ) {
+            result.occupied.insert( critter.pos_abs_omt() );
+        }
+        const tripoint_abs_omt northwest = project_to<coords::omt>(
+                pos + point( -crowd_edge_distance, -crowd_edge_distance ) );
+        const tripoint_abs_omt southeast = project_to<coords::omt>(
+                pos + point( crowd_edge_distance, crowd_edge_distance ) );
+        for( int y = northwest.y(); y <= southeast.y(); ++y ) {
+            for( int x = northwest.x(); x <= southeast.x(); ++x ) {
+                const tripoint_abs_omt tile( x, y, pos.z() );
+                if( ++nearby[tile] == HORDE_VISIBILITY_SIZE ) {
+                    result.approaches.insert( tile );
+                }
+            }
+        }
+    }
+    return result;
+}
 
 void remember_meeting_event( const mission &quest, const std::string &text )
 {
@@ -140,12 +205,21 @@ std::vector<tripoint_abs_omt> floor_leg( const npc &who, const tripoint_abs_omt 
 }
 
 std::vector<tripoint_abs_omt> safe_radio_route( const npc &who, const tripoint_abs_omt &source,
-        const tripoint_abs_omt &destination, int sight_points )
+        const tripoint_abs_omt &destination, int sight_points, const omt_set *local = nullptr,
+        route_policy policy = route_policy::ordinary )
 {
     const auto avoid = [&]( const tripoint_abs_omt &tile ) {
-        return tile != source && traveler_avoids( who, tile, sight_points );
+        return tile != source && ( ( local && local->count( tile ) ) ||
+                                   traveler_avoids( who, tile, sight_points ) );
     };
     const auto coarse_route = [&]( const tripoint_abs_omt &from, const tripoint_abs_omt &to ) {
+        if( policy == route_policy::outbound_camp ) {
+            auto bypass = overmap_buffer.get_travel_path( from, to, overmap_path_params::for_npc(),
+                          {}, avoid, radio_city_penalty ).points;
+            if( !bypass.empty() && bypass.size() <= radio_contacts::radio_range_omt + 1 ) {
+                return bypass;
+            }
+        }
         return overmap_buffer.get_travel_path( from, to, overmap_path_params::for_npc(), {}, avoid ).points;
     };
     auto route = coarse_route( source, destination );
@@ -243,7 +317,8 @@ void hold_camp_member( npc &who )
     who.set_mission( NPC_MISSION_GUARD );
 }
 
-bool follows_safe_radio_route( const npc &who, const tripoint_abs_omt &target, int sight_points )
+bool follows_safe_radio_route( const npc &who, const tripoint_abs_omt &target, int sight_points,
+                               const omt_set *local = nullptr )
 {
     const tripoint_abs_omt current = who.pos_abs_omt();
     if( current == target ) {
@@ -254,14 +329,15 @@ bool follows_safe_radio_route( const npc &who, const tripoint_abs_omt &target, i
         return tile != current;
     } );
     return who.goal == target && next != who.omt_path.rend() && square_dist( *next, current ) == 1 &&
-           !traveler_avoids( who, *next, sight_points );
+           ( !local || local->count( *next ) == 0 ) && !traveler_avoids( who, *next, sight_points );
 }
 
 using camp_members = std::vector<npc *>;
 using camp_routes = std::vector<std::vector<tripoint_abs_omt>>;
 
 std::optional<camp_routes> plan_camp_routes( const camp_members &actors,
-        const tripoint_abs_omt &destination, const std::optional<tripoint_abs_omt> &from = std::nullopt )
+        const tripoint_abs_omt &destination, const std::optional<tripoint_abs_omt> &from = std::nullopt,
+        route_policy policy = route_policy::outbound_camp )
 {
     camp_routes routes;
     for( const npc *who : actors ) {
@@ -271,7 +347,7 @@ std::optional<camp_routes> plan_camp_routes( const camp_members &actors,
             continue;
         }
         const int sight = scout_observation::overmap_sight_points( *who );
-        auto route = safe_radio_route( *who, origin, destination, sight );
+        auto route = safe_radio_route( *who, origin, destination, sight, nullptr, policy );
         if( route.empty() ) {
             return std::nullopt;
         }
@@ -293,17 +369,26 @@ void send_camp_members( const camp_members &actors, const tripoint_abs_omt &dest
     }
 }
 
-bool service_camp_route( npc &who, const tripoint_abs_omt &target )
+bool service_camp_route( npc &who, const tripoint_abs_omt &target,
+                         const omt_set *local = nullptr, route_policy policy = route_policy::ordinary )
 {
-    if( follows_safe_radio_route( who, target, scout_observation::overmap_sight_points( who ) ) ) {
+    const int sight = scout_observation::overmap_sight_points( who );
+    if( follows_safe_radio_route( who, target, sight, local ) ) {
         return true;
     }
-    if( auto routes = plan_camp_routes( { &who }, target ) ) {
-        send_camp_members( { &who }, target, std::move( *routes ) );
+    auto route = safe_radio_route( who, who.pos_abs_omt(), target, sight, local, policy );
+    if( !route.empty() ) {
+        route_traveler( who, target, std::move( route ) );
         return true;
     }
     hold_camp_member( who );
     return false;
+}
+
+bool service_outbound_camp_route( npc &who, const tripoint_abs_omt &target )
+{
+    const local_camp_threats threats = read_local_camp_threats( who );
+    return service_camp_route( who, target, &threats.approaches, route_policy::outbound_camp );
 }
 
 bool matches_mission_value( const npc &who, const std::string &key, int uid )
@@ -312,24 +397,26 @@ bool matches_mission_value( const npc &who, const std::string &key, int uid )
     return value && value->is_dbl() && value->dbl() == uid;
 }
 
-bool camp_horde_observed( const camp_members &actors, const tripoint_abs_omt &tile )
+bool camp_horde_observed( const camp_members &actors, const tripoint_abs_omt &tile,
+                         const omt_set &local_hordes )
 {
+    if( local_hordes.count( tile ) ) {
+        return true;
+    }
     return std::any_of( actors.begin(), actors.end(), [&]( const npc * who ) {
-        if( scout_observation::sees_overmap_horde( *who, tile,
-                scout_observation::overmap_sight_points( *who ) ) ) {
-            return true;
-        }
-        if( who->is_active() ) {
-            int seen = 0;
-            for( const monster &critter : g->all_monsters() ) {
-                if( critter.pos_abs_omt() == tile && critter.attitude_to( *who ) == Creature::Attitude::HOSTILE &&
-                    who->sees( get_map(), critter ) && ++seen >= HORDE_VISIBILITY_SIZE ) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return scout_observation::sees_overmap_horde( *who, tile,
+                scout_observation::overmap_sight_points( *who ) );
     } );
+}
+
+omt_set occupied_camp_horde_tiles( const camp_members &actors )
+{
+    omt_set occupied;
+    for( const npc *who : actors ) {
+        local_camp_threats threats = read_local_camp_threats( *who );
+        occupied.merge( threats.occupied );
+    }
+    return occupied;
 }
 
 struct hiding_plan {
@@ -339,7 +426,8 @@ struct hiding_plan {
 
 std::optional<hiding_plan> choose_hiding_spot( const camp_members &crew,
         const tripoint_abs_omt &meeting, const std::optional<tripoint_abs_omt> &start,
-        const tripoint_abs_omt &excluded = tripoint_abs_omt::invalid )
+        const tripoint_abs_omt &excluded = tripoint_abs_omt::invalid,
+        route_policy policy = route_policy::outbound_camp )
 {
     struct candidate {
         tripoint_abs_omt tile;
@@ -369,11 +457,13 @@ std::optional<hiding_plan> choose_hiding_spot( const camp_members &crew,
         return std::make_tuple( -lhs.concealment, lhs.distance_preference, lhs.tiebreak ) <
                std::make_tuple( -rhs.concealment, rhs.distance_preference, rhs.tiebreak );
     } );
+    const omt_set local_hordes = occupied_camp_horde_tiles( crew );
     for( const candidate &option : candidates ) {
-        if( !overmap_buffer.is_safe( option.tile ) || camp_horde_observed( crew, option.tile ) ) {
+        if( !overmap_buffer.is_safe( option.tile ) ||
+            camp_horde_observed( crew, option.tile, local_hordes ) ) {
             continue;
         }
-        if( auto routes = plan_camp_routes( crew, option.tile, start ) ) {
+        if( auto routes = plan_camp_routes( crew, option.tile, start, policy ) ) {
             return hiding_plan{ option.tile, std::move( *routes ) };
         }
     }
@@ -426,26 +516,44 @@ std::optional<camp_departure> prepare_camp_departure( bandit_live_world::site_re
         return std::nullopt;
     }
 
-    tripoint_abs_omt split_tile = speaker.pos_abs_omt();
-    for( const tripoint_abs_omt &tile : speaker_route ) {
-        if( tile.z() == 0 && square_dist( meeting.xy(), tile.xy() ) == preferred_hiding_distance ) {
-            split_tile = tile;
-            break;
+    const auto plan_departure = [&]( const std::vector<tripoint_abs_omt> &route,
+    route_policy policy ) -> std::optional<camp_departure> {
+        tripoint_abs_omt split_tile = speaker.pos_abs_omt();
+        for( const tripoint_abs_omt &tile : route ) {
+            if( tile.z() == 0 && square_dist( meeting.xy(), tile.xy() ) == preferred_hiding_distance ) {
+                split_tile = tile;
+                break;
+            }
+        }
+        auto routes = plan_camp_routes( actors, split_tile, std::nullopt, policy );
+        const camp_members crew( actors.begin() + 1, actors.end() );
+        auto hiding = choose_hiding_spot( crew, meeting, split_tile, tripoint_abs_omt::invalid, policy );
+        if( !routes || !hiding || !plan_camp_routes( { &speaker }, meeting, split_tile, policy ) ) {
+            return std::nullopt;
+        }
+        bandit_live_world::radio_camp_outing outing;
+        outing.split_tile = split_tile;
+        outing.hiding_tile = hiding->tile;
+        for( const npc *who : actors ) {
+            outing.members.push_back( who->getID() );
+        }
+        return camp_departure{ actors, std::move( *routes ), std::move( outing ) };
+    };
+
+    const bool crosses_city = std::any_of( speaker_route.begin(), speaker_route.end(), surface_city_tile );
+    if( crosses_city ) {
+        const auto preferred = safe_radio_route( speaker, speaker.pos_abs_omt(), meeting, -1,
+                               nullptr, route_policy::outbound_camp );
+        if( !preferred.empty() && preferred != speaker_route ) {
+            if( auto departure = plan_departure( preferred, route_policy::outbound_camp ) ) {
+                return departure;
+            }
         }
     }
-    auto routes = plan_camp_routes( actors, split_tile );
-    camp_members crew( actors.begin() + 1, actors.end() );
-    auto hiding = choose_hiding_spot( crew, meeting, split_tile );
-    if( !routes || !hiding || !plan_camp_routes( { &speaker }, meeting, split_tile ) ) {
-        return std::nullopt;
+    if( auto departure = plan_departure( speaker_route, route_policy::outbound_camp ) ) {
+        return departure;
     }
-    bandit_live_world::radio_camp_outing outing;
-    outing.split_tile = split_tile;
-    outing.hiding_tile = hiding->tile;
-    for( npc *who : actors ) {
-        outing.members.push_back( who->getID() );
-    }
-    return camp_departure{ std::move( actors ), std::move( *routes ), std::move( outing ) };
+    return plan_departure( speaker_route, route_policy::ordinary );
 }
 
 bool camp_can_eventually_dispatch( const bandit_live_world::site_record &site )
@@ -1213,7 +1321,10 @@ bool radio_meeting::bandit_under_cover( const Character &player, const npc &who 
             outing.members.end() ) {
             return false;
         }
-        if( !outing.split || who.getID() == quest->get_npc_id() ||
+        // Keep the split crew neutral to the caller until a hail or an attack
+        // starts the encounter. Native NPC turns run before the hail check.
+        if( !camp_combat_active( outing.mission_uid ) || !outing.split ||
+            who.getID() == quest->get_npc_id() ||
             bandit_live_world::profile_for_site_kind( site.site_kind ) ==
             bandit_live_world::hostile_site_profile::camp_style ) {
             return true;
@@ -1377,6 +1488,20 @@ bool radio_meeting::camp_combat_active( int mission_uid )
 {
     const auto *result = get_globals().maybe_get_global_value( bandit_robbery_result_key( mission_uid ) );
     return result && result->is_str() && result->str() == "fight";
+}
+
+bool radio_meeting::camp_member_fighting( const Character &player, const npc &who )
+{
+    if( !player.is_avatar() || who.get_attitude() != NPCATT_KILL ) {
+        return false;
+    }
+    const auto *order = who.maybe_get_value( camp_order );
+    if( !order || !order->is_dbl() ) {
+        return false;
+    }
+    const int uid = static_cast<int>( order->dbl() );
+    const mission *quest = mission::find( uid, true );
+    return quest && quest->get_assigned_player_id() == player.getID() && camp_combat_active( uid );
 }
 
 bool radio_meeting::camp_member_leaving( const Character &player, const npc &who )
@@ -1584,6 +1709,9 @@ void radio_meeting::service_camp_combat( avatar &player )
         }
         auto &outing = *site.radio_outing;
         const int uid = outing.mission_uid;
+        if( !camp_combat_active( uid ) ) {
+            continue;
+        }
         mission *quest = mission::find( uid, true );
         if( !quest || quest->get_assigned_player_id() != player.getID() ) {
             continue;
@@ -1595,32 +1723,6 @@ void radio_meeting::service_camp_combat( avatar &player )
             return locally_observed( who ) && !who.in_sleep_state() && who.sees( here, player );
         };
         npc *speaker = g->find_npc( outing.members.front() );
-        if( !camp_combat_active( uid ) ) {
-            if( bandit_live_world::profile_for_site_kind( site.site_kind ) ==
-                bandit_live_world::hostile_site_profile::camp_style ) {
-                continue;
-            }
-            const int deadline = outing.departure_turn >= 0 ? outing.departure_turn :
-                                 outing.arrival_deadline_turn;
-            if( !outing.split || ( deadline >= 0 && now >= deadline ) ) {
-                continue;
-            }
-            static const efftype_id running_away( "npc_run_away" );
-            for( auto id = std::next( outing.members.begin() ); id != outing.members.end(); ++id ) {
-                npc *lookout = g->find_npc( *id );
-                if( lookout && !lookout->is_dead_state() && !camp_member_fleeing( *lookout ) &&
-                    matches_mission_value( *lookout, camp_order, uid ) &&
-                    !lookout->has_effect( running_away ) && sees_player( *lookout ) ) {
-                    begin_camp_combat( *quest );
-                    engage_camp_member( *lookout, *quest );
-                    break;
-                }
-            }
-            if( !camp_combat_active( uid ) ) {
-                continue;
-            }
-        }
-
         camp_members local_members;
         camp_members visible_fighters;
         bool contact = false;
@@ -1775,6 +1877,16 @@ void radio_meeting::close_in_for_robbery( npc &lookout, const avatar &player )
     approach_radio_contact( lookout, player.pos_bub( get_map() ) );
 }
 
+static bool is_cannibal_camp_member( const npc &speaker )
+{
+    const auto &sites = overmap_buffer.global_state.bandit_live_world.sites;
+    return std::any_of( sites.begin(), sites.end(), [&]( const bandit_live_world::site_record &site ) {
+        return !site.retired_empty_site && site.find_member( speaker.getID() ) &&
+               bandit_live_world::profile_for_site_kind( site.site_kind ) ==
+               bandit_live_world::hostile_site_profile::cannibal_camp;
+    } );
+}
+
 static mission *pending_handoff( const avatar &player, const npc &speaker )
 {
     if( speaker.is_dead_state() || speaker.is_hallucination() || speaker.is_enemy() ||
@@ -1792,11 +1904,10 @@ static mission *pending_handoff( const avatar &player, const npc &speaker )
     if( agreement == missions.end() ) {
         return nullptr;
     }
-    // A cannibal's physical encounter is an ambush, with no delivery owed.
-    for( const auto &site : overmap_buffer.global_state.bandit_live_world.sites ) {
-        if( !site.retired_empty_site && site.find_member( speaker.getID() ) &&
-            bandit_live_world::profile_for_site_kind( site.site_kind ) ==
-            bandit_live_world::hostile_site_profile::cannibal_camp ) {
+    if( is_cannibal_camp_member( speaker ) ) {
+        const auto *outing = split_camp_outing( player, speaker );
+        if( !outing || outing->mission_uid != ( *agreement )->get_id() ||
+            radio_meeting::camp_combat_active( outing->mission_uid ) ) {
             return nullptr;
         }
     }
@@ -1915,6 +2026,79 @@ bool radio_meeting::has_camp_order( const npc &who )
                std::find( site.radio_outing->members.begin(), site.radio_outing->members.end(),
                           who.getID() ) != site.radio_outing->members.end();
     } );
+}
+
+bool radio_meeting::detour_outbound_camp_step( npc &who )
+{
+    const auto *order = who.maybe_get_value( camp_order );
+    if( !order || !order->is_dbl() || who.is_player_ally() || who.omt_path.empty() ) {
+        return false;
+    }
+    const auto next = std::find_if( who.path.begin(), who.path.end(), [&]( const tripoint_bub_ms &step ) {
+        return step != who.pos_bub();
+    } );
+    if( next == who.path.end() ) {
+        return false;
+    }
+    const map &here = get_map();
+    const tripoint_abs_omt origin = who.pos_abs_omt();
+    const tripoint_abs_omt landing = project_to<coords::omt>( here.get_abs( *next ) );
+    if( landing == origin || landing.z() != origin.z() ) {
+        return false;
+    }
+    const int uid = static_cast<int>( order->dbl() );
+    const mission *quest = mission::find( uid, true );
+    if( !quest || !quest->in_progress() || camp_combat_active( uid ) ) {
+        return false;
+    }
+    const auto &sites = overmap_buffer.global_state.bandit_live_world.sites;
+    const auto site = std::find_if( sites.begin(), sites.end(), [&]( const auto & camp ) {
+        return camp.radio_outing && camp.radio_outing->mission_uid == uid;
+    } );
+    if( site == sites.end() || site->radio_outing->returning ) {
+        return false;
+    }
+    const auto speaker = overmap_buffer.find_npc( quest->get_npc_id() );
+    if( !speaker || bandit_regrouping( *speaker, uid ) ) {
+        return false;
+    }
+    auto threats = read_local_camp_threats( who );
+    const bool crowd_in_way = threats.approaches.count( landing ) > 0;
+    const tripoint_bub_ms endpoint = who.path.back();
+    const tripoint_abs_omt endpoint_omt = project_to<coords::omt>( here.get_abs( endpoint ) );
+    const bool city_shortcut = surface_city_tile( landing ) && !surface_city_tile( origin ) &&
+                               !surface_city_tile( who.omt_path.back() ) && !surface_city_tile( endpoint_omt );
+    if( !crowd_in_way && !city_shortcut ) {
+        return false;
+    }
+
+    // A diagonal coarse leg can cut a corner. Try the same waypoint using the
+    // actual walking path around the crowd or city.
+    if( threats.approaches.count( endpoint_omt ) == 0 ) {
+        const auto native_avoid = who.get_path_avoid();
+        auto route = here.route( who.pos_bub(), pathfinding_target::point( endpoint ),
+                                 who.get_pathfinding_settings(), [&]( const tripoint_bub_ms &point ) {
+            const tripoint_abs_omt tile = project_to<coords::omt>( here.get_abs( point ) );
+            return ( tile != origin && ( threats.approaches.count( tile ) ||
+                                         ( city_shortcut && surface_city_tile( tile ) ) ) ) ||
+                   native_avoid( point );
+        } );
+        if( !route.empty() ) {
+            who.path = std::move( route );
+            return true;
+        }
+    }
+    // City avoidance is a preference. A necessary local crossing remains usable.
+    if( !crowd_in_way ) {
+        return false;
+    }
+
+    // The old physical leg cannot avoid the crowd. Exclude its waypoint so a
+    // coarse replan will not immediately issue the same leg.
+    threats.approaches.insert( who.omt_path.back() );
+    const tripoint_abs_omt destination = who.goal;
+    service_camp_route( who, destination, &threats.approaches, route_policy::outbound_camp );
+    return true;
 }
 
 bool radio_meeting::move_between_floors( npc &who, int funded_moves )
@@ -2187,7 +2371,7 @@ void radio_meeting::service_camp_outings()
         const tripoint_abs_omt destination = meeting->waiting_tile;
         if( !outing.split ) {
             for( npc *who : actors ) {
-                service_camp_route( *who, outing.split_tile );
+                service_outbound_camp_route( *who, outing.split_tile );
             }
             if( !std::all_of( actors.begin(), actors.end(), [&]( const npc * who ) {
             return who->pos_abs_omt() == outing.split_tile;
@@ -2197,7 +2381,7 @@ void radio_meeting::service_camp_outings()
             auto speaker_route = plan_camp_routes( { speaker }, destination );
             auto hiding_route = crew.empty() ? std::optional<camp_routes>( std::in_place ) : std::nullopt;
             if( !crew.empty() && overmap_buffer.is_safe( outing.hiding_tile ) &&
-                !camp_horde_observed( crew, outing.hiding_tile ) ) {
+                !camp_horde_observed( crew, outing.hiding_tile, occupied_camp_horde_tiles( crew ) ) ) {
                 hiding_route = plan_camp_routes( crew, outing.hiding_tile );
             }
             if( !hiding_route ) {
@@ -2215,15 +2399,16 @@ void radio_meeting::service_camp_outings()
             continue;
         }
         if( outing.departure_turn < 0 ) {
-            service_camp_route( *speaker, destination );
+            service_outbound_camp_route( *speaker, destination );
         }
         if( crew.empty() ) {
             continue;
         }
+        const omt_set local_hordes = occupied_camp_horde_tiles( crew );
         const bool hide_safe = overmap_buffer.is_safe( outing.hiding_tile ) &&
-                               !camp_horde_observed( crew, outing.hiding_tile );
+                               !camp_horde_observed( crew, outing.hiding_tile, local_hordes );
         if( hide_safe && std::all_of( crew.begin(), crew.end(), [&]( npc *who ) {
-        return service_camp_route( *who, outing.hiding_tile );
+        return service_outbound_camp_route( *who, outing.hiding_tile );
         } ) ) {
             continue;
         }

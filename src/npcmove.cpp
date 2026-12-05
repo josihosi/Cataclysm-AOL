@@ -2337,6 +2337,11 @@ void npc::assess_danger()
             if( camp_patrol_response ) {
                 priority = std::max( priority, foe_threat );
             }
+            if( foe.is_avatar() && radio_meeting::camp_member_fighting( foe, *this ) ) {
+                // A crew that committed to Fight still targets a visible, reachable victim
+                // when distance and low threat would otherwise drop them from combat.
+                priority = std::max( priority, NPC_DANGER_VERY_LOW );
+            }
             if( avatar_assessment_trace.valid && foe.is_avatar() ) {
                 avatar_assessment_trace.priority = priority;
                 avatar_assessment_trace.incumbent_priority = highest_priority;
@@ -2741,7 +2746,8 @@ void npc::regen_ai_cache()
     if( !is_player_ally() && !is_stationary( true ) ) {
         Character &player_character = get_player_character();
         for( ::mission *miss : chatbin.missions_assigned ) {
-            if( miss->is_complete( getID() ) &&
+            // Radio meetings have their own greeting, reveal, and departure.
+            if( !miss->get_radio_meeting() && miss->is_complete( getID() ) &&
                 !radio_meeting::camp_member_leaving( player_character, *this ) ) {
                 // unless the player found an item and already told the NPC he wanted to
                 // keep it
@@ -8795,7 +8801,11 @@ void npc::go_to_omt_destination( const std::function<bool(
         return;
     }
     if( prepare_omt_destination_path( path_validator ) ) {
-        move_to_next();
+        if( radio_meeting::detour_outbound_camp_step( *this ) ) {
+            move_pause();
+        } else {
+            move_to_next();
+        }
         return;
     }
     if( !omt_path.empty() ) {

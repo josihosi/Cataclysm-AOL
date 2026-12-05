@@ -2745,6 +2745,16 @@ pf::simple_path<tripoint_abs_omt> overmapbuffer::get_travel_path(
     const std::unordered_set<tripoint_abs_omt> &excluded_omts,
     const std::function<bool( const tripoint_abs_omt & )> &additional_avoid )
 {
+    return get_travel_path( src, dest, params, excluded_omts, additional_avoid, 0 );
+}
+
+pf::simple_path<tripoint_abs_omt> overmapbuffer::get_travel_path(
+    const tripoint_abs_omt &src, const tripoint_abs_omt &dest,
+    const overmap_path_params &params,
+    const std::unordered_set<tripoint_abs_omt> &excluded_omts,
+    const std::function<bool( const tripoint_abs_omt & )> &additional_avoid,
+    int surface_city_penalty )
+{
     if( src.is_invalid() || dest.is_invalid() ) {
         return {};
     }
@@ -2759,6 +2769,12 @@ pf::simple_path<tripoint_abs_omt> overmapbuffer::get_travel_path(
                 cur_cost = 0;
             } else {
                 return pf::omt_score::rejected;
+            }
+        }
+        if( surface_city_penalty > 0 && pos.z() == 0 && pos != src ) {
+            const auto city_region = get_existing_om_global( pos );
+            if( city_region.om && city_region.om->is_in_city( city_region.local ) ) {
+                cur_cost += surface_city_penalty;
             }
         }
         return pf::omt_score( cur_cost, is_ramp( pos ) );
