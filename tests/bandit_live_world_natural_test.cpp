@@ -2241,6 +2241,18 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
         choose_robbery_response( "shakedown.fight" );
         radio_meeting::service_camp_combat( player );
         CHECK( speaker->get_attitude() == NPCATT_KILL );
+        REQUIRE( quest->is_complete( speaker->getID() ) );
+        REQUIRE( std::find( speaker->chatbin.missions_assigned.begin(),
+                            speaker->chatbin.missions_assigned.end(), quest ) !=
+                 speaker->chatbin.missions_assigned.end() );
+        REQUIRE( speaker->sees( here, player ) );
+        REQUIRE_FALSE( speaker->is_stationary( true ) );
+        speaker->regen_ai_cache();
+        CHECK( speaker->get_attitude() == NPCATT_KILL );
+        speaker->set_moves( to_moves<int>( 1_seconds ) );
+        speaker->move();
+        CHECK( speaker->get_moves() < to_moves<int>( 1_seconds ) );
+        CHECK( speaker->get_attitude() == NPCATT_KILL );
         CHECK( first->get_attitude() == NPCATT_KILL );
         CHECK_FALSE( second->is_enemy() );
         CHECK( player.is_armed() );

@@ -2736,9 +2736,9 @@ void npc::regen_ai_cache()
                ai_cache.danger_assessment > NPC_DANGER_VERY_LOW ) {
         warn_about( "general_danger" );
     }
-    // Non-allied NPCs with a completed mission should move to the player,
-    // unless they are already leaving a settled radio encounter.
-    if( !is_player_ally() && !is_stationary( true ) ) {
+    // Hostility and flight take precedence over reporting a completed mission.
+    // Peaceful non-allies can still approach unless leaving a settled encounter.
+    if( !is_player_ally() && !is_enemy() && !is_stationary( true ) ) {
         Character &player_character = get_player_character();
         for( ::mission *miss : chatbin.missions_assigned ) {
             if( miss->is_complete( getID() ) &&
