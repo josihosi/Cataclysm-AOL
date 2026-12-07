@@ -28,6 +28,8 @@ struct term {
     int water_ml = 0;
     int food_kcal = 0;
     std::string wording;
+    // Approved count-based substitutes. Empty preserves ordinary and legacy terms.
+    std::vector<itype_id> accepted_items;
 
     void serialize( JsonOut &json ) const;
     void deserialize( const JsonObject &json );

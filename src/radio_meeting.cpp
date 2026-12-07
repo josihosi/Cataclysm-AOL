@@ -63,6 +63,9 @@ const mission_type_id mission_radio_meeting( "MISSION_RADIO_MEETING" );
 const itype_id clean_water( "water_clean" );
 const itype_id spring_water( "water_spring" );
 const itype_id mineral_water( "water_mineral" );
+const itype_id pemmican( "pemmican" );
+const itype_id pemmican_veggy( "pemmican_veggy" );
+const itype_id pemmican_meat( "pemmican_meat" );
 
 const std::string order_mission = "radio_meeting_travel_mission";
 const std::string order_origin = "radio_meeting_travel_origin";
@@ -711,6 +714,11 @@ int credit_per_portion( const radio_meeting::term &line, const item &goods, cons
         }
         return default_character_compute_effective_nutrients( goods ).kcal();
     }
+    if( !line.accepted_items.empty() ) {
+        return std::find( line.accepted_items.begin(), line.accepted_items.end(), goods.typeId() ) !=
+               line.accepted_items.end() && goods.is_food() && !goods.rotten() &&
+               speaker.can_eat( goods ).success() ? 1 : 0;
+    }
     return goods.typeId() == line.item ? 1 : 0;
 }
 
@@ -767,11 +775,13 @@ std::vector<int> allocate_handoff_goods( avatar &player, const npc &speaker,
     }
 
     std::vector<int> credited( goods.size(), 0 );
-    // Reserve exact items before crediting interchangeable food and water.
-    for( const bool pooled : { false, true } ) {
+    // Reserve exact items, then named substitutes, then generic food and water.
+    for( int priority = 0; priority < 3; ++priority ) {
         for( std::size_t i = 0; i < goods.size(); ++i ) {
             const radio_meeting::term &line = goods[i];
-            if( pooled != ( line.food_kcal > 0 || line.water_ml > 0 ) ) {
+            const int line_priority = line.food_kcal > 0 || line.water_ml > 0 ? 2 :
+                                      line.accepted_items.size() > 1 ? 1 : 0;
+            if( priority != line_priority ) {
                 continue;
             }
             const int wanted = requested_quantity( line );
@@ -1024,6 +1034,23 @@ std::optional<int> parse_amount( std::string_view text, int decimal_places )
     return amount > 0 ? std::optional<int>( amount ) : std::nullopt;
 }
 
+std::vector<itype_id> named_pemmican_choices( std::string_view name )
+{
+    if( name == "pemmican" || name == "pieces pemmican" || name == "pieces of pemmican" ) {
+        return { pemmican, pemmican_veggy };
+    }
+    if( name == "regular pemmican" ) {
+        return { pemmican };
+    }
+    if( name == "vegetarian pemmican" || name == "veggie pemmican" || name == "pemmican veggy" ) {
+        return { pemmican_veggy };
+    }
+    if( name == "pemmican (meat only)" || name == "pemmican meat" || name == "meat only pemmican" ) {
+        return { pemmican_meat };
+    }
+    return {};
+}
+
 std::optional<radio_meeting::term> parse_term( std::string_view wording )
 {
     const size_t space = wording.find_first_of( " \t" );
@@ -1050,6 +1077,20 @@ std::optional<radio_meeting::term> parse_term( std::string_view wording )
             break;
         }
     }
+    if( auto choices = named_pemmican_choices( name ); !choices.empty() ) {
+        const auto amount = parse_amount( number, 0 );
+        if( !amount || explicit_unit ) {
+            return std::nullopt;
+        }
+        choices.erase( std::remove_if( choices.begin(), choices.end(), []( const itype_id &id ) {
+            return !id.is_valid() || item_is_blacklisted( id );
+        } ), choices.end() );
+        if( choices.empty() ) {
+            return std::nullopt;
+        }
+        const itype_id primary = choices.front();
+        return radio_meeting::term{ primary, *amount, 0, 0, std::string( wording ), std::move( choices ) };
+    }
     const auto id = resolve_item( std::string( name ) );
     if( !id ) {
         return std::nullopt;
@@ -1062,10 +1103,13 @@ std::optional<radio_meeting::term> parse_term( std::string_view wording )
     if( !amount ) {
         return std::nullopt;
     }
-    radio_meeting::term result{ *id, *amount, 0, 0, std::string( wording ) };
+    radio_meeting::term result{ *id, *amount, 0, 0, std::string( wording ), {} };
     if( water ) {
         result.amount = 0;
         result.water_ml = *amount;
+    } else if( *id == pemmican || *id == pemmican_veggy || *id == pemmican_meat ) {
+        // A fuzzy match for a named variant must not turn it into generic calories.
+        result.accepted_items = { *id };
     } else {
         const item reference( *id, calendar::turn );
         if( reference.is_food() ) {
@@ -1156,6 +1200,11 @@ std::string radio_meeting::offer::describe_goods() const
                                    line.water_ml / 1000, line.wording ) :
                     string_format( _( "Bring %d mL of drinking water (requested: %s)." ),
                                    line.water_ml, line.wording );
+        } else if( line.accepted_items.size() > 1 ) {
+            text += string_format( _( "Bring %d pemmican (regular or vegetarian, any mix)." ),
+                                   line.amount );
+        } else if( !line.accepted_items.empty() ) {
+            text += string_format( _( "Bring the requested item: %s." ), line.wording );
         } else if( line.food_kcal ) {
             text += string_format( _( "Bring at least %d kcal of edible food (requested: %s)." ),
                                    line.food_kcal, line.wording );
@@ -1213,6 +1262,9 @@ void radio_meeting::term::serialize( JsonOut &json ) const
     json.member( "amount", amount );
     json.member( "water_ml", water_ml );
     json.member( "food_kcal", food_kcal );
+    if( !accepted_items.empty() ) {
+        json.member( "accepted_items", accepted_items );
+    }
     json.member( "wording", wording );
     json.end_object();
 }
@@ -1223,6 +1275,8 @@ void radio_meeting::term::deserialize( const JsonObject &json )
     json.read( "amount", amount );
     json.read( "water_ml", water_ml );
     json.read( "food_kcal", food_kcal );
+    accepted_items.clear();
+    json.read( "accepted_items", accepted_items );
     json.read( "wording", wording );
 }
 
@@ -1936,12 +1990,28 @@ std::optional<radio_meeting::handoff_greeting> radio_meeting::greet_handoff(
         return handoff_greeting{ random_entry( company_greetings ).translated(),
                                  supplies_brought::none_promised };
     }
+    const bool named_pemmican = std::any_of( goods.begin(), goods.end(), []( const term &line ) {
+        return !line.accepted_items.empty();
+    } );
+    std::map<itype_id, int64_t> planned;
     const auto carried = allocate_handoff_goods( player, speaker, goods,
-    []( const item_location &, int portions ) {
+    [&]( const item_location &source, int portions ) {
+        if( named_pemmican ) {
+            const itype_id &id = source->typeId();
+            if( id == pemmican || id == pemmican_veggy || id == pemmican_meat ) {
+                planned[id] += portions;
+            }
+        }
         return portions;
     } );
-    return handoff_greeting{ random_entry( goods_greetings ).translated(),
-                             measure_handoff_goods( goods, carried ) };
+    std::string greeting = random_entry( goods_greetings ).translated();
+    for( const auto &[id, count] : planned ) {
+        const std::string name = id == pemmican ? _( "regular pemmican" ) :
+                                 id == pemmican_veggy ? _( "vegetarian pemmican" ) :
+                                 _( "meat-only pemmican" );
+        greeting += '\n' + string_format( _( "Ready to offer: %1$d × %2$s." ), count, name );
+    }
+    return handoff_greeting{ std::move( greeting ), measure_handoff_goods( goods, carried ) };
 }
 
 std::string radio_meeting::settle_handoff( avatar &player, npc &speaker, bool give_goods )
@@ -2533,7 +2603,8 @@ radio_meeting::acceptance radio_meeting::accept( avatar &player,
         const bool same_goods = std::equal( current.goods.begin(), current.goods.end(),
         proposal.goods.begin(), proposal.goods.end(), []( const term & lhs, const term & rhs ) {
             return lhs.item == rhs.item && lhs.amount == rhs.amount &&
-                   lhs.food_kcal == rhs.food_kcal && lhs.water_ml == rhs.water_ml;
+                   lhs.food_kcal == rhs.food_kcal && lhs.water_ml == rhs.water_ml &&
+                   lhs.accepted_items == rhs.accepted_items;
         } );
         const bool already_dispatched = camp && camp->radio_outing &&
                                         camp->radio_outing->mission_uid == existing->get_id();
