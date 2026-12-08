@@ -2416,6 +2416,7 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
 
 #if defined(TILES)
     if( scene != encounter::first_lookout && scene != encounter::second_lookout ) {
+        bool require_interrupted_wait = false;
         const auto expect_camp_window = [&]( bool demand, const auto &open_window ) {
             software_render_fixture renderer;
             REQUIRE( renderer.available() );
@@ -2427,6 +2428,9 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
                 REQUIRE( windows == 1 );
                 REQUIRE( frame.kind == ( demand ? "shakedown_demand" : "dialogue" ) );
                 if( demand ) {
+                    if( require_interrupted_wait ) {
+                        CHECK( player.activity.is_null() );
+                    }
                     CHECK( frame.payload.at( "opening" ) == ( cannibals ? "radio_cannibal_ambush" : "radio_robbery" ) );
                     CHECK( frame.payload.at( "payment_surface" ) == ( cannibals ? "none" : "surrender" ) );
                     REQUIRE( frame.valid_actions.size() == ( cannibals ? 1 : 2 ) );
@@ -2588,13 +2592,18 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
                 first->setpos( here, tripoint_bub_ms( 15, 12, 0 ), false );
                 here.build_map_cache( 0 );
                 REQUIRE( player.sees_without_clairvoyance( here, *first ) );
-                CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
+                const activity_id wait( "ACT_WAIT" );
+                player.assign_activity( wait_activity_actor( 5_minutes ) );
+                radio_meeting::service_camp_hail( player );
+                REQUIRE( player.activity.id() == wait );
                 first->set_moves( to_moves<int>( 1_seconds ) );
                 first->move_to( tripoint_bub_ms( 15, 13, 0 ) );
                 REQUIRE( first->pos_bub( here ) == tripoint_bub_ms( 15, 13, 0 ) );
+                require_interrupted_wait = true;
                 check_demand( [&]() {
                     radio_meeting::service_camp_hail( player );
                 } );
+                CHECK( player.activity.is_null() );
                 return;
             }
         }
