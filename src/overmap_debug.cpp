@@ -73,13 +73,15 @@ bool shows_random_traveler( const avatar &player, const npc &who )
 std::vector<shared_ptr_fast<npc>> npc_markers_for_view( const avatar &player,
         const tripoint_abs_omt &center, int viewport_radius, int sight_points )
 {
+    // Normal map visibility describes terrain, not nearby NPC positions.
+    if( !player.has_trait( super_clairvoyance ) ) {
+        return {};
+    }
     auto nearby = overmap_buffer.get_npcs_near_player( sight_points );
-    if( player.has_trait( super_clairvoyance ) ) {
-        for( const auto &who : overmap_buffer.get_npcs_near_omt( center, viewport_radius ) ) {
-            if( who->posz() == center.z() && shows_random_traveler( player, *who ) &&
-                std::find( nearby.begin(), nearby.end(), who ) == nearby.end() ) {
-                nearby.push_back( who );
-            }
+    for( const auto &who : overmap_buffer.get_npcs_near_omt( center, viewport_radius ) ) {
+        if( who->posz() == center.z() && shows_random_traveler( player, *who ) &&
+            std::find( nearby.begin(), nearby.end(), who ) == nearby.end() ) {
+            nearby.push_back( who );
         }
     }
     return nearby;
