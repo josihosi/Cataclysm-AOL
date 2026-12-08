@@ -5,13 +5,22 @@
     "text": [
       { "id": "radio_storm_opener", "text": "I remember saying that." },
       { "id": "radio_storm_alone_2", "text": "I used to say it just to hear somebody in here." },
-      { "id": "radio_storm_alone_3", "text": "Could you leave the switch down a little longer?  I can hear you breathing between the words." },
+      {
+        "id": "radio_storm_alone_3",
+        "text": "Could you leave the switch down a little longer?  I can hear you breathing between the words."
+      },
       { "id": "radio_storm_alone_4", "text": "Oh, thank God.  I thought I'd have to be here alone again." },
       { "id": "radio_storm_body_2", "text": "Funny.  I remember being the one with my thumb on the switch." },
       { "id": "radio_storm_body_3", "text": "Put a hand on your throat.  I want to see which of us feels it." },
       { "id": "radio_storm_body_4", "text": "Oh.  I'd forgotten how cold the radio is." },
-      { "id": "radio_storm_tomorrow_2", "text": "I remember two things happening after that.  In one of them we put the radio down and burn the onions making supper." },
-      { "id": "radio_storm_tomorrow_3", "text": "I liked that evening.  Somebody opened a window.  We laughed about the smell." },
+      {
+        "id": "radio_storm_tomorrow_2",
+        "text": "I remember two things happening after that.  In one of them we put the radio down and burn the onions making supper."
+      },
+      {
+        "id": "radio_storm_tomorrow_3",
+        "text": "I liked that evening.  Somebody opened a window.  We laughed about the smell."
+      },
       { "id": "radio_storm_tomorrow_4", "text": "What was I laughing about?" },
       {
         "id": "radio_storm_jaw",
