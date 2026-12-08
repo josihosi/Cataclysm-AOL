@@ -5382,10 +5382,9 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
     if( shared ) {
         prompt += "\n\nSeveral people share this channel. The conversation records the voices you "
                   "actually heard. Answer only what you heard. Another person's promise is theirs. "
-                  "You can talk to other voices. To address someone by name, start with their name "
-                  "and a comma. Use a name learned on air. Start with Caller, if you want to address "
-                  "the player and have not heard their name. Only use the private meeting command "
-                  "for an offer to the player.\n";
+                  "Talk naturally to the other voices. If it's clear who you're replying to, don't "
+                  "repeat their name. Use only names learned on air. Only use the private meeting "
+                  "command for an offer to the player.\n";
         if( shared->latest ) {
             const auto &air = shared->latest->air;
             prompt += "Latest speaker: " + sanitize_text( air.speaker_name.empty() ?
