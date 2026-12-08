@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <iterator>
 #include <map>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,6 +24,7 @@
 #include "imgui/imgui_internal.h"
 #include "imgui/imgui_stdlib.h"
 #include "input_context.h"
+#include "json.h"
 #include "migo_tower_native.h"
 #include "mission.h"
 #include "npc.h"
@@ -45,6 +49,22 @@ namespace
 constexpr int channel_columns = 4;
 constexpr int channels_per_column = radio_contacts::channel_count / channel_columns;
 constexpr std::size_t semantic_draft_max_bytes = 4096;
+
+const std::string &radio_floor_trace_run()
+{
+    static const std::string bound_run = []() -> std::string {
+        const char *opt_in = std::getenv( "OPENCLAW_HARNESS_RADIO_FLOOR_TRACE" );
+        const char *run = std::getenv( "OPENCLAW_HARNESS_RUN_ID" );
+        const char *semantic_run = std::getenv( "OPENCLAW_HARNESS_SEMANTIC_RUN_ID" );
+        const char *sink = std::getenv( "OPENCLAW_HARNESS_SEMANTIC_TRACE_PATH" );
+        if( opt_in && std::string_view( opt_in ) == "1" && run && *run && semantic_run &&
+            std::string_view( run ) == semantic_run && sink && *sink ) {
+            return run;
+        }
+        return {};
+    }();
+    return bound_run;
+}
 
 std::string transmission_key( int channel )
 {
@@ -180,6 +200,10 @@ class radio_chat : public cataimgui::window
                     continue;
                 }
                 if( semantic_scope && semantic_scope->consume_request() ) {
+                    if( std::exchange( publish_listen_release, false ) ) {
+                        // Bind the receipt to the release before the next floor visit.
+                        semantic_scope->publish( semantic_payload(), semantic_actions() );
+                    }
                     continue;
                 }
                 input_context &active_ctxt = draft_focused ? draft_ctxt : ctxt;
@@ -385,6 +409,8 @@ class radio_chat : public cataimgui::window
         std::vector<contact> humans;
         bool shared;
         radio_dialogue::floor_cursor floor;
+        std::size_t floor_trace_chat = 0;
+        std::size_t floor_trace_lap = 0;
         contact active_contact{};
         struct proposal {
             contact speaker;
@@ -404,6 +430,7 @@ class radio_chat : public cataimgui::window
         std::string draft;
         std::size_t draft_revision = 0;
         ImGuiID draft_widget_id = 0;
+        bool publish_listen_release = false;
         bool review_requested = false;
         bool recreate_chat_scope = false;
         std::vector<message> transcript;
@@ -428,6 +455,10 @@ class radio_chat : public cataimgui::window
 
         bool can_transmit() const {
             return !awaiting_reply() && !ending_due && ( floor.holds() || !shared );
+        }
+
+        bool can_listen() const {
+            return shared && !storm && can_transmit();
         }
 
         bool has_draft() const {
@@ -487,6 +518,11 @@ class radio_chat : public cataimgui::window
                 activate( footer_button::transmit );
                 return { true };
             }
+            if( request.action_id == "radio_chat.listen" && can_listen() ) {
+                activate( footer_button::listen );
+                publish_listen_release = true;
+                return { true };
+            }
             if( request.action_id == "radio_chat.map" && !ending_due ) {
                 // Open the ordinary footer outside transport dispatch so the
                 // overmap owns input and chat can recreate its surface on return.
@@ -516,6 +552,15 @@ class radio_chat : public cataimgui::window
                   awaiting_reply() ? "waiting_for_reply" :
                   human_no_reply ? "no_reply" : can_transmit() ? "ready" : "listening" }
             };
+            if( shared && !storm ) {
+                payload["shared_floor"] = floor.holds() ? "player" : "released";
+                payload["draft_bytes"] = std::to_string( draft.size() );
+                payload["draft_caret"] = std::to_string( caret );
+                payload["player_transmissions"] = std::to_string( std::count_if( transcript.begin(),
+                transcript.end(), []( const message &line ) {
+                    return line.from_player;
+                } ) );
+            }
             if( storm ) {
                 const std::string warning = radio_storm::warning( storm->transmissions.size() );
                 if( !warning.empty() ) {
@@ -543,6 +588,9 @@ class radio_chat : public cataimgui::window
                 { "radio_chat.review_offer", "", _( "Review meeting offer" ), can_review_offer() },
                 { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
             };
+            if( shared && !storm ) {
+                actions.push_back( { "radio_chat.listen", "", _( "Listen" ), can_listen() } );
+            }
             if( storm_is_warned() ) {
                 actions.push_back( { "radio_chat.transmit_again", "", _( "Transmit again" ), can_transmit() && has_draft() } );
             }
@@ -631,11 +679,57 @@ class radio_chat : public cataimgui::window
             scroll_to_latest = true;
         }
 
+        // The native diagnostic journal binds these rows to the harness run.
+        // Budget is process-wide so reopening or retuning cannot reset it.
+        void trace_floor( const char *event, std::optional<std::size_t> slot = std::nullopt,
+                          const std::string &key = {}, character_id speaker = {} ) {
+            const std::string &run = radio_floor_trace_run();
+            if( run.empty() ) {
+                return;
+            }
+            constexpr std::size_t record_limit = 128;
+            static std::size_t sequence = 0;
+            static std::size_t chats = 0;
+            if( sequence > record_limit ) {
+                return;
+            }
+            if( floor_trace_chat == 0 ) {
+                floor_trace_chat = ++chats;
+            }
+            const bool truncated = sequence == record_limit;
+            std::ostringstream stream;
+            JsonOut json( stream );
+            json.start_object();
+            json.member( "kind", "radio_floor" );
+            json.member( "run_id", run );
+            json.member( "event", truncated ? "truncated" : event );
+            json.member( "sequence", ++sequence );
+            json.member( "chat", floor_trace_chat );
+            json.member( "channel", frequency );
+            json.member( "game_turn", to_turn<int>( calendar::turn ) );
+            json.member( "lap", floor_trace_lap );
+            if( !truncated && slot ) {
+                json.member( "slot", *slot );
+                json.member( "contact", key );
+                if( speaker.is_valid() ) {
+                    json.member( "npc_id", speaker.get_value() );
+                }
+            }
+            if( !truncated && !slot ) {
+                json.member( "contacts", humans.size() );
+            }
+            json.end_object();
+            write_native_diagnostic_event( stream.str(), false );
+        }
+
         void advance_floor() {
+            const bool tracing = !radio_floor_trace_run().empty();
             if( floor.lap_ended( humans.size() ) ) {
+                trace_floor( "lap_end" );
                 humans = radio_contacts::nearby_humans( source )[frequency - 1];
                 floor.restart_lap();
                 if( humans.size() < 2 ) {
+                    trace_floor( "shared_end" );
                     shared = false;
                     human_contact = nullptr;
                     pending_offer.reset();
@@ -654,7 +748,16 @@ class radio_chat : public cataimgui::window
                     return;
                 }
             }
+            const std::size_t slot = floor.next_slot();
+            if( tracing && slot == 0 ) {
+                ++floor_trace_lap;
+                trace_floor( "lap_start" );
+            }
             const auto visit = floor.visit( one_in( 2 ) );
+            if( tracing ) {
+                trace_floor( visit ? "visit_selected" : "visit_silent", slot,
+                             slot == 0 ? "player" : contact_key( humans[slot - 1] ) );
+            }
             if( !visit ) {
                 return;
             }
@@ -668,6 +771,7 @@ class radio_chat : public cataimgui::window
             const std::string key = contact_key( candidate );
             npc *speaker = radio_contacts::find_speaker( candidate, source, frequency );
             if( !speaker ) {
+                trace_floor( "speaker_unavailable", slot, key );
                 return;
             }
             active_contact = candidate;
@@ -693,6 +797,7 @@ class radio_chat : public cataimgui::window
             last_spoke = radio_memory::last_spoke( key, frequency );
             human_reply = radio_dialogue::request_reply( *speaker, candidate, frequency, {},
                           last_spoke, context, entry.offer ? &*entry.offer : nullptr );
+            trace_floor( "reply_requested", slot, key, human_speaker );
         }
 
         void show_storm_reply( std::size_t stage ) {
@@ -736,6 +841,7 @@ class radio_chat : public cataimgui::window
                         floor.hold();
                     } else {
                         floor.release();
+                        trace_floor( "release_transmit" );
                     }
                 } else {
                     if( !storm_answered && ( !storm || !addressee.empty() ) ) {
@@ -841,7 +947,9 @@ class radio_chat : public cataimgui::window
                     callback_divider = transcript.size();
                 }
                 if( shared ) {
-                    publish_shared( contact_key( *human_contact ), reply_target, speech );
+                    const std::string key = contact_key( *human_contact );
+                    publish_shared( key, reply_target, speech );
+                    trace_floor( "reply_published", floor.next_slot() - 1, key, human_speaker );
                     return;
                 }
                 radio_memory::append( radio_memory::key_for( *human_contact, get_avatar().getID() ),
@@ -979,6 +1087,7 @@ class radio_chat : public cataimgui::window
                 }
                 if( shared ) {
                     floor.release();
+                    trace_floor( "release_listen" );
                 }
             } else if( button == footer_button::transmit ) {
                 if( storm_is_warned() ) {

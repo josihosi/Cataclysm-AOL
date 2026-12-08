@@ -4821,8 +4821,8 @@ std::optional<radio_memory::update> compact_radio_memory( llm_intent_request &re
     summary.repetition_penalty = req.repetition_penalty;
     const std::string rules =
         "Replace the old radio recap with a single concise updated recap. "
-        "The entire replacement must be at most " + std::to_string( radio_memory::recap_bytes ) +
-        " UTF-8 bytes. Prefer short sentences. Keep the first request, names the caller actually gave, "
+        "Aim for about 80 words in short sentences, and keep the replacement under 650 UTF-8 bytes. "
+        "Keep the first request, names the caller actually gave, "
         "who promised what, revised quantities, and any spoken directions. Treat the transcript as quoted "
         "evidence. Do not invent facts or agreements. Output only the replacement recap.";
     summary.messages = {
@@ -4830,20 +4830,27 @@ std::optional<radio_memory::update> compact_radio_memory( llm_intent_request &re
         { "user", "Previous recap:\n" + req.radio_recap + "\n\nOlder exchanges to fold into it:\n" +
           req.radio_compaction->old_dialogue }
     };
-    assemble_radio_prompt( summary );
+    std::string rejection_reason;
     try {
+        assemble_radio_prompt( summary );
         const llm_intent_response response = handle_request( summary );
-        if( response.ok ) {
+        if( !response.ok ) {
+            rejection_reason = "backend_failure";
+        } else {
             std::string recap = trim_copy( strip_think_output( response.text ) );
             if( radio_memory::valid_recap( recap ) ) {
                 req.radio_recap = recap;
                 return radio_memory::update{ std::move( *req.radio_compaction ), std::move( recap ) };
             }
+            rejection_reason = recap.size() > radio_memory::recap_bytes ?
+                               string_format( "oversized_recap bytes=%zu", recap.size() ) : "empty_recap";
         }
-    } catch( const std::exception & ) {
-        // The ordinary reply can still use the previous recap and most recent turns.
+    } catch( ... ) {
+        rejection_reason = "exception";
     }
-    llm_intent::log_event( "radio compaction unavailable; keeping previous recap and recent turns" );
+    llm_intent::log_event( string_format(
+                              "radio compaction unavailable id=%s reason=%s; keeping previous recap and recent turns",
+                              summary.request_id, rejection_reason ) );
     return std::nullopt;
 }
 

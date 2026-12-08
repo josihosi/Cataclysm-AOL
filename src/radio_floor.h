@@ -20,6 +20,10 @@ class floor_cursor
             return next > human_count;
         }
 
+        std::size_t next_slot() const {
+            return next;
+        }
+
         void restart_lap() {
             next = 0;
         }

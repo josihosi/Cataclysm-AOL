@@ -6,6 +6,7 @@
 #include "json_loader.h"
 #include "radio_floor.h"
 #include "radio_memory.h"
+#include "rng.h"
 
 TEST_CASE( "the shared radio floor rerolls silently and waits for the player", "[radio_floor]" )
 {
@@ -30,6 +31,43 @@ TEST_CASE( "the shared radio floor rerolls silently and waits for the player", "
     CHECK( floor.lap_ended( 2 ) );
     floor.restart_lap();
     CHECK( floor.visit( true ) == 0 );
+}
+
+TEST_CASE( "observing shared radio slots preserves floor decisions and random state",
+           "[radio_floor]" )
+{
+    const auto original_engine = rng_get_engine();
+    on_out_of_scope restore( [&]() {
+        rng_get_engine() = original_engine;
+    } );
+    radio_dialogue::floor_cursor ordinary;
+    radio_dialogue::floor_cursor observed;
+    auto ordinary_engine = original_engine;
+    auto observed_engine = original_engine;
+    constexpr std::size_t contact_count = 2;
+    for( std::size_t lap = 0; lap < 12; ++lap ) {
+        for( std::size_t slot = 0; slot <= contact_count; ++slot ) {
+            rng_get_engine() = ordinary_engine;
+            const auto expected = ordinary.visit( one_in( 2 ) );
+            ordinary_engine = rng_get_engine();
+            rng_get_engine() = observed_engine;
+            CHECK( observed.next_slot() == slot );
+            const auto actual = observed.visit( one_in( 2 ) );
+            observed_engine = rng_get_engine();
+            CHECK( actual == expected );
+            CHECK( observed.holds() == ordinary.holds() );
+            CHECK( observed_engine == ordinary_engine );
+            if( ordinary.holds() ) {
+                CHECK( observed.next_slot() == 1 );
+                ordinary.release();
+                observed.release();
+            }
+        }
+        REQUIRE( ordinary.lap_ended( contact_count ) );
+        REQUIRE( observed.lap_ended( contact_count ) );
+        ordinary.restart_lap();
+        observed.restart_lap();
+    }
 }
 
 TEST_CASE( "shared radio memory persists the audible speaker, recipient and names", "[radio_floor]" )
