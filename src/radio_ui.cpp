@@ -50,13 +50,20 @@ constexpr int channel_columns = 4;
 constexpr int channels_per_column = radio_contacts::channel_count / channel_columns;
 constexpr std::size_t semantic_draft_max_bytes = 4096;
 
-bool radio_floor_trace_enabled()
+const std::string &radio_floor_trace_run()
 {
-    static const bool enabled = [] {
+    static const std::string bound_run = []() -> std::string {
         const char *opt_in = std::getenv( "OPENCLAW_HARNESS_RADIO_FLOOR_TRACE" );
-        return opt_in && std::string_view( opt_in ) == "1";
+        const char *run = std::getenv( "OPENCLAW_HARNESS_RUN_ID" );
+        const char *semantic_run = std::getenv( "OPENCLAW_HARNESS_SEMANTIC_RUN_ID" );
+        const char *sink = std::getenv( "OPENCLAW_HARNESS_SEMANTIC_TRACE_PATH" );
+        if( opt_in && std::string_view( opt_in ) == "1" && run && *run && semantic_run &&
+            std::string_view( run ) == semantic_run && sink && *sink ) {
+            return run;
+        }
+        return {};
     }();
-    return enabled;
+    return bound_run;
 }
 
 std::string transmission_key( int channel )
@@ -676,7 +683,8 @@ class radio_chat : public cataimgui::window
         // Budget is process-wide so reopening or retuning cannot reset it.
         void trace_floor( const char *event, std::optional<std::size_t> slot = std::nullopt,
                           const std::string &key = {}, character_id speaker = {} ) {
-            if( !radio_floor_trace_enabled() ) {
+            const std::string &run = radio_floor_trace_run();
+            if( run.empty() ) {
                 return;
             }
             constexpr std::size_t record_limit = 128;
@@ -693,11 +701,12 @@ class radio_chat : public cataimgui::window
             JsonOut json( stream );
             json.start_object();
             json.member( "kind", "radio_floor" );
+            json.member( "run_id", run );
             json.member( "event", truncated ? "truncated" : event );
             json.member( "sequence", ++sequence );
             json.member( "chat", floor_trace_chat );
             json.member( "channel", frequency );
-            json.member( "turn", to_turn<int>( calendar::turn ) );
+            json.member( "game_turn", to_turn<int>( calendar::turn ) );
             json.member( "lap", floor_trace_lap );
             if( !truncated && slot ) {
                 json.member( "slot", *slot );
@@ -714,7 +723,7 @@ class radio_chat : public cataimgui::window
         }
 
         void advance_floor() {
-            const bool tracing = radio_floor_trace_enabled();
+            const bool tracing = !radio_floor_trace_run().empty();
             if( floor.lap_ended( humans.size() ) ) {
                 trace_floor( "lap_end" );
                 humans = radio_contacts::nearby_humans( source )[frequency - 1];
