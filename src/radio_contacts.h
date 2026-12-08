@@ -11,6 +11,7 @@
 
 #include "character_id.h"
 #include "coordinates.h"
+#include "type_id.h"
 
 class npc;
 
@@ -44,6 +45,11 @@ human_channels nearby_humans( const tripoint_abs_omt &center );
 int materialize_camp_members( const std::string &site_id, int count );
 npc *find_speaker( const human_contact &contact, const tripoint_abs_omt &center, int channel,
                    character_id current_speaker = {} );
+struct landmark_assessment {
+    const char *risk;
+    const char *reason;
+};
+landmark_assessment assess_landmark( const oter_id &terrain, bool in_city );
 struct sketch_place {
     point_abs_omt position;
     std::string name;

@@ -2601,7 +2601,12 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
         return {};
     }
     static const std::string meeting_instructions =
-        "Discuss meeting places in ordinary speech. Keep private map letters and coordinates off the air.\n\n"
+        "Discuss meeting places in ordinary speech. Keep private map letters and coordinates off the air.\n"
+        "Use high-risk landmarks as references, not as meeting spots. If there is no suitable "
+        "named place, suggest an open lower-risk tile 3 or 4 individual overmap tiles beyond the "
+        "landmark's edge, using the legend coordinates and the caller's direction if given. "
+        "If you know no safer alternative, ask for another location. "
+        "Keep any agreed supplies and wait for agreement before offering the new spot.\n\n"
         "If you're ready to make or update a meeting offer, append | propose_meeting to your spoken reply. "
         "Put nothing after the command. For ordinary conversation, return only your spoken reply.\n\n"
         "Examples:\n"
@@ -5354,10 +5359,10 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
     // TODO: If missing regions cut off useful landmarks, try generating only the overmap
     // regions intersecting the speaker's 40-OMT sketch on the first human radio transmission.
     // Measure the first-reply delay and keep scanning passive and the player's map unrevealed.
-    radio_contacts::overmap_sketch sketch = radio_contacts::familiar_overmap( speaker.pos_abs_omt() );
     const std::string player_line = shared ?
                                     ( shared->latest && shared->latest->from_player ? shared->latest->text : "" ) :
                                     utterance;
+    radio_contacts::overmap_sketch sketch = radio_contacts::familiar_overmap( speaker.pos_abs_omt() );
     std::string prompt = build_radio_prompt( speaker, contact.role, channel, player_line, sketch,
                          radio_memory::known_name( key, "player" ) );
     if( prompt.empty() ) {
@@ -5445,8 +5450,12 @@ std::future<radio_dialogue::reply> radio_dialogue::request_meeting( npc &speaker
         "Use the recent radio exchange and the map to write one private meeting offer.\n"
         "For a meeting at a landmark, return its letter. For any other spot, return its exact "
         "overmap-tile offset from @ in the same format as the legend (east/west first, north/south second). "
-        "For 'just north of' a place, choose a tile immediately beyond its northern edge. "
-        "Apply the same rule to the other sides. Use the landmark's bounds when shown.\n"
+        "Keep an explicitly agreed exact tile or stated distance. For a direction with no distance "
+        "(such as 'west of the sugar house'), choose a lower-risk tile 3 or 4 individual overmap tiles "
+        "beyond the landmark's edge in that direction. Use its bounds when shown. An open tile is "
+        "valid; it need not have a landmark letter. "
+        "'Just west of' means one tile past the edge if that tile is suitable. "
+        "Apply these rules in all directions. Use high-risk landmarks as references, not as meeting spots.\n"
         "Include any items and quantities the caller offered for this meeting. Use digits and no units. "
         "Use the latest quantities if the offer changed. Leave out goods for a meeting without goods. "
         "If goods are part of the offer but no quantity was agreed, return NEED_QUANTITY.\n"

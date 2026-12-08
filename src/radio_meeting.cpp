@@ -957,6 +957,12 @@ std::optional<itype_id> resolve_item( const std::string &words )
 {
     static const std::map<std::string, itype_id> aliases = {
         { "egg", itype_id( "egg_chicken" ) }, { "eggs", itype_id( "egg_chicken" ) },
+        // Regular and vegetarian pemmican share a name and a per-piece calorie value.
+        { "pemmican", pemmican }, { "pieces pemmican", pemmican },
+        { "pieces of pemmican", pemmican }, { "regular pemmican", pemmican },
+        { "vegetarian pemmican", pemmican_veggy }, { "veggie pemmican", pemmican_veggy },
+        { "pemmican veggy", pemmican_veggy }, { "pemmican (meat only)", pemmican_meat },
+        { "pemmican meat", pemmican_meat }, { "meat only pemmican", pemmican_meat },
         { "water", clean_water }, { "drinking water", clean_water },
         { "clean water", clean_water }, { "clean drinking water", clean_water },
         { "potable water", clean_water }, { "spring water", spring_water },
@@ -1034,23 +1040,6 @@ std::optional<int> parse_amount( std::string_view text, int decimal_places )
     return amount > 0 ? std::optional<int>( amount ) : std::nullopt;
 }
 
-std::vector<itype_id> named_pemmican_choices( std::string_view name )
-{
-    if( name == "pemmican" || name == "pieces pemmican" || name == "pieces of pemmican" ) {
-        return { pemmican, pemmican_veggy };
-    }
-    if( name == "regular pemmican" ) {
-        return { pemmican };
-    }
-    if( name == "vegetarian pemmican" || name == "veggie pemmican" || name == "pemmican veggy" ) {
-        return { pemmican_veggy };
-    }
-    if( name == "pemmican (meat only)" || name == "pemmican meat" || name == "meat only pemmican" ) {
-        return { pemmican_meat };
-    }
-    return {};
-}
-
 std::optional<radio_meeting::term> parse_term( std::string_view wording )
 {
     const size_t space = wording.find_first_of( " \t" );
@@ -1077,20 +1066,6 @@ std::optional<radio_meeting::term> parse_term( std::string_view wording )
             break;
         }
     }
-    if( auto choices = named_pemmican_choices( name ); !choices.empty() ) {
-        const auto amount = parse_amount( number, 0 );
-        if( !amount || explicit_unit ) {
-            return std::nullopt;
-        }
-        choices.erase( std::remove_if( choices.begin(), choices.end(), []( const itype_id &id ) {
-            return !id.is_valid() || item_is_blacklisted( id );
-        } ), choices.end() );
-        if( choices.empty() ) {
-            return std::nullopt;
-        }
-        const itype_id primary = choices.front();
-        return radio_meeting::term{ primary, *amount, 0, 0, std::string( wording ), std::move( choices ) };
-    }
     const auto id = resolve_item( std::string( name ) );
     if( !id ) {
         return std::nullopt;
@@ -1107,9 +1082,6 @@ std::optional<radio_meeting::term> parse_term( std::string_view wording )
     if( water ) {
         result.amount = 0;
         result.water_ml = *amount;
-    } else if( *id == pemmican || *id == pemmican_veggy || *id == pemmican_meat ) {
-        // A fuzzy match for a named variant must not turn it into generic calories.
-        result.accepted_items = { *id };
     } else {
         const item reference( *id, calendar::turn );
         if( reference.is_food() ) {
@@ -1136,6 +1108,7 @@ std::optional<std::vector<radio_meeting::term>> radio_meeting::parse_goods( std:
     if( fields.front() != ';' || fields.find_first_of( "|\r\n`" ) != std::string_view::npos ) {
         return std::nullopt;
     }
+    std::optional<std::size_t> food_line;
     do {
         fields.remove_prefix( 1 );
         const size_t next = fields.find( ';' );
@@ -1143,7 +1116,20 @@ std::optional<std::vector<radio_meeting::term>> radio_meeting::parse_goods( std:
         if( !line ) {
             return std::nullopt;
         }
-        result.push_back( std::move( *line ) );
+        if( line->food_kcal > 0 && food_line ) {
+            // One calorie target avoids wasting a whole portion's excess on each food line.
+            term &food = result[*food_line];
+            if( food.food_kcal > std::numeric_limits<int>::max() - line->food_kcal ) {
+                return std::nullopt;
+            }
+            food.food_kcal += line->food_kcal;
+            food.wording += ", " + line->wording;
+        } else {
+            if( line->food_kcal > 0 ) {
+                food_line = result.size();
+            }
+            result.push_back( std::move( *line ) );
+        }
         if( next == std::string_view::npos ) {
             return result;
         }
@@ -1926,11 +1912,6 @@ bool radio_meeting::bring_bandit_to_speaker( npc &who, const npc &speaker )
     return false;
 }
 
-void radio_meeting::close_in_for_robbery( npc &lookout, const avatar &player )
-{
-    approach_radio_contact( lookout, player.pos_bub( get_map() ) );
-}
-
 static bool is_cannibal_camp_member( const npc &speaker )
 {
     const auto &sites = overmap_buffer.global_state.bandit_live_world.sites;
@@ -2602,8 +2583,11 @@ radio_meeting::acceptance radio_meeting::accept( avatar &player,
         const offer &current = *existing->get_radio_meeting();
         const bool same_goods = std::equal( current.goods.begin(), current.goods.end(),
         proposal.goods.begin(), proposal.goods.end(), []( const term & lhs, const term & rhs ) {
+            if( lhs.food_kcal > 0 || rhs.food_kcal > 0 ) {
+                return lhs.food_kcal == rhs.food_kcal;
+            }
             return lhs.item == rhs.item && lhs.amount == rhs.amount &&
-                   lhs.food_kcal == rhs.food_kcal && lhs.water_ml == rhs.water_ml &&
+                   lhs.water_ml == rhs.water_ml &&
                    lhs.accepted_items == rhs.accepted_items;
         } );
         const bool already_dispatched = camp && camp->radio_outing &&

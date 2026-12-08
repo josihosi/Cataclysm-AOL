@@ -10,6 +10,7 @@
 #include <map>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -88,7 +89,7 @@ const landmark_kind *radio_landmark( const oter_id &terrain )
         { "cemetery_4square_00", { risk::medium } }, { "cemetery_4square_00_lacroix", { risk::medium } },
         { "wind_turbine_ground", { risk::low } }, { "solar_farm", { risk::low } },
         { "pwr_sub_s", { risk::medium } }, { "pwr_large_entrance", { risk::medium } },
-        { "supermarket_x1_y1_z0", { risk::high } }, { "sewage_treatment_0_0_0", { risk::medium } },
+        { "supermarket_x1_y1_z0", { risk::high } }, { "sewage_treatment_0_0_0", { risk::high } },
         { "mine_entrance", { risk::high } }, { "lumbermill_0_0", { risk::high } },
         { "lumbermill_0_0_ocu", { risk::high } }, { "toxic_dump", { risk::high } },
         { "shelter", { risk::medium } }, { "evac_center_13", { risk::low } },
@@ -99,17 +100,6 @@ const landmark_kind *radio_landmark( const oter_id &terrain )
     };
     const auto it = landmarks.find( terrain->get_type_id().str() );
     return it == landmarks.end() ? nullptr : &it->second;
-}
-
-const char *risk_label( const oter_id &terrain, landmark_risk fallback )
-{
-    if( terrain->has_flag( oter_flags::risk_extreme ) || terrain->has_flag( oter_flags::risk_high ) ) {
-        return "high";
-    }
-    if( terrain->has_flag( oter_flags::risk_low ) || fallback == landmark_risk::low ) {
-        return "low";
-    }
-    return fallback == landmark_risk::high ? "high" : "medium";
 }
 
 constexpr int sketch_width = ( 2 * radio_range_omt + sketch_cell_size ) / sketch_cell_size;
@@ -356,6 +346,97 @@ npc *radio_contacts::find_speaker( const human_contact &contact, const tripoint_
     return speaker;
 }
 
+radio_contacts::landmark_assessment radio_contacts::assess_landmark( const oter_id &terrain,
+        bool in_city )
+{
+    const std::string &id = terrain->get_type_id().str();
+    // Radio approach risk is distinct from danger inside a lab. Keep these owner
+    // decisions restricted to the named shaft and the one-tile surface building.
+    if( id == "lab_subway_vent_shaft_surface" || id == "lab_subway_vent_shaft_roof" ||
+        id == "lab_subway_vent_shaft-1" || id == "lab_subway_vent_shaft-2" ||
+        id == "lab_subway_vent_shaft-3" || id == "lab_subway_vent_shaft-4" ) {
+        return { "low", "Owner rule: lab access/vent shaft" };
+    }
+    if( id == "microlab_generic_surface" || id == "microlab_generic_surface_roof" ) {
+        return { "low", "Owner rule: one-tile lab surface building" };
+    }
+    const auto family = [&]( std::string_view prefix ) {
+        return std::string_view( id ).substr( 0, prefix.size() ) == prefix;
+    };
+    const oter_travel_cost_type cost = terrain->get_travel_cost_type();
+    if( family( "billboard_" ) ) {
+        return in_city ? landmark_assessment{ "high", "Owner rule: city billboard" } :
+               landmark_assessment{ "low", "Owner rule: rural billboard" };
+    }
+    if( family( "cabin_lake" ) || family( "lake_cabin_" ) ) {
+        return { "medium", "Owner rule: lakeside cabin" };
+    }
+    if( ( family( "cabin" ) && id != "cabin_prepper_shelter" ) ||
+        family( "bandit_cabin" ) || family( "inner_cabins_" ) ||
+        family( "campsite_cabin_" ) || id == "chemical_lab_ocu" || id == "chemical_lab_roof_ocu" ) {
+        return { "low", "Owner rule: cabin" };
+    }
+    if( family( "lodge_ground" ) || family( "lodge_2ndfloor" ) ||
+        family( "lodge_basement_residential" ) || family( "lodge_roof" ) ) {
+        return { "low", "Owner rule: hunting lodge" };
+    }
+    if( family( "meadow_" ) ) {
+        return { "low", "Owner rule: ordinary meadow" };
+    }
+    if( family( "wind_turbine_" ) ) {
+        return { "low", "Owner rule: wind turbine" };
+    }
+    if( family( "bridge" ) || id == "hw_road_bridge" ) {
+        return { "medium", "Owner rule: bridge crossing" };
+    }
+    if( cost == oter_travel_cost_type::highway || family( "hw_" ) || family( "highway_" ) ) {
+        return { "medium", "Owner rule: highway" };
+    }
+    if( family( "bunker" ) || family( "balthazar_bunker_" ) ||
+        family( "ws_survivor_bunker_" ) || id == "s_gas_b11" ||
+        id == "s_gas_b20" || id == "s_gas_b21" ) {
+        return { "medium", "Owner rule: bunker" };
+    }
+    if( id == "cave" || family( "cave_" ) || family( "river_cave" ) || id == "c_cave_entrance" ) {
+        return { "medium", "Owner rule: cave" };
+    }
+    if( family( "robofachq_" ) ) {
+        return { "medium", "Owner rule: Hub 01" };
+    }
+    if( family( "irradiator_" ) ) {
+        return { "medium", "Owner rule: irradiation plant" };
+    }
+    if( family( "pwr_sub_" ) || family( "pwr_large_" ) ) {
+        return { "medium", "Owner rule: power substation" };
+    }
+    if( terrain->has_flag( oter_flags::risk_extreme ) ) {
+        return { "high", "Native RISK_EXTREME (radio high)" };
+    }
+    if( terrain->has_flag( oter_flags::risk_high ) ) {
+        return { "high", "Native RISK_HIGH" };
+    }
+    if( cost == oter_travel_cost_type::water || cost == oter_travel_cost_type::impassable ) {
+        return { "high", "Deep water or impassable terrain" };
+    }
+    if( terrain->has_flag( oter_flags::risk_low ) ) {
+        return { "low", "Native RISK_LOW" };
+    }
+    if( in_city ) {
+        return { "high", "Urban placement" };
+    }
+    if( const landmark_kind *kind = radio_landmark( terrain ) ) {
+        switch( kind->usual_risk ) {
+            case landmark_risk::low:
+                return { "low", "Existing radio landmark rule" };
+            case landmark_risk::medium:
+                return { "medium", "Existing radio landmark rule" };
+            case landmark_risk::high:
+                return { "high", "Existing radio landmark rule" };
+        }
+    }
+    return { "high", "Review: conservative default (no explicit rule)" };
+}
+
 std::string radio_contacts::overmap_sketch::offset_text( const point_abs_omt &position ) const
 {
     const point delta = ( position - origin ).raw();
@@ -369,6 +450,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
         sketch_place place;
         const char *risk;
         bool original;
+        bool conventional;
         std::optional<point_abs_omt> site_origin = std::nullopt;
     };
     struct sketch_cell {
@@ -420,6 +502,8 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
     std::sort( towns.begin(), towns.end(), nearby_first );
 
     std::vector<landmark_place> landmarks;
+    // Keep the existing entrance/reference coordinate when adding other tiles from that building.
+    std::set<std::pair<point_abs_omt, std::string>> represented;
     for( int y = -radio_range_omt; y <= radio_range_omt; ++y ) {
         for( int x = -radio_range_omt; x <= radio_range_omt; ++x ) {
             const point offset( x, y );
@@ -455,21 +539,45 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
                 cell.north_south |= terrain->has_connection( type::north ) ||
                                     terrain->has_connection( type::south );
             } else if( !cell.road && !cell.urban ) {
-                cell.urban = region->is_in_city( local );
+                // A municipality can include fields and woods. Keep those
+                // blank rather than painting the whole administrative area.
+                const auto cost = terrain->get_travel_cost_type();
+                const bool open_background = cost == oter_travel_cost_type::field ||
+                                             cost == oter_travel_cost_type::crop_field ||
+                                             cost == oter_travel_cost_type::forest ||
+                                             cost == oter_travel_cost_type::air;
+                cell.urban = !open_background && region->is_in_city( local );
             }
 
             const landmark_kind *kind = radio_landmark( terrain );
-            if( kind && !region->is_in_city( local ) ) {
-                landmark_place landmark{ { position, kind->name ? kind->name :
+            const auto cost = terrain->get_travel_cost_type();
+            // The sketch already draws the road/water network and open terrain as background.
+            // Named buildings and placed sites share the same A-Z slots as the familiar landmarks.
+            const auto placement = region->overmap_special_origin_at( local );
+            const bool site = placement && cost != oter_travel_cost_type::field &&
+                              cost != oter_travel_cost_type::crop_field && cost != oter_travel_cost_type::forest &&
+                              cost != oter_travel_cost_type::water && cost != oter_travel_cost_type::air &&
+                              cost != oter_travel_cost_type::highway &&
+                              cost != oter_travel_cost_type::dirt_road && cost != oter_travel_cost_type::trail &&
+                              !is_road( terrain );
+            if( kind || site || cost == oter_travel_cost_type::structure ) {
+                landmark_place landmark{ { position, kind && kind->name ? kind->name :
                                            terrain->get_name( om_vision_level::full ) },
-                    risk_label( terrain, kind->usual_risk ), kind->original };
-                if( const auto origin = region->overmap_special_origin_at( local ) ) {
-                    landmark.site_origin = project_combine( region_pos, origin->xy() );
+                    assess_landmark( terrain, region->is_in_city( local ) ).risk, kind && kind->original, kind != nullptr };
+                if( placement ) {
+                    landmark.site_origin = project_combine( region_pos, placement->xy() );
+                    if( kind ) {
+                        represented.emplace( *landmark.site_origin, landmark.place.name );
+                    }
                 }
                 landmarks.push_back( std::move( landmark ) );
             }
         }
     }
+    landmarks.erase( std::remove_if( landmarks.begin(), landmarks.end(), [&]( const landmark_place &place ) {
+        return !place.conventional && place.site_origin &&
+               represented.count( { *place.site_origin, place.place.name } ) != 0;
+    } ), landmarks.end() );
     std::sort( landmarks.begin(), landmarks.end(),
     [&]( const landmark_place & lhs, const landmark_place & rhs ) {
         if( lhs.original != rhs.original ) {
@@ -517,7 +625,7 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
     }
 
     std::ostringstream out;
-    out << "North up. Each sketch cell spans 3 by 3 overmap tiles.\n";
+    out << "North up.\n";
     for( int y = 0; y < width; ++y ) {
         const auto &row = sketch[y];
         std::string line;
@@ -558,8 +666,8 @@ radio_contacts::overmap_sketch radio_contacts::familiar_overmap( const tripoint_
         << "|       North-south road.\n"
         << "+       Road bend, junction, or road segments sharing one cell.\n"
         << "~       Deep water. Impassable on foot.\n"
-        << "blank   No mapped detail.\n"
-        << "\nFamiliar landmarks (typical risk; current occupants unknown)\n";
+        << "blank   Open terrain or no mapped detail.\n"
+        << "\nLandmarks\n";
     if( keys.empty() ) {
         legend << "No known public meeting landmarks.\n";
     }

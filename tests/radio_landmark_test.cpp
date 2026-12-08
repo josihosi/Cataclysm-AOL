@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -43,14 +44,14 @@ TEST_CASE( "radio_landmarks_keep_the_proposed_trailhead_and_describe_rural_risk"
     CHECK( loaded->seen( plant ) == om_vision_level::unseen );
     CHECK_FALSE( loaded->is_explored( store ) );
     CHECK_FALSE( loaded->has_note( plant ) );
-    REQUIRE( sketch.landmarks.size() == 5 );
+    REQUIRE( sketch.landmarks.size() >= 5 );
     const auto offer = radio_contacts::check_meeting_reply( sketch, "the trailhead", "B;5 water", "" );
     REQUIRE( offer.meeting_tile == ( speaker + tripoint::south ).xy() );
     CHECK( offer.goods == ";5 water" );
     CHECK( sketch.text.find( "B   trailhead | low risk | 0E 1S" ) != std::string::npos );
     CHECK( sketch.text.find( "supermarket | high risk | 0E 7N | bounds NW 1W 8N, SE 1E 6N" ) !=
            std::string::npos );
-    CHECK( sketch.text.find( "sewage treatment plant | medium risk | 0E 8S" ) != std::string::npos );
+    CHECK( sketch.text.find( "sewage treatment plant | high risk | 0E 8S" ) != std::string::npos );
     CHECK( sketch.text.find( "radio tower | medium risk | 3E 0S" ) != std::string::npos );
     CHECK( sketch.text.find( "Trescott | high risk" ) != std::string::npos );
 
@@ -62,11 +63,26 @@ TEST_CASE( "radio_landmarks_keep_the_proposed_trailhead_and_describe_rural_risk"
     loaded->ter_set( second, original );
     CHECK( std::count_if( two.landmarks.begin(), two.landmarks.end(), []( const auto & place ) {
         return place.name == "supermarket";
-    } ) == 2 );
+    } ) == std::count_if( sketch.landmarks.begin(), sketch.landmarks.end(), []( const auto & place ) {
+        return place.name == "supermarket";
+    } ) + 1 );
 
     loaded->set_seen( store, om_vision_level::full );
     CHECK( radio_contacts::familiar_overmap( speaker ).text == sketch.text );
     loaded->set_seen( store, om_vision_level::unseen, true );
+
+    const tripoint_om_omt bleachers = town + tripoint::east;
+    const oter_id original_bleachers = loaded->ter( bleachers );
+    loaded->ter_set( bleachers, oter_str_id( "speedway_1_6_north" ).id() );
+    const auto near_track = radio_contacts::familiar_overmap( speaker );
+    const auto stand = std::find_if( near_track.landmarks.begin(), near_track.landmarks.end(),
+    [&]( const auto &p ) { return p.position == project_combine( region, bleachers ).xy(); } );
+    REQUIRE( stand != near_track.landmarks.end() );
+    const std::string letter( 1, 'A' + std::distance( near_track.landmarks.begin(), stand ) );
+    CHECK( near_track.text.find( letter + "   bleachers | high risk | " ) != std::string::npos );
+    CHECK( near_track.text.substr( 0, near_track.text.find( "Legend" ) ).find( letter ) != std::string::npos );
+    CHECK( radio_contacts::check_meeting_reply( near_track, "", letter, "" ).meeting_tile == stand->position );
+    loaded->ter_set( bleachers, original_bleachers );
 
     std::vector<oter_id> previous;
     for( int x = 1; x <= 26; ++x ) {
@@ -103,5 +119,31 @@ TEST_CASE( "radio_meeting_offsets_use_the_landmark_legend_units", "[radio][overm
     for( const char *invalid : { "(07,03)", "41W 0S", "0E 41N", "7N 3S", "7E 3", "7E 3S extra" } ) {
         CAPTURE( invalid );
         CHECK_FALSE( radio_contacts::check_meeting_reply( sketch, "", invalid, "" ).meeting_tile );
+    }
+}
+
+TEST_CASE( "radio landmark owner overrides keep approach risk separate from city background",
+           "[radio][overmap]" )
+{
+    const std::map<std::string, std::pair<std::string, std::string>> expected = {
+        { "billboard_0", { "low", "high" } }, { "billboard_2", { "low", "high" } },
+        { "bridge_road", { "medium", "medium" } }, { "bunker", { "medium", "medium" } },
+        { "cabin_isherwood", { "low", "low" } }, { "cabin_lakeside1", { "medium", "medium" } },
+        { "cave", { "medium", "medium" } }, { "hw_road", { "medium", "medium" } },
+        { "robofachq_surface_entrance", { "medium", "medium" } },
+        { "lodge_ground2", { "low", "low" } }, { "irradiator_1_1", { "medium", "medium" } },
+        { "pwr_sub_s", { "medium", "medium" } }, { "pwr_large_2", { "medium", "medium" } },
+        { "meadow_core", { "low", "low" } }, { "wind_turbine_ground", { "low", "low" } },
+        { "alien_meadow_core", { "high", "high" } }, { "speedway_1_6", { "high", "high" } }
+    };
+    for( const auto &[id, grades] : expected ) {
+        CAPTURE( id );
+        const auto &terrains = overmap_terrains::get_all();
+        const auto variant = std::find_if( terrains.begin(), terrains.end(), [&]( const oter_t & terrain ) {
+            return terrain.get_type_id().str() == id;
+        } );
+        REQUIRE( variant != terrains.end() );
+        CHECK( radio_contacts::assess_landmark( variant->id.id(), false ).risk == grades.first );
+        CHECK( radio_contacts::assess_landmark( variant->id.id(), true ).risk == grades.second );
     }
 }

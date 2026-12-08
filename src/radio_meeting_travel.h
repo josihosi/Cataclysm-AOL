@@ -32,7 +32,6 @@ bool bandit_crossed_with_player( const avatar &player, const npc &speaker );
 bool uses_camp_reveal( const bandit_live_world::site_record &site );
 void reveal_camp_speaker( npc &speaker, mission &quest );
 bool bring_bandit_to_speaker( npc &who, const npc &speaker );
-void close_in_for_robbery( npc &lookout, const avatar &player );
 // Claims the rendezvous hail, optionally limited to the NPC being approached.
 npc *take_camp_hail( avatar &player );
 npc *take_camp_hail( avatar &player, const npc *participant );

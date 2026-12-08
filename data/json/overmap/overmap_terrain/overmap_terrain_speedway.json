@@ -148,6 +148,7 @@
     "name": "bleachers",
     "sym": "^",
     "color": "light_blue",
+    "extend": { "flags": [ "RISK_HIGH" ] },
     "delete": { "post_process_generators": [ "riot_damage" ] }
   },
   {

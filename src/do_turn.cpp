@@ -18531,8 +18531,7 @@ npc *radio_meeting::take_camp_hail( avatar &player, const npc *participant )
         const bool regrouping = outing.split && bandit_regrouping( *speaker, outing.mission_uid );
         const bool can_speaker_hail = can_hail( *speaker );
         const bool bandits = profile_for_site_kind( site.site_kind ) == hostile_site_profile::camp_style;
-        const bool lookout_can_intercept = outing.split && player_can_listen &&
-                                          ( !regrouping || !can_speaker_hail );
+        const bool lookout_can_intercept = outing.split && player_can_listen;
         bool support_visible = false;
         npc *intercepting_lookout = nullptr;
         for( auto member = std::next( outing.members.begin() ); member != outing.members.end(); ++member ) {
@@ -18544,16 +18543,11 @@ npc *radio_meeting::take_camp_hail( avatar &player, const npc *participant )
             if( !crew || !crew->is_active() || crew->is_dead_state() || crew->is_enemy() ) {
                 continue;
             }
-            if( lookout_can_intercept && crew->posz() == player.posz() &&
-                live_bandit_shakedown_speaker_ready( *crew ) && crew->sees( here, player ) ) {
-                if( can_hail( *crew ) ) {
-                    if( !intercepting_lookout ) {
-                        intercepting_lookout = crew;
-                    }
-                } else if( rl_dist( player.pos_abs(), crew->pos_abs() ) > talking_range ) {
-                    close_in_for_robbery( *crew, player );
-                }
-                continue;
+            // The split lookout can open a demand only once the player can see them.
+            if( lookout_can_intercept && !intercepting_lookout && crew->posz() == player.posz() &&
+                live_bandit_shakedown_speaker_ready( *crew ) &&
+                player.sees_without_clairvoyance( here, *crew ) ) {
+                intercepting_lookout = crew;
             }
             if( ( !outing.split || ( regrouping && bring_bandit_to_speaker( *crew, *speaker ) ) ) &&
                 !support_visible && crew->posz() == player.posz() ) {

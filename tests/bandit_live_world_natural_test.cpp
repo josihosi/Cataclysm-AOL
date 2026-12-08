@@ -1433,7 +1433,7 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
             CHECK( speaker->is_enemy() );
         }
 
-        SECTION( "a lookout closes in and demands payment before combat" ) {
+        SECTION( "a lookout demands payment on sight before combat" ) {
             REQUIRE( radio_meeting::recruit_bandit_under_cover( player, *speaker ) );
             radio_meeting::note_bandit_conversation_closed( player, *speaker );
             const tripoint_bub_ms walking_away( 12, 12, 0 );
@@ -1462,12 +1462,7 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
             player.set_pos_abs_only( here.get_abs( beyond_talk_range ) );
             here.build_map_cache( 0 );
             REQUIRE( lookout->sees( here, player ) );
-            for( int step = 0; step < 5; ++step ) {
-                calendar::turn += 1_turns;
-                CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
-            }
-            REQUIRE( lookout->get_guard_post() );
-            CHECK( rl_dist( here.get_bub( *lookout->get_guard_post() ), beyond_talk_range ) == 1 );
+            REQUIRE( rl_dist( lookout->pos_abs(), player.pos_abs() ) > 6 );
             radio_meeting::service_camp_combat( player );
             CHECK_FALSE( radio_meeting::camp_combat_active( quest->get_id() ) );
             CHECK_FALSE( lookout->is_enemy() );
@@ -1475,8 +1470,6 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
             CHECK( lookout->attitude_to( *speaker ) == Creature::Attitude::FRIENDLY );
             CHECK( speaker->attitude_to( *lookout ) == Creature::Attitude::FRIENDLY );
 
-            player.set_pos_abs_only( here.get_abs( walking_away ) );
-            here.build_map_cache( 0 );
             REQUIRE_FALSE( speaker->sees( here, *lookout ) );
             REQUIRE( radio_meeting::take_camp_hail( player ) == lookout.get() );
             CHECK_FALSE( radio_meeting::camp_combat_active( quest->get_id() ) );
@@ -1649,13 +1642,14 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
                 const tripoint_bub_ms lookout_pos( 8, 8, 0 );
                 for( int y = 0; y < 24; ++y ) {
                     if( y != 11 ) {
-                        next.ter_set( tripoint_bub_ms( 11, y, 0 ), ter_id( "t_water_dp" ) );
+                        next.ter_set( tripoint_bub_ms( 11, y, 0 ), ter_id( "t_wall" ) );
                     }
                 }
                 lookout->setpos( next, lookout_pos, false );
                 speaker->setpos( next, tripoint_bub_ms( 10, 12, 0 ), false );
                 player.set_pos_abs_only( next.get_abs( player_pos ) );
                 next.build_map_cache( 0 );
+                REQUIRE_FALSE( lookout->sees( next, player ) );
                 REQUIRE( player.pos_abs_omt() == destination );
                 CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
                 CHECK( speaker->is_player_ally() );
@@ -2586,30 +2580,29 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
         }
 
         if( scene == encounter::arrived_lookout ) {
-            SECTION( "a lookout coming out and reaching the talker opens the demand" ) {
+            SECTION( "a lookout interrupts waiting as soon as the player is spotted" ) {
                 talk_to_lone_speaker();
                 REQUIRE( radio_meeting::recruit_bandit_under_cover( player, *speaker ) );
-                first->setpos( here, tripoint_bub_ms( 15, 12, 0 ), false );
-                here.build_map_cache( 0 );
-                REQUIRE( player.sees_without_clairvoyance( here, *first ) );
+                REQUIRE_FALSE( first->sees( here, player ) );
                 const activity_id wait( "ACT_WAIT" );
                 player.assign_activity( wait_activity_actor( 5_minutes ) );
                 radio_meeting::service_camp_hail( player );
                 REQUIRE( player.activity.id() == wait );
-                first->set_moves( to_moves<int>( 1_seconds ) );
-                first->move_to( tripoint_bub_ms( 15, 13, 0 ) );
-                REQUIRE( first->pos_bub( here ) == tripoint_bub_ms( 15, 13, 0 ) );
+                first->setpos( here, tripoint_bub_ms( 20, 14, 0 ), false );
+                here.build_map_cache( 0 );
+                REQUIRE( first->sees( here, player ) );
+                REQUIRE( rl_dist( first->pos_abs(), player.pos_abs() ) > 6 );
                 require_interrupted_wait = true;
                 check_demand( [&]() {
                     radio_meeting::service_camp_hail( player );
-                } );
+                }, first.get() );
                 CHECK( player.activity.is_null() );
                 return;
             }
         }
 
         if( scene == encounter::lookout_intercept ) {
-            SECTION( "a lookout who sees the player first hails before starting combat" ) {
+            SECTION( "a visible lookout can hail outside talking range, but a hidden one cannot" ) {
                 speaker->setpos( here, tripoint_bub_ms( 15, 7, 0 ), false );
                 first->setpos( here, tripoint_bub_ms( 20, 14, 0 ), false );
                 here.build_map_cache( 0 );
@@ -2617,23 +2610,21 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
                 REQUIRE( first->sees( here, player ) );
                 REQUIRE( rl_dist( first->pos_abs(), player.pos_abs() ) > 6 );
                 REQUIRE_FALSE( radio_meeting::bandit_regrouping( *speaker, quest->get_id() ) );
-                while( !calendar::once_every( 5_turns ) ) {
-                    calendar::turn += 1_turns;
-                }
+                const efftype_id blindness( "blind" );
+                player.add_effect( blindness, 1_minutes );
+                player.recalc_sight_limits();
+                here.build_map_cache( 0 );
+                REQUIRE( first->sees_without_clairvoyance_physical( here, player ) );
+                REQUIRE_FALSE( player.sees_without_clairvoyance( here, *first ) );
                 CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
-                radio_meeting::service_camp_combat( player );
+                CHECK_FALSE( radio_meeting::bandit_hail_claimed( *first, quest->get_id() ) );
+                player.remove_effect( blindness );
+                player.recalc_sight_limits();
+                here.build_map_cache( 0 );
+                REQUIRE( player.sees_without_clairvoyance( here, *first ) );
                 CHECK_FALSE( radio_meeting::camp_combat_active( quest->get_id() ) );
                 CHECK_FALSE( first->is_enemy() );
                 CHECK( quest->in_progress() );
-
-                REQUIRE_FALSE( first->path.empty() );
-                for( int step = 0; step < 8 && rl_dist( first->pos_abs(), player.pos_abs() ) > 6; ++step ) {
-                    calendar::turn += 1_turns;
-                    first->set_moves( to_moves<int>( 1_seconds ) );
-                    first->move();
-                    CHECK_FALSE( first->is_enemy() );
-                }
-                REQUIRE( rl_dist( first->pos_abs(), player.pos_abs() ) <= 6 );
                 check_demand( [&]() {
                     radio_meeting::service_camp_hail( player );
                 }, first.get() );
@@ -2711,9 +2702,8 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
             lookout->set_attitude( NPCATT_NULL );
             lookout->setpos( here, prior_position, false );
         }
-        first->setpos( here, tripoint_bub_ms( 15, 12, 0 ), false );
         here.build_map_cache( 0 );
-        REQUIRE( player.sees_without_clairvoyance( here, *first ) );
+        REQUIRE_FALSE( first->sees( here, player ) );
         CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
         CHECK( speaker->is_player_ally() );
     }
