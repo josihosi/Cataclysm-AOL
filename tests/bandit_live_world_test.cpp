@@ -79595,6 +79595,7 @@ static void r067_dispatch_home_death_reload( r067_home_death_setup setup, bool p
     }
 
     struct death_resolution_observer : event_subscriber {
+        using event_subscriber::notify;
         character_id id;
         std::vector<event_type> seen;
         std::vector<efftype_id> overdose_effects;

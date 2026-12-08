@@ -2074,19 +2074,26 @@ physical_navigation::step_read prepare_step( monster &body, migo_population::rep
     const auto &identity = body.population_identity();
     const auto *waypoint_site = overmap_buffer.global_state.migo_towers.find( identity.site_id );
     const auto *waypoint_recall = recall_participant( body, owner );
-    const auto waypoint_goal = waypoint_recall || intent.phase == member_phase::returning ?
-                               std::optional<tripoint_abs_ms>( intent.home ) :
-                               waypoint_site && waypoint_site->operation ?
-                               waypoint_site->operation->sweep.pending() : std::nullopt;
     const auto origin_omt = project_to<coords::omt>( body.pos_abs() );
-    const bool tower_departure = waypoint_site && waypoint_goal &&
-                                 !get_map().inbounds( body.pos_abs() ) &&
-                                 body.pos_abs().z() == waypoint_goal->z() &&
-                                 square_dist( origin_omt.xy(), project_to<coords::omt>( *waypoint_goal ).xy() ) > 1 &&
-                                 near_tower_footprint( body, waypoint_site->anchor ) &&
-                                 intent.coarse_route.target == std::optional<tripoint_abs_omt>(
-                                     tripoint_abs_omt( project_to<coords::omt>( *waypoint_goal ).xy(),
-                                                       origin_omt.z() ) );
+    const auto is_tower_departure = [&]( const tripoint_abs_ms &goal ) {
+        const auto goal_omt = project_to<coords::omt>( goal );
+        return !get_map().inbounds( body.pos_abs() ) && body.pos_abs().z() == goal.z() &&
+               square_dist( origin_omt.xy(), goal_omt.xy() ) > 1 &&
+               near_tower_footprint( body, waypoint_site->anchor ) &&
+               intent.coarse_route.target == std::optional<tripoint_abs_omt>(
+                   tripoint_abs_omt( goal_omt.xy(), origin_omt.z() ) );
+    };
+    bool tower_departure = false;
+    if( waypoint_site ) {
+        if( waypoint_recall || intent.phase == member_phase::returning ) {
+            tower_departure = is_tower_departure( intent.home );
+        } else if( waypoint_site->operation ) {
+            const auto goal = waypoint_site->operation->sweep.pending();
+            if( goal ) {
+                tower_departure = is_tower_departure( *goal );
+            }
+        }
+    }
     if( transit_waypoint &&
         ( owner != migo_population::representation::abstract || intent.coarse_route.path.empty() ||
           intent.coarse_route.actor_id != identity.site_id + ":" + identity.member_id ||
