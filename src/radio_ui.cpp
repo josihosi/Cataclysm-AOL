@@ -180,6 +180,10 @@ class radio_chat : public cataimgui::window
                     continue;
                 }
                 if( semantic_scope && semantic_scope->consume_request() ) {
+                    if( std::exchange( publish_listen_release, false ) ) {
+                        // Bind the receipt to the release before the next floor visit.
+                        semantic_scope->publish( semantic_payload(), semantic_actions() );
+                    }
                     continue;
                 }
                 input_context &active_ctxt = draft_focused ? draft_ctxt : ctxt;
@@ -404,6 +408,7 @@ class radio_chat : public cataimgui::window
         std::string draft;
         std::size_t draft_revision = 0;
         ImGuiID draft_widget_id = 0;
+        bool publish_listen_release = false;
         bool review_requested = false;
         bool recreate_chat_scope = false;
         std::vector<message> transcript;
@@ -428,6 +433,10 @@ class radio_chat : public cataimgui::window
 
         bool can_transmit() const {
             return !awaiting_reply() && !ending_due && ( floor.holds() || !shared );
+        }
+
+        bool can_listen() const {
+            return shared && !storm && can_transmit();
         }
 
         bool has_draft() const {
@@ -487,6 +496,11 @@ class radio_chat : public cataimgui::window
                 activate( footer_button::transmit );
                 return { true };
             }
+            if( request.action_id == "radio_chat.listen" && can_listen() ) {
+                activate( footer_button::listen );
+                publish_listen_release = true;
+                return { true };
+            }
             if( request.action_id == "radio_chat.map" && !ending_due ) {
                 // Open the ordinary footer outside transport dispatch so the
                 // overmap owns input and chat can recreate its surface on return.
@@ -516,6 +530,15 @@ class radio_chat : public cataimgui::window
                   awaiting_reply() ? "waiting_for_reply" :
                   human_no_reply ? "no_reply" : can_transmit() ? "ready" : "listening" }
             };
+            if( shared && !storm ) {
+                payload["shared_floor"] = floor.holds() ? "player" : "released";
+                payload["draft_bytes"] = std::to_string( draft.size() );
+                payload["draft_caret"] = std::to_string( caret );
+                payload["player_transmissions"] = std::to_string( std::count_if( transcript.begin(),
+                transcript.end(), []( const message &line ) {
+                    return line.from_player;
+                } ) );
+            }
             if( storm ) {
                 const std::string warning = radio_storm::warning( storm->transmissions.size() );
                 if( !warning.empty() ) {
@@ -543,6 +566,9 @@ class radio_chat : public cataimgui::window
                 { "radio_chat.review_offer", "", _( "Review meeting offer" ), can_review_offer() },
                 { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
             };
+            if( shared && !storm ) {
+                actions.push_back( { "radio_chat.listen", "", _( "Listen" ), can_listen() } );
+            }
             if( storm_is_warned() ) {
                 actions.push_back( { "radio_chat.transmit_again", "", _( "Transmit again" ), can_transmit() && has_draft() } );
             }
