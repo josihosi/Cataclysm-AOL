@@ -44,7 +44,7 @@ bool camp_combat_active( int mission_uid );
 bool camp_member_fighting( const Character &player, const npc &who );
 bool camp_member_leaving( const Character &player, const npc &who );
 bool camp_members_share_cover( const npc &first, const npc &second );
-bool note_camp_member_attacked( npc &who );
+bool note_camp_member_attacked( npc &who, const Character &attacker );
 void service_camp_combat( avatar &player );
 void service_camp_outings();
 void append_travel_candidates( const avatar &player, std::vector<shared_ptr_fast<npc>> &candidates );

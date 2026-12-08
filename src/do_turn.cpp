@@ -18481,6 +18481,60 @@ bool radio_meeting::confirmed_camp_member_death( const character_id &id )
             to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) );
 }
 
+static void trace_radio_camp_reveal( const avatar &player, const npc &speaker, int mission_uid,
+                                     bool split, bool regrouping, const npc *visible_support,
+                                     std::optional<bool> shared_crossing )
+{
+    static bool attempted = false;
+    const char *opt_in = std::getenv( "OPENCLAW_HARNESS_RADIO_REVEAL_TRACE" );
+    if( attempted || !opt_in || std::string_view( opt_in ) != "1" ||
+        !openclaw_harness_turn_trace_enabled() ) {
+        return;
+    }
+    attempted = true;
+    std::ostringstream stream;
+    JsonOut json( stream );
+    const auto write_position = [&]( std::string_view field, const auto & position ) {
+        json.member( field );
+        json.start_array();
+        json.write( position.x() );
+        json.write( position.y() );
+        json.write( position.z() );
+        json.end_array();
+    };
+    json.start_object();
+    json.member( "schema", "caol-radio-camp-reveal-selection-v1" );
+    json.member( "event", "radio_camp_reveal_selected" );
+    json.member( "run_id", std::getenv( "OPENCLAW_HARNESS_RUN_ID" ) );
+    json.member( "native_process_instance", openclaw_harness_process_instance() );
+    json.member( "game_turn", to_turn<int>( calendar::turn ) );
+    json.member( "mission_uid", mission_uid );
+    json.member( "profile", "cannibal_camp" );
+    json.member( "player_id", player.getID().get_value() );
+    write_position( "player_ms", player.pos_abs() );
+    write_position( "player_omt", player.pos_abs_omt() );
+    json.member( "speaker_id", speaker.getID().get_value() );
+    write_position( "speaker_ms", speaker.pos_abs() );
+    write_position( "speaker_omt", speaker.pos_abs_omt() );
+    json.member( "collector_id", speaker.getID().get_value() );
+    json.member( "split", split );
+    json.member( "regrouping", regrouping );
+    json.member( "can_speaker_hail", true );
+    json.member( "support_visible", visible_support != nullptr );
+    if( visible_support ) {
+        json.member( "support_id", visible_support->getID().get_value() );
+        write_position( "support_ms", visible_support->pos_abs() );
+    }
+    if( shared_crossing.has_value() ) {
+        json.member( "shared_crossing", *shared_crossing );
+    } else {
+        json.null_member( "shared_crossing" );
+    }
+    json.member( "winning_predicate", visible_support ? "visible_support" : "shared_crossing" );
+    json.end_object();
+    write_native_diagnostic_event( stream.str(), false );
+}
+
 npc *radio_meeting::take_camp_hail( avatar &player )
 {
     return take_camp_hail( player, nullptr );
@@ -18530,9 +18584,10 @@ npc *radio_meeting::take_camp_hail( avatar &player, const npc *participant )
         }
         const bool regrouping = outing.split && bandit_regrouping( *speaker, outing.mission_uid );
         const bool can_speaker_hail = can_hail( *speaker );
-        const bool bandits = profile_for_site_kind( site.site_kind ) == hostile_site_profile::camp_style;
+        const hostile_site_profile profile = profile_for_site_kind( site.site_kind );
+        const bool bandits = profile == hostile_site_profile::camp_style;
         const bool lookout_can_intercept = outing.split && player_can_listen;
-        bool support_visible = false;
+        const npc *visible_support = nullptr;
         npc *intercepting_lookout = nullptr;
         for( auto member = std::next( outing.members.begin() ); member != outing.members.end(); ++member ) {
             const auto *record = site.find_member( *member );
@@ -18550,15 +18605,24 @@ npc *radio_meeting::take_camp_hail( avatar &player, const npc *participant )
                 intercepting_lookout = crew;
             }
             if( ( !outing.split || ( regrouping && bring_bandit_to_speaker( *crew, *speaker ) ) ) &&
-                !support_visible && crew->posz() == player.posz() ) {
-                support_visible = player.sees_without_clairvoyance( here, *crew );
+                !visible_support && crew->posz() == player.posz() &&
+                player.sees_without_clairvoyance( here, *crew ) ) {
+                visible_support = crew;
             }
         }
-        npc *collector = can_speaker_hail && ( support_visible ||
-                         ( regrouping && bandit_crossed_with_player( player, *speaker ) ) ) ?
+        const bool check_crossing = can_speaker_hail && !visible_support && regrouping;
+        const bool shared_crossing = check_crossing && bandit_crossed_with_player( player, *speaker );
+        npc *collector = can_speaker_hail && ( visible_support || shared_crossing ) ?
                          speaker.get() : intercepting_lookout;
         if( !collector ) {
             continue;
+        }
+        // Capture the selected Dolio decision before reveal removes his cover.
+        if( outing.mission_uid == 8 && speaker->getID() == character_id( 7 ) &&
+            collector == speaker.get() &&
+            profile == hostile_site_profile::cannibal_camp ) {
+            trace_radio_camp_reveal( player, *speaker, outing.mission_uid, outing.split, regrouping,
+                                    visible_support, check_crossing ? std::optional<bool>( shared_crossing ) : std::nullopt );
         }
         reveal_camp_speaker( *collector, *quest );
         if( bandits && collector != speaker.get() ) {

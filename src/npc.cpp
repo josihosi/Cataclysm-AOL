@@ -2455,7 +2455,7 @@ void npc::on_attacked( const Creature &attacker )
     // without consulting that flag.  Player-allied defenders break the same relationship.
     std::string_view anger_branch = theft_conflict_attack ? "property_conflict" : "none";
     const bool attacked_radio_bandit = player_camp_attacker &&
-                                       radio_meeting::note_camp_member_attacked( *this );
+                                       radio_meeting::note_camp_member_attacked( *this, *attacker.as_character() );
     if( !is_dead() && ( active_covert_scout || defender_attacked_shakedown || attacked_radio_bandit ) ) {
         anger_branch = attacked_radio_bandit ? "radio_meeting" : "covert_or_shakedown";
         make_angry();
