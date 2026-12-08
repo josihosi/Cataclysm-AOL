@@ -5,11 +5,14 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cctype>
 #include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <sstream>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -42,6 +45,7 @@
 #include "radio_memory.h"
 #include "rng.h"
 #include "scout_observation.h"
+#include "semantic_surface.h"
 #include "simple_pathfinding.h"
 #include "spoken_quantity.h"
 #include "string_formatter.h"
@@ -1401,9 +1405,52 @@ static void record_camp_contact( int mission_uid )
     get_globals().remove_global_value( bandit_robbery_separation_key( mission_uid ) );
 }
 
-static void begin_camp_combat( mission &quest )
+static void trace_camp_combat_start( const mission &quest, std::string_view predicate,
+                                    const Character &initiator, const Character &target )
+{
+    const char *opt_in = std::getenv( "OPENCLAW_HARNESS_RADIO_COMBAT_TRACE" );
+    if( !opt_in || std::string_view( opt_in ) != "1" ) {
+        return;
+    }
+    const char *run = std::getenv( "OPENCLAW_HARNESS_RUN_ID" );
+    const char *bound = std::getenv( "OPENCLAW_HARNESS_SEMANTIC_RUN_ID" );
+    const char *sink = std::getenv( "OPENCLAW_HARNESS_SEMANTIC_TRACE_PATH" );
+    if( !run || !*run || !bound || std::string_view( run ) != bound || !sink || !*sink ) {
+        return;
+    }
+    static const std::string instance = std::to_string(
+                                            std::chrono::system_clock::now().time_since_epoch().count() );
+    std::ostringstream stream;
+    JsonOut json( stream );
+    const auto write_actor = [&]( std::string_view key, const Character &actor ) {
+        json.member( key );
+        json.start_object();
+        json.member( "id", actor.getID().get_value() );
+        json.member( "kind", actor.is_avatar() ? "avatar" : "npc" );
+        json.member( "absolute_ms", actor.pos_abs().raw() );
+        json.end_object();
+    };
+    json.start_object();
+    json.member( "schema", "caol-radio-camp-combat-start-v1" );
+    json.member( "event", "radio_camp_combat_started" );
+    json.member( "run_id", run );
+    json.member( "native_process_instance", instance );
+    json.member( "game_turn", to_turn<int>( calendar::turn ) );
+    json.member( "mission_uid", quest.get_id() );
+    json.member( "speaker_id", quest.get_npc_id().get_value() );
+    json.member( "predicate", predicate );
+    write_actor( "initiator", initiator );
+    write_actor( "target", target );
+    json.end_object();
+    write_native_diagnostic_event( stream.str(), false );
+}
+
+// Each caller has already checked that this encounter has not entered combat.
+static void begin_camp_combat( mission &quest, std::string_view predicate,
+                               const Character &initiator, const Character &target )
 {
     get_globals().set_global_value( bandit_robbery_result_key( quest.get_id() ), "fight" );
+    trace_camp_combat_start( quest, predicate, initiator, target );
     record_camp_contact( quest.get_id() );
     if( quest.in_progress() ) {
         quest.wrap_up();
@@ -1450,7 +1497,7 @@ static void engage_camp_member( npc &who, mission &quest )
     }
 }
 
-bool radio_meeting::note_camp_member_attacked( npc &who )
+bool radio_meeting::note_camp_member_attacked( npc &who, const Character &attacker )
 {
     const auto *order = who.maybe_get_value( camp_order );
     if( !order || !order->is_dbl() ) {
@@ -1473,7 +1520,7 @@ bool radio_meeting::note_camp_member_attacked( npc &who )
     if( camp_combat_active( uid ) ) {
         record_camp_contact( uid );
     } else {
-        begin_camp_combat( *quest );
+        begin_camp_combat( *quest, "camp_member_attacked", attacker, who );
     }
     if( who.getID() == quest->get_npc_id() && !bandit_hail_claimed( who, uid ) ) {
         reveal_camp_speaker( who, *quest );
@@ -1568,7 +1615,7 @@ bool radio_meeting::settle_camp_reveal( avatar &player, npc &speaker, bool pay )
         return true;
     }
     mission *quest = mission::find( outing.mission_uid, true );
-    begin_camp_combat( *quest );
+    begin_camp_combat( *quest, "reveal_settlement", speaker, player );
     speaker.set_attitude( NPCATT_KILL );
     return true;
 }
@@ -1611,7 +1658,7 @@ void radio_meeting::service_camp_combat( avatar &player )
                 if( lookout && !lookout->is_dead_state() && !camp_member_fleeing( *lookout ) &&
                     matches_mission_value( *lookout, camp_order, uid ) &&
                     !lookout->has_effect( running_away ) && sees_player( *lookout ) ) {
-                    begin_camp_combat( *quest );
+                    begin_camp_combat( *quest, "support_sees_player", *lookout, player );
                     engage_camp_member( *lookout, *quest );
                     break;
                 }

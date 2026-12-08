@@ -2154,6 +2154,50 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
     CHECK( radio_meeting::bandit_under_cover( player, *speaker ) );
     CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
 
+    if( cannibals && split && !second_lookout_visible ) {
+        const std::string opener = GENERATE( "existing reveal", "sight", "attack", "neither" );
+        if( opener != "existing reveal" ) {
+            const int uid = quest->get_id();
+            on_out_of_scope clear_combat( [uid]() {
+                for( const std::string &key : { "result", "contact", "separation" } ) {
+                    get_globals().remove_global_value( "radio_meeting_robbery_" + key + "_" +
+                                                        std::to_string( uid ) );
+                }
+            } );
+            REQUIRE( quest->in_progress() );
+            REQUIRE_FALSE( radio_meeting::camp_combat_active( uid ) );
+            REQUIRE_FALSE( first->sees( here, player ) );
+            REQUIRE_FALSE( second->sees( here, player ) );
+            if( opener == "sight" ) {
+                first->setpos( here, tripoint_bub_ms( 12, 17, 0 ), false );
+                speaker->setpos( here, tripoint_bub_ms( 22, 20, 0 ), false );
+                here.build_map_cache( 0 );
+                REQUIRE( first->sees( here, player ) );
+                REQUIRE_FALSE( second->sees( here, player ) );
+                REQUIRE( radio_meeting::take_camp_hail( player ) == nullptr );
+            } else if( opener == "attack" ) {
+                REQUIRE( radio_meeting::recruit_bandit_under_cover( player, *speaker ) );
+                REQUIRE( speaker->is_player_ally() );
+                first->on_attacked( *speaker );
+                REQUIRE( radio_meeting::camp_combat_active( uid ) );
+            }
+            radio_meeting::service_camp_combat( player );
+            if( opener == "neither" ) {
+                CHECK( quest->in_progress() );
+                CHECK_FALSE( radio_meeting::camp_combat_active( uid ) );
+            } else {
+                CHECK_FALSE( quest->in_progress() );
+                CHECK_FALSE( quest->has_failed() );
+                CHECK( radio_meeting::camp_combat_active( uid ) );
+                CHECK( first->is_enemy() );
+                first->on_attacked( player );
+                radio_meeting::service_camp_combat( player );
+                CHECK( radio_meeting::camp_combat_active( uid ) );
+            }
+            return;
+        }
+    }
+
     if( split ) {
         REQUIRE( radio_meeting::recruit_bandit_under_cover( player, *speaker ) );
         radio_meeting::note_bandit_conversation_closed( player, *speaker );
