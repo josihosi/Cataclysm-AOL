@@ -63,14 +63,20 @@ def sanitize_jsonish(value: Any) -> Any:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="OpenVINO GenAI LLM runner (stdin/stdout JSON).",
+        description="CAOL LLM runner (stdin/stdout JSON).",
     )
     parser.add_argument(
         "--backend",
         default="openvino",
-        choices=["openvino", "api", "ollama"],
-        help="Backend selection: openvino, api, or ollama.",
+        choices=["openvino", "api", "ollama", "chatgpt"],
+        help="Backend selection: openvino, api, ollama, or chatgpt.",
     )
+    parser.add_argument("--chatgpt-profile", default="", help="Dedicated absolute ChatGPT profile directory.")
+    parser.add_argument("--chatgpt-model", default="", help="Model slug from your ChatGPT account.")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--chatgpt-sign-in", action="store_true", help="Open the browser to sign in.")
+    actions.add_argument("--chatgpt-list-models", action="store_true", help="List authorized models as JSON.")
+    actions.add_argument("--chatgpt-sign-out", action="store_true", help="Sign out of the selected account.")
     parser.add_argument("--model-dir", help="Path to model directory.")
     parser.add_argument("--device", default="AUTO", help="Target device (default: AUTO).")
     parser.add_argument(
@@ -678,6 +684,9 @@ def main() -> int:
     if args.use_api:
         backend = "api"
 
+    if backend == "chatgpt":
+        return run_chatgpt_mode(args, log_fp)
+
     if backend == "api":
         if args.self_test:
             return run_api_self_test(args, log_fp)
@@ -983,6 +992,69 @@ def run_api_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
             log_line(log_fp, f"api request exception: {exc}")
             log_line(log_fp, traceback.format_exc())
             write_response({"request_id": request_id, "ok": False, "error": str(exc)}, log_fp=log_fp)
+    return 0
+
+
+def run_chatgpt_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
+    import chatgpt_backend as chatgpt
+
+    def perform(action):
+        if action == "chatgpt_sign_out":
+            return chatgpt.sign_out(args.chatgpt_profile)
+        if action == "chatgpt_sign_in":
+            chatgpt.sign_in(args.chatgpt_profile)
+        return chatgpt.catalog(args.chatgpt_profile, args.chatgpt_model)
+
+    def invoke(action, request=None):
+        request_id = request.get("request_id", "unknown") if request else action
+        try:
+            if action:
+                return {"request_id": request_id, "ok": True, **perform(action)}
+            prompt = request.get("prompt")
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise chatgpt.ChatGPTError("Missing prompt")
+            return {"request_id": request_id, "ok": True, "text": chatgpt.complete(
+                args.chatgpt_profile, args.chatgpt_model, prompt, request.get("messages"))}
+        except chatgpt.ChatGPTError as exc:
+            return {"request_id": request_id, "ok": False, "error": str(exc)}
+        except Exception:
+            # Auth exceptions can contain secrets in local variables, HTTP objects or URLs.
+            return {"request_id": request_id, "ok": False,
+                    "error": "The ChatGPT backend could not complete the request."}
+
+    for flag in ("chatgpt_sign_in", "chatgpt_list_models", "chatgpt_sign_out"):
+        if getattr(args, flag, False):
+            result = invoke(flag)
+            write_response(result)
+            return 0 if result["ok"] else 1
+
+    if args.self_test:
+        result = invoke(None, {"prompt": args.self_test_prompt, "request_id": "chatgpt_self_test"})
+        if result["ok"]:
+            print("self-test ok")
+            return 0
+        print("self-test failed: " + result["error"], file=sys.stderr)
+        return 1
+
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            request = read_request(line)
+            if not isinstance(request, dict):
+                raise ValueError
+        except (ValueError, TypeError):
+            write_response({"request_id": "unknown", "ok": False, "error": "Invalid runner request."})
+            continue
+        request_id = request.get("request_id", "unknown")
+        if request.get("command") == "shutdown":
+            write_response({"request_id": request_id, "ok": True, "shutdown": True})
+            return 0
+        action = request_id if request_id in (
+            "chatgpt_sign_in", "chatgpt_list_models", "chatgpt_sign_out") else None
+        if not action:
+            request_event(log_fp, "llm_request_started", request)
+        write_response(invoke(action, request), log_fp=None if action else log_fp)
     return 0
 
 

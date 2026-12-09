@@ -13,8 +13,7 @@ Call another group on the radio and arrange to meet. Be careful where you light 
 - **[Ollama setup](doc/llm/ollama.md)**: Start here if you want to run the model locally without an API key.
 - **[API via any-llm setup](doc/llm/any-llm.md)**: Use a supported provider and a model your API key can access.
 - **[OpenVINO setup](doc/llm/openvino.md)**: Use a compatible local model exported for OpenVINO.
-
-**Coming soon:** Sign in with ChatGPT (OAuth) is planned. It is not available in this build.
+- **[Sign in with ChatGPT](doc/llm/chatgpt.md)**: Use an eligible ChatGPT plan for NPC dialogue without an API key.
 
 ## What’s different from CDDA?
 

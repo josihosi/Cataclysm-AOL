@@ -157,6 +157,7 @@ Use the guide for your backend:
 - [Ollama](llm/ollama.md): local model, no API key.
 - [API via any-llm](llm/any-llm.md): hosted model using your provider’s API key.
 - [OpenVINO](llm/openvino.md): local model exported for OpenVINO.
+- [Sign in with ChatGPT](llm/chatgpt.md): use an eligible ChatGPT plan without an API key.
 
 ### Try it in game
 
