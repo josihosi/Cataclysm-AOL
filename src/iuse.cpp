@@ -57,7 +57,6 @@
 #include "flag.h"
 #include "flat_set.h" // IWYU pragma: keep
 #include "flexbuffer_json.h"
-#include "fungal_effects.h"
 #include "game.h"
 #include "game_constants.h"
 #include "game_inventory.h"
@@ -66,7 +65,6 @@
 #include "input_context.h"
 #include "input_enums.h"
 #include "input_popup.h"
-#include "inventory.h"
 #include "inventory_ui.h"
 #include "item.h"
 #include "item_contents.h"
@@ -85,7 +83,6 @@
 #include "map_selector.h"
 #include "mapdata.h"
 #include "martialarts.h"
-#include "memorial_logger.h"
 #include "memory_fast.h"
 #include "messages.h"
 #include "mongroup.h"
@@ -99,6 +96,7 @@
 #include "output.h"
 #include "overmap.h"
 #include "overmap_ui.h"
+#include "overmap_worldgen.h"
 #include "overmapbuffer.h"
 #include "pimpl.h"
 #include "player_activity.h"
@@ -117,6 +115,7 @@
 #include "stomach.h"
 #include "string_formatter.h"
 #include "teleport.h"
+#include "temp_crafting_inventory.h"
 #include "text_snippets.h"
 #include "translation.h"
 #include "translations.h"
@@ -131,6 +130,7 @@
 #include "veh_interact.h"
 #include "vehicle.h"
 #include "viewer.h"
+#include "visitable.h"
 #include "vitamin.h"
 #include "vpart_position.h"
 #include "vpart_range.h"
@@ -141,9 +141,6 @@
 static const activity_id ACT_JACKHAMMER( "ACT_JACKHAMMER" );
 static const activity_id ACT_PICKAXE( "ACT_PICKAXE" );
 
-static const addiction_id addiction_marloss_b( "marloss_b" );
-static const addiction_id addiction_marloss_r( "marloss_r" );
-static const addiction_id addiction_marloss_y( "marloss_y" );
 static const addiction_id addiction_nicotine( "nicotine" );
 
 static const ammotype ammo_battery( "battery" );
@@ -331,7 +328,6 @@ static const morale_type morale_food_bad( "morale_food_bad" );
 static const morale_type morale_food_good( "morale_food_good" );
 static const morale_type morale_game( "morale_game" );
 static const morale_type morale_game_found_kitten( "morale_game_found_kitten" );
-static const morale_type morale_marloss( "morale_marloss" );
 static const morale_type morale_music( "morale_music" );
 static const morale_type morale_wet( "morale_wet" );
 
@@ -343,7 +339,6 @@ static const mtype_id mon_spore( "mon_spore" );
 static const mtype_id mon_vortex( "mon_vortex" );
 
 static const mutation_category_id mutation_category_CATTLE( "CATTLE" );
-static const mutation_category_id mutation_category_MYCUS( "MYCUS" );
 
 static const quality_id qual_AXE( "AXE" );
 static const quality_id qual_GLARE( "GLARE" );
@@ -366,7 +361,6 @@ static const species_id species_ROBOT( "ROBOT" );
 
 static const ter_str_id ter_t_grave( "t_grave" );
 static const ter_str_id ter_t_grave_new( "t_grave_new" );
-static const ter_str_id ter_t_marloss( "t_marloss" );
 static const ter_str_id ter_t_pit( "t_pit" );
 static const ter_str_id ter_t_pit_corpsed( "t_pit_corpsed" );
 static const ter_str_id ter_t_pit_covered( "t_pit_covered" );
@@ -387,15 +381,8 @@ static const trait_id trait_EATPOISON( "EATPOISON" );
 static const trait_id trait_GILLS( "GILLS" );
 static const trait_id trait_ILLITERATE( "ILLITERATE" );
 static const trait_id trait_LIGHTWEIGHT( "LIGHTWEIGHT" );
-static const trait_id trait_MARLOSS( "MARLOSS" );
-static const trait_id trait_MARLOSS_AVOID( "MARLOSS_AVOID" );
-static const trait_id trait_MARLOSS_BLUE( "MARLOSS_BLUE" );
-static const trait_id trait_MARLOSS_YELLOW( "MARLOSS_YELLOW" );
-static const trait_id trait_M_DEPENDENT( "M_DEPENDENT" );
 static const trait_id trait_SPIRITUAL( "SPIRITUAL" );
 static const trait_id trait_THRESH_LUPINE( "THRESH_LUPINE" );
-static const trait_id trait_THRESH_MARLOSS( "THRESH_MARLOSS" );
-static const trait_id trait_THRESH_MYCUS( "THRESH_MYCUS" );
 static const trait_id trait_THRESH_PLANT( "THRESH_PLANT" );
 static const trait_id trait_TOLERANCE( "TOLERANCE" );
 static const trait_id trait_VAMPIRE( "VAMPIRE" );
@@ -495,7 +482,7 @@ std::optional<std::string> iuse::can_smoke( const Character &you )
     return std::nullopt;
 }
 
-std::optional<int> iuse::sewage( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::sewage( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( !p->query_yn( _( "Are you sure you want to drink… this?" ) ) ) {
         return std::nullopt;
@@ -506,13 +493,13 @@ std::optional<int> iuse::sewage( Character *p, item *, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::honeycomb( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::honeycomb( Character *p, item_location &, const tripoint_bub_ms & )
 {
     get_map().spawn_item( p->pos_bub(), itype_wax, 2 );
     return 1;
 }
 
-std::optional<int> iuse::xanax( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::xanax( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->add_msg_if_player( _( "You take some %s." ), it->tname() );
     p->add_effect( effect_took_xanax, 90_minutes );
@@ -528,7 +515,7 @@ std::optional<int> iuse::xanax( Character *p, item *it, const tripoint_bub_ms & 
  * @param it the item to be smoked.
  * @return Charges used in item smoked
  */
-std::optional<int> iuse::smoking( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::smoking( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     std::optional<std::string> litcig = can_smoke( *p );
     if( litcig.has_value() ) {
@@ -582,7 +569,7 @@ std::optional<int> iuse::smoking( Character *p, item *it, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::ecig( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::ecig( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->activation_success() ) {
         p->add_msg_if_player( m_bad, _( "You try to inhale from your %s, but something blocks the flow." ),
@@ -615,7 +602,7 @@ std::optional<int> iuse::ecig( Character *p, item *it, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::antibiotic( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::antibiotic( Character *p, item_location &, const tripoint_bub_ms & )
 {
     p->add_msg_player_or_npc( m_neutral,
                               _( "You take some antibiotics." ),
@@ -637,7 +624,7 @@ std::optional<int> iuse::antibiotic( Character *p, item *, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::eyedrops( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::eyedrops( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->cant_do_underwater() ) {
         return std::nullopt;
@@ -662,7 +649,7 @@ std::optional<int> iuse::eyedrops( Character *p, item *it, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::fungicide( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::fungicide( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->cant_do_underwater() ) {
         return std::nullopt;
@@ -719,7 +706,7 @@ std::optional<int> iuse::fungicide( Character *p, item *, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::antifungal( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::antifungal( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->cant_do_underwater() ) {
         return std::nullopt;
@@ -737,7 +724,7 @@ std::optional<int> iuse::antifungal( Character *p, item *, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::antiparasitic( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::antiparasitic( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->cant_do_underwater() ) {
         return std::nullopt;
@@ -786,7 +773,7 @@ std::optional<int> iuse::antiparasitic( Character *p, item *, const tripoint_bub
     return 1;
 }
 
-std::optional<int> iuse::anticonvulsant( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::anticonvulsant( Character *p, item_location &, const tripoint_bub_ms & )
 {
     p->add_msg_if_player( _( "You take some anticonvulsant medication." ) );
     /** @EFFECT_STR reduces duration of anticonvulsant medication */
@@ -807,7 +794,7 @@ std::optional<int> iuse::anticonvulsant( Character *p, item *, const tripoint_bu
     return 1;
 }
 
-std::optional<int> iuse::weed_cake( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::weed_cake( Character *p, item_location &, const tripoint_bub_ms & )
 {
     p->add_msg_if_player(
         _( "You start scarfing down the delicious cake.  It tastes a little funny, though…" ) );
@@ -831,7 +818,7 @@ std::optional<int> iuse::weed_cake( Character *p, item *, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::coke( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::coke( Character *p, item_location &, const tripoint_bub_ms & )
 {
     p->add_msg_if_player( _( "You snort a bump of coke." ) );
     /** @EFFECT_STR reduces duration of coke */
@@ -847,7 +834,7 @@ std::optional<int> iuse::coke( Character *p, item *, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::meth( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::meth( Character *p, item_location &, const tripoint_bub_ms & )
 {
     /** @EFFECT_STR reduces duration of meth */
     time_duration duration = 1_minutes * ( 60 - p->get_str() );
@@ -885,7 +872,7 @@ std::optional<int> iuse::meth( Character *p, item *, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::flu_vaccine( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::flu_vaccine( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->activation_success() ) {
         p->add_msg_if_player( m_bad, _( "You try to inject the vaccine, but the %s injector is stuck." ),
@@ -910,7 +897,7 @@ std::optional<int> iuse::flu_vaccine( Character *p, item *it, const tripoint_bub
     return 1;
 }
 
-std::optional<int> iuse::poison( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::poison( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->has_trait( trait_EATDEAD ) ) {
         return 1;
@@ -932,7 +919,7 @@ std::optional<int> iuse::poison( Character *p, item *it, const tripoint_bub_ms &
     return 1;
 }
 
-std::optional<int> iuse::meditate( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::meditate( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action meditate that requires character but no character is present",
@@ -951,7 +938,7 @@ std::optional<int> iuse::meditate( Character *p, item *it, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::thorazine( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::thorazine( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->has_effect( effect_took_thorazine ) ) {
         p->remove_effect( effect_took_thorazine );
@@ -976,7 +963,7 @@ std::optional<int> iuse::thorazine( Character *p, item *, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::prozac( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::prozac( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( !p->has_effect( effect_took_prozac ) ) {
         p->add_effect( effect_took_prozac, 12_hours );
@@ -991,7 +978,7 @@ std::optional<int> iuse::prozac( Character *p, item *, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::datura( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::datura( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         return std::nullopt;
@@ -1005,14 +992,14 @@ std::optional<int> iuse::datura( Character *p, item *it, const tripoint_bub_ms &
     return 1;
 }
 
-std::optional<int> iuse::flumed( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::flumed( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->add_effect( effect_took_flumed, 10_hours );
     p->add_msg_if_player( _( "You take some %s." ), it->tname() );
     return 1;
 }
 
-std::optional<int> iuse::flusleep( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::flusleep( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->add_effect( effect_took_flumed, 12_hours );
     p->mod_sleepiness( 30 );
@@ -1021,7 +1008,7 @@ std::optional<int> iuse::flusleep( Character *p, item *it, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::inhaler( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::inhaler( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->activation_success() ) {
         p->add_msg_player_or_npc( m_bad, _( "You try to take a puff from your %s, but nothing happens." ),
@@ -1043,7 +1030,7 @@ std::optional<int> iuse::inhaler( Character *p, item *it, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::oxygen_bottle( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::oxygen_bottle( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->activation_success() ) {
         add_msg( m_bad, _( "You try to take a deep breath from your %s, but something blocks the flow." ),
@@ -1070,7 +1057,7 @@ std::optional<int> iuse::oxygen_bottle( Character *p, item *it, const tripoint_b
     return 1;
 }
 
-std::optional<int> iuse::blech( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::blech( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     // TODO: Add more effects?
     if( it->made_of( phase_id::LIQUID ) ) {
@@ -1108,7 +1095,8 @@ std::optional<int> iuse::blech( Character *p, item *it, const tripoint_bub_ms & 
     return 1;
 }
 
-std::optional<int> iuse::blech_because_unclean( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::blech_because_unclean( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( !p->is_npc() ) {
         if( test_mode ) {
@@ -1129,7 +1117,7 @@ std::optional<int> iuse::blech_because_unclean( Character *p, item *it, const tr
     return 1;
 }
 
-std::optional<int> iuse::plantblech( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::plantblech( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     if( p->has_trait( trait_THRESH_PLANT ) ) {
         double multiplier = -1;
@@ -1152,7 +1140,7 @@ std::optional<int> iuse::plantblech( Character *p, item *it, const tripoint_bub_
     }
 }
 
-std::optional<int> iuse::chew( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::chew( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     // TODO: Add more effects?
     p->add_msg_if_player( _( "You chew your %s." ), it->tname() );
@@ -1185,7 +1173,7 @@ static void do_purify( Character &p )
     }
 }
 
-std::optional<int> iuse::purify_smart( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::purify_smart( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     std::vector<trait_id> valid; // Which flags the player has
     std::vector<std::string> valid_names; // Which flags the player has
@@ -1234,319 +1222,7 @@ std::optional<int> iuse::purify_smart( Character *p, item *it, const tripoint_bu
     return 1;
 }
 
-static void spawn_spores( const Character &p )
-{
-    int spores_spawned = 0;
-    map &here = get_map();
-    fungal_effects fe;
-    creature_tracker &creatures = get_creature_tracker();
-    for( const tripoint_bub_ms &dest : closest_points_first( p.pos_bub(), 4 ) ) {
-        if( here.impassable( dest ) ) {
-            continue;
-        }
-        float dist = rl_dist( dest, p.pos_bub() );
-        if( x_in_y( 1, dist ) ) {
-            fe.marlossify( dest );
-        }
-        if( creatures.creature_at( dest ) != nullptr ) {
-            continue;
-        }
-        if( one_in( 10 + 5 * dist ) && one_in( spores_spawned * 2 ) ) {
-            if( monster *const spore = g->place_critter_at( mon_spore, dest ) ) {
-                spore->friendly = -1;
-                spores_spawned++;
-            }
-        }
-    }
-}
-
-static void marloss_common( Character &p, item &it, const trait_id &current_color )
-{
-    static const std::map<trait_id, addiction_id> mycus_colors = {{
-            { trait_MARLOSS_BLUE, addiction_marloss_b }, { trait_MARLOSS_YELLOW, addiction_marloss_y }, { trait_MARLOSS, addiction_marloss_r }
-        }
-    };
-
-    if( p.has_trait( current_color ) || p.has_trait( trait_THRESH_MARLOSS ) ) {
-        p.add_msg_if_player( m_good,
-                             _( "As you eat the %s, you have a near-religious experience, feeling at one with your surroundings…" ),
-                             it.tname() );
-        p.add_morale( morale_marloss, 100, 1000 );
-        for( const std::pair<const trait_id, addiction_id> &pr : mycus_colors ) {
-            if( pr.first != current_color ) {
-                p.add_addiction( pr.second, 50 );
-            }
-        }
-
-        p.set_hunger( -10 );
-        spawn_spores( p );
-        return;
-    }
-
-    int marloss_count = std::count_if( mycus_colors.begin(), mycus_colors.end(),
-    [&p]( const std::pair<trait_id, addiction_id> &pr ) {
-        return p.has_trait( pr.first );
-    } );
-
-    /* If we're not already carriers of current type of Marloss, roll for a random effect:
-     * 1 - Mutate
-     * 2 - Mutate
-     * 3 - Mutate
-     * 4 - Painkiller
-     * 5 - Painkiller
-     * 6 - Cleanse radiation + Painkiller
-     * 7 - Fully satiate
-     * 8 - Vomit
-     * 9-12 - Give Marloss mutation
-     */
-    int effect = rng( 1, 12 );
-    if( effect <= 3 ) {
-        p.add_msg_if_player( _( "It tastes extremely strange!" ) );
-        p.mutate();
-        // Gruss dich, mutation drain, missed you!
-        p.mod_pain( 2 * rng( 1, 5 ) );
-        p.mod_stored_kcal( -87 );
-        p.mod_thirst( 10 );
-        p.mod_sleepiness( 5 );
-    } else if( effect <= 6 ) { // Radiation cleanse is below
-        p.add_msg_if_player( m_good, _( "You feel better all over." ) );
-        p.mod_painkiller( 30 );
-        p.mod_pain( -40 );
-        if( effect == 6 ) {
-            p.set_rad( 0 );
-        }
-    } else if( effect == 7 ) {
-
-        // previously used to set hunger to -10. with the new system, needs to do something
-        // else that actually makes sense, so it is a little bit more involved.
-        units::volume fulfill_vol = std::max( p.stomach.capacity( p ) / 8 - p.stomach.contains(), 0_ml );
-        if( fulfill_vol != 0_ml ) {
-            p.add_msg_if_player( m_good, _( "It is delicious, and very filling!" ) );
-            int fulfill_cal = units::to_milliliter( fulfill_vol * 6 );
-            p.stomach.mod_calories( fulfill_cal );
-            p.stomach.mod_contents( fulfill_vol );
-        } else {
-            p.add_msg_if_player( m_bad, _( "It is delicious, but you can't eat any more." ) );
-        }
-    } else if( effect == 8 ) {
-        p.add_msg_if_player( m_bad, _( "You take one bite, and immediately vomit!" ) );
-        p.vomit();
-    } else if( p.crossed_threshold() ) {
-        // Mycus Rejection.  Goo already present fights off the fungus.
-        p.add_msg_if_player( m_bad,
-                             _( "You feel a familiar warmth, but suddenly it surges into an excruciating burn as you convulse, vomiting, and black out…" ) );
-        if( p.is_avatar() ) {
-            get_memorial().add(
-                pgettext( "memorial_male", "Suffered Marloss Rejection." ),
-                pgettext( "memorial_female", "Suffered Marloss Rejection." ) );
-        }
-        p.vomit();
-        p.mod_pain( 90 );
-        p.hurtall( rng( 40, 65 ), nullptr ); // No good way to say "lose half your current HP"
-        /** @EFFECT_INT slightly reduces sleep duration when eating Mycus+goo */
-        p.fall_asleep( 10_hours - p.get_int() *
-                       1_minutes ); // Hope you were eating someplace safe.  Mycus v. goo in your guts is no joke.
-        for( const std::pair<const trait_id, addiction_id> &pr : mycus_colors ) {
-            p.unset_mutation( pr.first );
-            p.rem_addiction( pr.second );
-        }
-        p.set_mutation(
-            trait_MARLOSS_AVOID ); // And if you survive it's etched in your RNA, so you're unlikely to repeat the experiment.
-    } else if( marloss_count >= 2 ) {
-        p.add_msg_if_player( m_bad,
-                             _( "You feel a familiar warmth, but suddenly it surges into painful burning as you convulse and collapse to the ground…" ) );
-        /** @EFFECT_INT reduces sleep duration when eating wrong color Marloss */
-        p.fall_asleep( 40_minutes - 1_minutes * p.get_int() / 2 );
-        for( const std::pair<const trait_id, addiction_id> &pr : mycus_colors ) {
-            p.unset_mutation( pr.first );
-            p.rem_addiction( pr.second );
-        }
-
-        p.set_mutation( trait_THRESH_MARLOSS );
-        get_map().ter_set( p.pos_bub(), ter_t_marloss );
-        get_event_bus().send<event_type::crosses_marloss_threshold>( p.getID() );
-        p.add_msg_if_player( m_good,
-                             _( "You wake up in a Marloss bush.  Almost *cradled* in it, actually, as though it grew there for you." ) );
-        p.add_msg_if_player( m_good,
-                             //~ Beginning to hear the Mycus while conscious: that's it speaking
-                             _( "unity.  together we have reached the door.  we provide the final key.  now to pass through…" ) );
-    } else {
-        p.add_msg_if_player( _( "You feel a strange warmth spreading throughout your body…" ) );
-        p.set_mutation( current_color );
-        // Give us addictions to the other two colors, but cure one for current color
-        for( const std::pair<const trait_id, addiction_id> &pr : mycus_colors ) {
-            if( pr.first == current_color ) {
-                p.rem_addiction( pr.second );
-            } else {
-                p.add_addiction( pr.second, 60 );
-            }
-        }
-    }
-}
-
-static bool marloss_prevented( const Character &p )
-{
-    if( p.is_npc() ) {
-        return true;
-    }
-    if( p.has_trait( trait_MARLOSS_AVOID ) ) {
-        p.add_msg_if_player( m_warning,
-                             //~ "Nuh-uh" is a sound used for "nope", "no", etc.
-                             _( "After what happened that last time?  Nuh-uh.  You're not eating that alien poison." ) );
-        return true;
-    }
-    if( p.has_trait( trait_THRESH_MYCUS ) ) {
-        p.add_msg_if_player( m_info,
-                             _( "we no longer require this scaffolding.  we reserve it for other uses." ) );
-        return true;
-    }
-
-    return false;
-}
-
-std::optional<int> iuse::marloss( Character *p, item *it, const tripoint_bub_ms & )
-{
-    if( marloss_prevented( *p ) ) {
-        return std::nullopt;
-    }
-
-    get_event_bus().send<event_type::consumes_marloss_item>( p->getID(), it->typeId() );
-
-    marloss_common( *p, *it, trait_MARLOSS );
-    return 1;
-}
-
-std::optional<int> iuse::marloss_seed( Character *p, item *it, const tripoint_bub_ms & )
-{
-    if( !query_yn( _( "Are you sure you want to eat the %s?  You could plant it in a mound of dirt." ),
-                   colorize( it->tname(), it->color_in_inventory() ) ) ) {
-        return std::nullopt; // Save the seed for later!
-    }
-
-    if( marloss_prevented( *p ) ) {
-        return std::nullopt;
-    }
-
-    get_event_bus().send<event_type::consumes_marloss_item>( p->getID(), it->typeId() );
-
-    marloss_common( *p, *it, trait_MARLOSS_BLUE );
-    return 1;
-}
-
-std::optional<int> iuse::marloss_gel( Character *p, item *it, const tripoint_bub_ms & )
-{
-    if( marloss_prevented( *p ) ) {
-        return std::nullopt;
-    }
-
-    get_event_bus().send<event_type::consumes_marloss_item>( p->getID(), it->typeId() );
-
-    marloss_common( *p, *it, trait_MARLOSS_YELLOW );
-    return 1;
-}
-
-std::optional<int> iuse::mycus( Character *p, item *, const tripoint_bub_ms & )
-{
-    if( p->is_npc() ) {
-        return 1;
-    }
-    // Welcome our guide.  Welcome.  To. The Mycus.
-
-    // From an end-user perspective, dialogue should be presented uniformly:
-    // initial caps, as in human writing, or all lowercase letters.
-    // I think that all lowercase, because it contrasts with normal convention, reinforces the Mycus' alien nature
-
-    if( p->has_trait( trait_THRESH_MARLOSS ) ) {
-        get_event_bus().send<event_type::crosses_mycus_threshold>( p->getID() );
-        p->add_msg_if_player( m_neutral,
-                              _( "It tastes amazing, and you finish it quickly." ) );
-        p->add_msg_if_player( m_good, _( "You feel better all over." ) );
-        p->mod_painkiller( 30 );
-        p->set_rad( 0 );
-        p->healall( 4 ); // Can't make you a whole new person, but not for lack of trying
-        p->add_msg_if_player( m_good,
-                              _( "As it settles in, you feel ecstasy radiating through every part of your body…" ) );
-        p->add_morale( morale_marloss, 1000, 1000 ); // Last time you'll ever have it this good.  So enjoy.
-        p->add_msg_if_player( m_good,
-                              _( "Your eyes roll back in your head.  Everything dissolves into a blissful haze…" ) );
-        /** @EFFECT_INT slightly reduces sleep duration when eating Mycus */
-        p->fall_asleep( 5_hours - p->get_int() * 1_minutes );
-        p->unset_mutation( trait_THRESH_MARLOSS );
-        p->set_mutation( trait_THRESH_MYCUS );
-        g->invalidate_main_ui_adaptor();
-        //~ The Mycus does not use the term (or encourage the concept of) "you".  The PC is a local/native organism, but is now the Mycus.
-        //~ It still understands the concept, but uninitelligent fungaloids and mind-bent symbiotes should not need it.
-        //~ We are the Mycus.
-        popup( _( "we welcome into us.  we have endured long in this forbidding world." ) );
-        p->add_msg_if_player( " " );
-        p->add_msg_if_player( m_good,
-                              _( "A sea of white caps, waving gently.  A haze of spores wafting silently over a forest." ) );
-        g->invalidate_main_ui_adaptor();
-        popup( _( "the natives have a saying: \"e pluribus unum.\"  out of many, one." ) );
-        p->add_msg_if_player( " " );
-        p->add_msg_if_player( m_good,
-                              _( "The blazing pink redness of the berry.  The juices spreading across our tongue, the warmth draping over us like a lover's embrace." ) );
-        g->invalidate_main_ui_adaptor();
-        popup( _( "we welcome the union of our lines in our local guide.  we will prosper, and unite this world.  even now, our fruits adapt to better serve local physiology." ) );
-        p->add_msg_if_player( " " );
-        p->add_msg_if_player( m_good,
-                              _( "The sky-blue of the seed.  The nutty, creamy flavors intermingling with the berry, a memory that will never leave us." ) );
-        g->invalidate_main_ui_adaptor();
-        popup( _( "as, in time, shall we adapt to better welcome those who have not received us." ) );
-        p->add_msg_if_player( " " );
-        p->add_msg_if_player( m_good,
-                              _( "The amber-yellow of the sap.  Feel it flowing through our veins, taking the place of the strange, thin red gruel called \"blood.\"" ) );
-        g->invalidate_main_ui_adaptor();
-        popup( _( "we are the Mycus." ) );
-        /*p->add_msg_if_player( m_good,
-                              _( "We welcome into us.  We have endured long in this forbidding world." ) );
-        p->add_msg_if_player( m_good,
-                              _( "The natives have a saying: \"E Pluribus Unum\"  Out of many, one." ) );
-        p->add_msg_if_player( m_good,
-                              _( "We welcome the union of our lines in our local guide.  We will prosper, and unite this world." ) );
-        p->add_msg_if_player( m_good, _( "Even now, our fruits adapt to better serve local physiology." ) );
-        p->add_msg_if_player( m_good,
-                              _( "As, in time, shall we adapt to better welcome those who have not received us." ) );*/
-        map &here = get_map();
-        fungal_effects fe;
-        for( const tripoint_bub_ms &nearby_pos : here.points_in_radius( p->pos_bub(), 3 ) ) {
-            if( here.move_cost( nearby_pos ) != 0 && !here.has_furn( nearby_pos ) &&
-                !here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, nearby_pos ) &&
-                !here.has_flag( ter_furn_flag::TFLAG_NO_FLOOR, nearby_pos ) ) {
-                fe.marlossify( nearby_pos );
-            }
-        }
-        p->rem_addiction( addiction_marloss_r );
-        p->rem_addiction( addiction_marloss_b );
-        p->rem_addiction( addiction_marloss_y );
-    } else if( p->has_trait( trait_THRESH_MYCUS ) &&
-               !p->has_trait( trait_M_DEPENDENT ) ) { // OK, now set the hook.
-        if( !one_in( 3 ) ) {
-            p->mutate_category( mutation_category_MYCUS, false, true );
-            p->mod_stored_kcal( -87 );
-            p->mod_thirst( 10 );
-            p->mod_sleepiness( 5 );
-            p->add_morale( morale_marloss, 25, 200 ); // still covers up mutation pain
-        }
-    } else if( p->has_trait( trait_THRESH_MYCUS ) ) {
-        p->mod_painkiller( 5 );
-        p->mod_stim( 5 );
-    } else { // In case someone gets one without having been adapted first.
-        // Marloss is the Mycus' method of co-opting humans.  Mycus fruit is for symbiotes' maintenance and development.
-        p->add_msg_if_player(
-            _( "This tastes really weird!  You're not sure it's good for you…" ) );
-        p->mutate();
-        p->mod_pain( 2 * rng( 1, 5 ) );
-        p->mod_stored_kcal( -87 );
-        p->mod_thirst( 10 );
-        p->mod_sleepiness( 5 );
-        p->vomit(); // no hunger/quench benefit for you
-        p->mod_daily_health( -8, -50 );
-    }
-    return 1;
-}
-
-std::optional<int> iuse::petfood( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::petfood( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -1594,7 +1270,7 @@ std::optional<int> iuse::petfood( Character *p, item *it, const tripoint_bub_ms 
                 p->add_msg_if_player(
                     _( "Apparently, it's more interested in your flesh than the dog food in your hand!" ) );
                 if( halluc ) {
-                    item drop_me = p->reduce_charges( it, 1 );
+                    item drop_me = p->reduce_charges( &*it, 1 );
                     p->i_drop_at( drop_me );
                 } else {
                     p->consume_charges( *it, 1 );
@@ -1615,13 +1291,13 @@ std::optional<int> iuse::petfood( Character *p, item *it, const tripoint_bub_ms 
         if( petfood.feed.empty() ) {
             p->add_msg_if_player( m_good, _( "The %1$s is your pet now!" ), mon->get_name() );
         } else {
-            p->add_msg_if_player( m_good, petfood.feed, mon->get_name() );
+            p->add_msg_if_player( m_good, _( petfood.feed ), mon->get_name() );
         }
 
         mon->friendly = -1;
         mon->add_effect( effect_pet, 1_turns, true );
         if( halluc ) {
-            item drop_me = p->reduce_charges( it, 1 );
+            item drop_me = p->reduce_charges( &*it, 1 );
             p->i_drop_at( drop_me );
         } else {
             p->consume_charges( *it, 1 );
@@ -1632,7 +1308,7 @@ std::optional<int> iuse::petfood( Character *p, item *it, const tripoint_bub_ms 
     return std::nullopt;
 }
 
-std::optional<int> iuse::radio_mod( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::radio_mod( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         // Now THAT would be kinda cruel
@@ -1693,7 +1369,7 @@ std::optional<int> iuse::radio_mod( Character *p, item *, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::remove_all_mods( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::remove_all_mods( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( !p ) {
         return std::nullopt;
@@ -1722,7 +1398,7 @@ std::optional<int> iuse::remove_all_mods( Character *p, item *, const tripoint_b
         } );
         add_msg( m_info, _( "You remove the %s from the tool." ), mod->tname() );
         p->i_add_or_drop( *mod );
-        loc->remove_item( *mod );
+        loc.remove_item( *mod );
         remove_radio_mod( *loc, *p );
         loc->on_contents_changed();
     }
@@ -1751,7 +1427,7 @@ static bool good_fishing_spot( const tripoint_bub_ms &pos, Character *p )
     return true;
 }
 
-std::optional<int> iuse::fishing_rod( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::fishing_rod( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         // Long actions - NPCs don't like those yet.
@@ -1781,12 +1457,12 @@ std::optional<int> iuse::fishing_rod( Character *p, item *it, const tripoint_bub
     }
 
     p->add_msg_if_player( _( "You cast your line and wait to hook something…" ) );
-    p->assign_activity( fish_activity_actor( item_location( *p, it ),
+    p->assign_activity( fish_activity_actor( it,
                         g->get_fishable_locations_abs( MAX_VIEW_DISTANCE, *found ), 5_hours ) );
     return 0;
 }
 
-std::optional<int> iuse::fish_trap( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::fish_trap( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
     // Handle deploying fish trap.
@@ -1831,7 +1507,7 @@ std::optional<int> iuse::fish_trap( Character *p, item *it, const tripoint_bub_m
     it->active = true;
     it->set_age( 0_turns );
     here.add_item_or_charges( pnt, *it );
-    p->i_rem( it );
+    p->i_rem( &*it );
     p->add_msg_if_player( m_info,
                           _( "You place the fish trap; in three hours or so, you may catch some fish." ) );
 
@@ -1839,7 +1515,8 @@ std::optional<int> iuse::fish_trap( Character *p, item *it, const tripoint_bub_m
 
 }
 
-std::optional<int> iuse::fish_trap_tick( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::fish_trap_tick( Character *p, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     map &here = get_map();
     // Handle processing fish trap over time.
@@ -1930,7 +1607,7 @@ std::optional<int> iuse::fish_trap_tick( Character *p, item *it, const tripoint_
     return 0;
 }
 
-std::optional<int> iuse::extinguisher( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::extinguisher( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->ammo_sufficient( p ) ) {
         return std::nullopt;
@@ -2222,11 +1899,11 @@ class exosuit_interact
                 int ret = amenu.ret;
                 item_location loc_it;
                 item_location held = c.get_wielded_item();
-                if( !!held && held->has_item( *mod_it ) ) {
+                if( !!held && held.has_item( *mod_it ) ) {
                     loc_it = item_location( held, mod_it );
                 } else {
                     for( const item_location &loc : c.top_items_loc() ) {
-                        if( loc->has_item( *mod_it ) ) {
+                        if( loc.has_item( *mod_it ) ) {
                             loc_it = item_location( loc, mod_it );
                             break;
                         }
@@ -2315,7 +1992,7 @@ class exosuit_interact
         }
 };
 
-std::optional<int> iuse::mace( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::mace( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->ammo_sufficient( p ) ) {
         return std::nullopt;
@@ -2364,7 +2041,7 @@ std::optional<int> iuse::mace( Character *p, item *it, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::manage_exosuit( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::manage_exosuit( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p->is_avatar() ) {
         return std::nullopt;
@@ -2373,11 +2050,11 @@ std::optional<int> iuse::manage_exosuit( Character *p, item *it, const tripoint_
         add_msg( m_warning, _( "Your %s does not have any pockets to contain modules." ), it->tname() );
         return std::nullopt;
     }
-    p->mod_moves( -exosuit_interact::run( it ) );
+    p->mod_moves( -exosuit_interact::run( &*it ) );
     return 0;
 }
 
-std::optional<int> iuse::pack_cbm( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::pack_cbm( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     item_location bionic = g->inv_map_splice( []( const item & e ) {
         return e.is_bionic() && e.has_flag( flag_NO_PACKED );
@@ -2408,7 +2085,7 @@ std::optional<int> iuse::pack_cbm( Character *p, item *it, const tripoint_bub_ms
     return 0;
 }
 
-std::optional<int> iuse::pack_item( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::pack_item( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action pack_item that requires character but no character is present",
@@ -2438,7 +2115,7 @@ std::optional<int> iuse::pack_item( Character *p, item *it, const tripoint_bub_m
     return 0;
 }
 
-std::optional<int> iuse::water_purifier( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::water_purifier( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -2454,7 +2131,7 @@ std::optional<int> iuse::water_purifier( Character *p, item *it, const tripoint_
         return std::nullopt;
     }
 
-    const std::vector<item *> liquids = obj->items_with( []( const item & it ) {
+    const std::vector<item *> liquids = obj.items_with( []( const item & it ) {
         return it.typeId() == itype_water;
     } );
     int charges_of_water = 0;
@@ -2487,7 +2164,7 @@ std::optional<int> iuse::purify_water( Character *p, item *purifier, item_locati
         return std::nullopt;
     }
 
-    const std::vector<item *> liquids = water->items_with( []( const item & it ) {
+    const std::vector<item *> liquids = water.items_with( []( const item & it ) {
         return it.typeId() == itype_water || it.typeId() == itype_water_murky;
     } );
     int charges_of_water = 0;
@@ -2528,7 +2205,8 @@ std::optional<int> iuse::purify_water( Character *p, item *purifier, item_locati
     return std::nullopt;
 }
 
-std::optional<int> iuse::directional_antenna( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::directional_antenna( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     // Find out if we have an active radio
     auto radios = p->cache_get_items_with( itype_radio_on );
@@ -2588,7 +2266,7 @@ static int radio_static_chance( const radio_tower_reference &tref )
                  ( max_strength - RADIO_MIN_STRENGTH ) );
 }
 
-std::optional<int> iuse::radio_tick( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::radio_tick( Character *, item_location &it, const tripoint_bub_ms &pos )
 {
     std::string message = _( "Radio: Kssssssssssssh." );
     const radio_tower_reference tref = overmap_buffer.find_radio_station( it->frequency );
@@ -2648,7 +2326,7 @@ std::optional<int> iuse::radio_tick( Character *, item *it, const tripoint_bub_m
     return 0;
 }
 
-std::optional<int> iuse::radio_on( Character *, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::radio_on( Character *, item_location &it, const tripoint_bub_ms & )
 {
 
     if( !it->activation_success() ) {
@@ -2703,7 +2381,8 @@ std::optional<int> iuse::radio_on( Character *, item *it, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::noise_emitter_on( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::noise_emitter_on( Character *, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     if( !it->activation_success() ) {
         add_msg( m_bad, _( "Your %s goes silent for a moment." ), it->tname() );
@@ -2715,7 +2394,8 @@ std::optional<int> iuse::noise_emitter_on( Character *, item *it, const tripoint
     return 0;
 }
 
-std::optional<int> iuse::emf_passive_on( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::emf_passive_on( Character *, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     if( !it->activation_success() ) {
         add_msg( m_bad, _( "Your %s goes silent for a moment." ), it->tname() );
@@ -2774,7 +2454,7 @@ std::optional<int> iuse::emf_passive_on( Character *, item *it, const tripoint_b
     return 0;
 }
 
-std::optional<int> iuse::ma_manual( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::ma_manual( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     // [CR] - should NPCs just be allowed to learn this stuff? Just like that?
 
@@ -2791,12 +2471,12 @@ std::optional<int> iuse::ma_manual( Character *p, item *it, const tripoint_bub_m
 }
 
 // TODO: Why does this exist?
-std::optional<int> iuse::crowbar_weak( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::crowbar_weak( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     return iuse::crowbar( p, it, pos );
 }
 
-std::optional<int> iuse::crowbar( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::crowbar( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -2847,7 +2527,7 @@ std::optional<int> iuse::crowbar( Character *p, item *it, const tripoint_bub_ms 
     }
 
     if( prying->prying_nails ) {
-        p->assign_activity( prying_activity_actor( pnt, item_location{*p, it} ) );
+        p->assign_activity( prying_activity_actor( pnt, it ) );
         return std::nullopt;
     }
 
@@ -2867,12 +2547,12 @@ std::optional<int> iuse::crowbar( Character *p, item *it, const tripoint_bub_ms 
         return std::nullopt;
     }
 
-    p->assign_activity( prying_activity_actor( pnt, item_location{*p, it} ) );
+    p->assign_activity( prying_activity_actor( pnt, it ) );
 
     return std::nullopt;
 }
 
-std::optional<int> iuse::makemound( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::makemound( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action makemound that requires character but no character is present",
@@ -2898,7 +2578,7 @@ std::optional<int> iuse::makemound( Character *p, item *it, const tripoint_bub_m
     if( here.has_flag( ter_furn_flag::TFLAG_PLOWABLE, pnt ) &&
         !here.has_flag( ter_furn_flag::TFLAG_PLANT, pnt ) ) {
         p->add_msg_if_player( _( "You start churning up the earth here." ) );
-        p->assign_activity( churn_activity_actor( 18000, item_location( *p, it ) ) );
+        p->assign_activity( churn_activity_actor( 18000, it ) );
         p->activity.placement = here.get_abs( pnt );
         return 1;
     } else {
@@ -2907,7 +2587,7 @@ std::optional<int> iuse::makemound( Character *p, item *it, const tripoint_bub_m
     }
 }
 
-std::optional<int> iuse::dig( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::dig( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action dig that requires character but no character is present",
@@ -2931,7 +2611,7 @@ std::optional<int> iuse::dig( Character *p, item *it, const tripoint_bub_ms & )
     return 0;
 }
 
-std::optional<int> iuse::dig_channel( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::dig_channel( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action dig_channel that requires character but no character is present",
@@ -2951,7 +2631,7 @@ std::optional<int> iuse::dig_channel( Character *p, item *it, const tripoint_bub
     return 0;
 }
 
-std::optional<int> iuse::fill_pit( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::fill_pit( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action fill_pit that requires character but no character is present",
@@ -2971,7 +2651,7 @@ std::optional<int> iuse::fill_pit( Character *p, item *it, const tripoint_bub_ms
     return 0;
 }
 
-std::optional<int> iuse::clear_rubble( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::clear_rubble( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action clear_rubble that requires character but no character is present",
@@ -2991,7 +2671,7 @@ std::optional<int> iuse::clear_rubble( Character *p, item *it, const tripoint_bu
     return 0;
 }
 
-std::optional<int> iuse::siphon( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::siphon( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -3041,7 +2721,7 @@ std::optional<int> iuse::siphon( Character *p, item *, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::change_eyes( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::change_eyes( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->is_avatar() ) {
         p->customize_appearance( customize_appearance_choice::EYES );
@@ -3049,7 +2729,7 @@ std::optional<int> iuse::change_eyes( Character *p, item *, const tripoint_bub_m
     return std::nullopt;
 }
 
-std::optional<int> iuse::change_skin( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::change_skin( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->is_avatar() ) {
         p->customize_appearance( customize_appearance_choice::SKIN );
@@ -3133,15 +2813,15 @@ static std::optional<int> dig_tool( Character *p, item *it, const tripoint_bub_m
     return 0; // handled when the activity finishes
 }
 
-std::optional<int> iuse::jackhammer( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::jackhammer( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
-    return dig_tool( p, it, pos, ACT_JACKHAMMER,
+    return dig_tool( p, &*it, pos, ACT_JACKHAMMER,
                      _( "Drill where?" ), _( "You can't drill there." ),
                      _( "You start drilling into the %1$s with your %2$s." ) );
 
 }
 
-std::optional<int> iuse::pick_lock( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::pick_lock( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     if( p->is_npc() ) {
         return std::nullopt;
@@ -3159,21 +2839,18 @@ std::optional<int> iuse::pick_lock( Character *p, item *it, const tripoint_bub_m
         return std::nullopt;
     }
 
-    you.assign_activity( lockpick_activity_actor::use_item( item_location( you, it ),
-                         get_map().get_abs( *target ),
-                         *p
-                                                          ) );
+    you.assign_activity( lockpick_activity_actor::use_item( it, get_map().get_abs( *target ), *p ) );
     return 1;
 }
 
-std::optional<int> iuse::pickaxe( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::pickaxe( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
-    return dig_tool( p, it, pos, ACT_PICKAXE,
+    return dig_tool( p, &*it, pos, ACT_PICKAXE,
                      _( "Mine where?" ), _( "You can't mine there." ), _( "You strike the %1$s with your %2$s." ) );
 
 }
 
-std::optional<int> iuse::geiger( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::geiger( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->activation_success() ) {
         p->add_msg_if_player( m_bad, _( "Your %s fails to react." ), it->tname() );
@@ -3227,7 +2904,7 @@ std::optional<int> iuse::geiger( Character *p, item *it, const tripoint_bub_ms &
     return 1;
 }
 
-std::optional<int> iuse::geiger_active( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::geiger_active( Character *, item_location &it, const tripoint_bub_ms &pos )
 {
     bool activation_success = it->activation_success();
 
@@ -3271,7 +2948,7 @@ std::optional<int> iuse::geiger_active( Character *, item *it, const tripoint_bu
     return 0;
 }
 
-std::optional<int> iuse::teleport( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::teleport( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         // That would be evil
@@ -3288,7 +2965,7 @@ std::optional<int> iuse::teleport( Character *p, item *it, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::can_goo( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::can_goo( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -3341,7 +3018,7 @@ std::optional<int> iuse::can_goo( Character *p, item *it, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::granade_act( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::granade_act( Character *, item_location &it, const tripoint_bub_ms &pos )
 {
     if( pos.x() == -999 || pos.y() == -999 ) {
         return std::nullopt;
@@ -3488,7 +3165,7 @@ std::optional<int> iuse::granade_act( Character *, item *it, const tripoint_bub_
     return 1;
 }
 
-std::optional<int> iuse::acidbomb_act( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::acidbomb_act( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     if( !p ) {
         it->charges = -1;
@@ -3501,7 +3178,8 @@ std::optional<int> iuse::acidbomb_act( Character *p, item *it, const tripoint_bu
     return std::nullopt;
 }
 
-std::optional<int> iuse::grenade_inc_act( Character *p, item *, const tripoint_bub_ms &pos )
+std::optional<int> iuse::grenade_inc_act( Character *p, item_location &,
+        const tripoint_bub_ms &pos )
 {
     if( pos.x() == -999 || pos.y() == -999 ) {
         return std::nullopt;
@@ -3528,7 +3206,8 @@ std::optional<int> iuse::grenade_inc_act( Character *p, item *, const tripoint_b
     return 0;
 }
 
-std::optional<int> iuse::firecracker_pack_act( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::firecracker_pack_act( Character *, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     int seconds_left = to_seconds<int>( it->countdown_point - calendar::turn );
 
@@ -3553,7 +3232,7 @@ std::optional<int> iuse::firecracker_pack_act( Character *, item *it, const trip
     return 0;
 }
 
-std::optional<int> iuse::mininuke( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::mininuke( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->activation_success() ) {
         p->add_msg_if_player( _( "You try to set the timer of the %s, but the screen remains blank." ),
@@ -3576,7 +3255,7 @@ std::optional<int> iuse::mininuke( Character *p, item *it, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::portal( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::portal( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
     const tripoint_bub_ms pos = p->pos_bub( here );
@@ -3592,7 +3271,7 @@ std::optional<int> iuse::portal( Character *p, item *it, const tripoint_bub_ms &
     return 1;
 }
 
-std::optional<int> iuse::tazer( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::tazer( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     if( !it->ammo_sufficient( p ) ) {
         return std::nullopt;
@@ -3762,13 +3441,13 @@ void iuse::make_music( Character *p, const tripoint_bub_ms &source, int volume, 
     }
     p->add_effect( effect_music, 1_turns );
     if( max_morale > 0 ) {
-        p->add_morale( morale_music, 1, max_morale, 2_hours, 30_minutes );
+        p->add_morale( morale_music, 1, max_morale, 2_hours, 30_minutes, true );
     } else if( max_morale < 0 ) {
-        p->add_morale( morale_music, -1, max_morale, 2_hours, 30_minutes );
+        p->add_morale( morale_music, -1, max_morale, 2_hours, 30_minutes, true );
     }
 }
 
-std::optional<int> iuse::mp3_on( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::mp3_on( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     if( !it->activation_success() ) {
         if( p ) {
@@ -3783,7 +3462,7 @@ std::optional<int> iuse::mp3_on( Character *p, item *it, const tripoint_bub_ms &
     return 0;
 }
 
-std::optional<int> iuse::rpgdie( Character *you, item *die, const tripoint_bub_ms & )
+std::optional<int> iuse::rpgdie( Character *you, item_location &die, const tripoint_bub_ms & )
 {
     if( you->cant_do_mounted() ) {
         return std::nullopt;
@@ -3805,69 +3484,48 @@ std::optional<int> iuse::rpgdie( Character *you, item *die, const tripoint_bub_m
     return roll;
 }
 
-std::optional<int> iuse::dive_tank( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::scba_mask_activate( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
-    if( p && p->is_worn( *it ) ) {
-        if( p->is_underwater() && p->oxygen < 10 ) {
-            if( !it->activation_success() ) {
-                p->add_msg_if_player( m_bad,
-                                      _( "You try to take a deep breath from your %s, but something blocks the flow." ), it->tname() );
-                return std::nullopt;
-            }
+    if( !p->has_item_with_flag( flag_SCBA_TANK_ON ) ) {
+        p->add_msg_if_player( m_bad,
+                              _( "You don't have an active air source." ), it->tname() );
+    } else if( !it->activation_success() ) {
+        p->add_msg_if_player( m_bad, _( "You fail to adjust your damaged %s so it doesn't leak." ),
+                              it->tname() );
+        return std::nullopt;
 
-            p->oxygen += 20;
-        }
-        if( one_in( 15 ) ) {
-            p->add_msg_if_player( m_bad, _( "You take a deep breath from your %s." ), it->tname() );
-        }
-        if( it->ammo_remaining( ) == 0 ) {
-            p->add_msg_if_player( m_bad, _( "Air in your %s runs out." ), it->tname() );
-            it->erase_var( "overwrite_env_resist" );
-            it->type->transform_into.value().transform( p, *it, true );
-        }
-    } else { // not worn = off thanks to on-demand regulator
-        it->erase_var( "overwrite_env_resist" );
-        it->type->transform_into.value().transform( p, *it, true );
+    } else {
+        p->add_msg_if_player(
+            _( "You test the regulator and prep your %s for breathing.  Air is flowing." ), it->tname() );
+        it->active = true;
+        it->convert( itype_id( it->typeId().str() + "_scba_on" ), p );
     }
 
     return 0;
 }
 
-std::optional<int> iuse::dive_tank_activate( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::scba_tank_activate( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
-    if( it->ammo_remaining( ) == 0 ) {
-        p->add_msg_if_player( _( "Your %s is empty." ), it->tname() );
-    } else if( it->active ) { //off
-        if( it->activation_success() ) {
-            p->add_msg_if_player( _( "You turn off the regulator and close the air valve." ) );
-            it->erase_var( "overwrite_env_resist" );
-            it->type->transform_into.value().transform( p, *it, true );
-        } else {
-            p->add_msg_if_player( m_bad,
-                                  _( "You try to turn off the regulator and close the air valve of your %s, but the valve is stuck." ),
-                                  it->tname() );
-            return std::nullopt;
-        }
+    if( !p->has_item_with_flag( flag_SCBA ) ) {
+        p->add_msg_if_player( m_bad,
+                              _( "You don't have a regulator to attach to your %s." ), it->tname() );
+    } else if( !it->activation_success() ) {
+        p->add_msg_if_player( m_bad, _( "The valve on your %s is stuck!" ),
+                              it->tname() );
+        return std::nullopt;
 
-    } else { //on
-        if( !p->is_worn( *it ) ) {
-            p->add_msg_if_player( _( "You should wear it first." ) );
-        } else {
-            if( it->activation_success() ) {
-                p->add_msg_if_player( _( "You turn on the regulator and open the air valve." ) );
-                it->set_var( "overwrite_env_resist", it->get_base_env_resist_w_filter() );
-                it->convert( itype_id( it->typeId().str() + "_on" ) ).active = true;
-            } else {
-                p->add_msg_if_player( m_bad,
-                                      _( "You try to turn on the regulator and open the air valve of your %s, but the valve is stuck." ),
-                                      it->tname() );
-            }
-        }
+    } else {
+        p->add_msg_if_player( _( "You open the valve on your %s." ), it->tname() );
+        it->active = true;
+        it->convert( itype_id( it->typeId().str() + "_on" ), p );
     }
-    return 1;
+
+    return 0;
 }
 
-std::optional<int> iuse::solarpack( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::solarpack( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action solarpack that requires character but no character is present",
@@ -3909,7 +3567,7 @@ std::optional<int> iuse::solarpack( Character *p, item *it, const tripoint_bub_m
     return 0;
 }
 
-std::optional<int> iuse::solarpack_off( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::solarpack_off( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -3941,7 +3599,8 @@ std::optional<int> iuse::solarpack_off( Character *p, item *it, const tripoint_b
     return 0;
 }
 
-std::optional<int> iuse::gasmask_activate( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::gasmask_activate( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( it->ammo_remaining( ) == 0 ) {
         p->add_msg_if_player( _( "Your %s doesn't have a filter." ), it->tname() );
@@ -3959,7 +3618,8 @@ std::optional<int> iuse::gasmask_activate( Character *p, item *it, const tripoin
     return 0;
 }
 
-std::optional<int> iuse::papr_mask_activate( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::papr_mask_activate( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( !p->has_item_with_flag( flag_PAPR_BLOWER ) ) {
         p->add_msg_if_player( m_bad,
@@ -3978,7 +3638,7 @@ std::optional<int> iuse::papr_mask_activate( Character *p, item *it, const tripo
     return 0;
 }
 
-std::optional<int> iuse::gasmask( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::gasmask( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     map &here = get_map();
 
@@ -4041,7 +3701,7 @@ std::optional<int> iuse::gasmask( Character *p, item *it, const tripoint_bub_ms 
     return 0;
 }
 
-std::optional<int> iuse::papr_mask( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::papr_mask( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p && p->is_worn( *it ) ) {
         if( it->activation_success() ) {
@@ -4061,7 +3721,7 @@ std::optional<int> iuse::papr_mask( Character *p, item *it, const tripoint_bub_m
     return 0;
 }
 
-std::optional<int> iuse::papr_blower( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::papr_blower( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     map &here = get_map();
     // calculate amount of absorbed gas per filter charge
@@ -4107,7 +3767,19 @@ std::optional<int> iuse::papr_blower( Character *p, item *it, const tripoint_bub
     return 0;
 }
 
-std::optional<int> iuse::portable_game( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::scba_mask( Character *p, item_location &it, const tripoint_bub_ms & )
+{
+    if( p && p->is_worn( *it ) ) {
+        if( p && !p->has_item_with_flag( flag_SCBA_TANK_ON ) ) {
+            it->active = false;
+            it->type->transform_into.value().transform( p, *it, true );
+            p->add_msg_if_player( m_bad, _( "Air has stopped flowing into your %s!" ), it->tname() );
+        }
+    }
+    return 0;
+}
+
+std::optional<int> iuse::portable_game( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     const map &here = get_map();
 
@@ -4204,7 +3876,7 @@ std::optional<int> iuse::portable_game( Character *p, item *it, const tripoint_b
                 n->assign_activity( portable_game_act );
             }
         }
-        portable_game_activity_actor portable_game_act( 15_minutes, item_location( *p, it ),
+        portable_game_activity_actor portable_game_act( 15_minutes, it,
                 entertain_players, winner );
         p->assign_activity( portable_game_act );
 
@@ -4250,7 +3922,7 @@ std::optional<int> iuse::portable_game( Character *p, item *it, const tripoint_b
     return 0;
 }
 
-std::optional<int> iuse::fitness_check( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::fitness_check( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->has_trait( trait_ILLITERATE ) ) {
         p->add_msg_if_player( m_info, _( "You don't know what you're looking at." ) );
@@ -4305,7 +3977,7 @@ std::optional<int> iuse::fitness_check( Character *p, item *it, const tripoint_b
     return 1;
 }
 
-std::optional<int> iuse::hand_crank( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::hand_crank( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         // Long action
@@ -4330,7 +4002,7 @@ std::optional<int> iuse::hand_crank( Character *p, item *it, const tripoint_bub_
             p->add_msg_if_player( _( "You start cranking the %s to charge its %s." ), it->tname(),
                                   it->magazine_current()->tname() );
             // 1 day is an upper bound; expectation is it runs until the player is too tired.
-            p->assign_activity( hand_crank_activity_actor( 1_days, item_location( *p, it ) ) );
+            p->assign_activity( hand_crank_activity_actor( 1_days, it ) );
         } else {
             p->add_msg_if_player( _( "You could use the %s to charge its %s, but it's already charged." ),
                                   it->tname(), magazine->tname() );
@@ -4341,7 +4013,7 @@ std::optional<int> iuse::hand_crank( Character *p, item *it, const tripoint_bub_
     return 0;
 }
 
-std::optional<int> iuse::vibe( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::vibe( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         // Long action
@@ -4353,6 +4025,7 @@ std::optional<int> iuse::vibe( Character *p, item *it, const tripoint_bub_ms & )
         return std::nullopt;
     }
     if( p->is_underwater() && ( !( p->has_trait( trait_GILLS ) ||
+                                   ( p->worn_with_flag( flag_SCBA ) && p->has_item_with_flag( flag_SCBA_TANK_ON ) ) ||
                                    p->is_wearing( itype_rebreather_on ) ||
                                    p->is_wearing( itype_rebreather_xl_on ) ||
                                    p->is_wearing( itype_mask_h20survivor_on ) ) ) ) {
@@ -4379,12 +4052,12 @@ std::optional<int> iuse::vibe( Character *p, item *it, const tripoint_bub_ms & )
             p->add_msg_if_player( _( "You whip out your %s and start getting the tension out." ),
                                   it->tname() );
         }
-        p->assign_activity( vibe_activity_actor( 20_minutes, item_location( *p, it ) ) );
+        p->assign_activity( vibe_activity_actor( 20_minutes, it ) );
     }
     return 1;
 }
 
-std::optional<int> iuse::vortex( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::vortex( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     std::vector<point_rel_ms> spawn;
     spawn.reserve( 28 );
@@ -4413,7 +4086,7 @@ std::optional<int> iuse::vortex( Character *p, item *it, const tripoint_bub_ms &
     return 0;
 }
 
-std::optional<int> iuse::dog_whistle( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::dog_whistle( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     const map &here = get_map();
 
@@ -4484,7 +4157,7 @@ std::optional<int> iuse::dog_whistle( Character *p, item *it, const tripoint_bub
     return 1;
 }
 
-std::optional<int> iuse::call_of_tindalos( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::call_of_tindalos( Character *p, item_location &, const tripoint_bub_ms & )
 {
     map &here = get_map();
     for( const tripoint_bub_ms &dest : here.points_in_radius( p->pos_bub(), 12 ) ) {
@@ -4496,7 +4169,7 @@ std::optional<int> iuse::call_of_tindalos( Character *p, item *, const tripoint_
     return 1;
 }
 
-std::optional<int> iuse::blood_draw( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::blood_draw( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         return std::nullopt;    // No NPCs for now!
@@ -4541,7 +4214,7 @@ std::optional<int> iuse::blood_draw( Character *p, item *it, const tripoint_bub_
             if( it->inc_damage() ) {
                 p->add_msg_if_player( m_info, _( "…but acidic blood melts the %s, destroying it!" ),
                                       it->tname() );
-                p->i_rem( it );
+                p->i_rem( &*it );
                 return 0;
             }
             p->add_msg_if_player( m_info, _( "…but acidic blood damages the %s!" ), it->tname() );
@@ -4575,7 +4248,7 @@ void iuse::cut_log_into_planks( Character &p )
     p.activity.placement = get_map().get_abs( p.pos_bub() );
 }
 
-std::optional<int> iuse::lumber( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::lumber( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action lumber that requires character but no character is present",
@@ -4628,7 +4301,7 @@ static int chop_moves( Character *p, item *it )
     return moves;
 }
 
-std::optional<int> iuse::chop_tree( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::chop_tree( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action chop_tree that requires character but no character is present",
@@ -4663,18 +4336,18 @@ std::optional<int> iuse::chop_tree( Character *p, item *it, const tripoint_bub_m
     if( p->is_avatar() && !g->warn_player_maybe_anger_local_faction( true ) ) {
         return std::nullopt; // player declined to anger locals
     }
-    int moves = chop_moves( p, it );
+    int moves = chop_moves( p, &*it );
     const std::vector<Character *> helpers = p->get_crafting_helpers();
     for( std::size_t i = 0; i < helpers.size() && i < 3; i++ ) {
         add_msg( m_info, _( "%s helps with this task…" ), helpers[i]->get_name() );
     }
-    p->assign_activity( chop_tree_activity_actor( moves, item_location( *p, it ) ) );
+    p->assign_activity( chop_tree_activity_actor( moves, it ) );
     p->activity.placement = here.get_abs( pnt );
 
     return 1;
 }
 
-std::optional<int> iuse::chop_logs( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::chop_logs( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p ) {
         debugmsg( "%s called action chop_logs that requires character but no character is present",
@@ -4708,18 +4381,18 @@ std::optional<int> iuse::chop_logs( Character *p, item *it, const tripoint_bub_m
         return std::nullopt;
     }
 
-    int moves = chop_moves( p, it );
+    int moves = chop_moves( p, &*it );
     const std::vector<Character *> helpers = p->get_crafting_helpers();
     for( std::size_t i = 0; i < helpers.size() && i < 3; i++ ) {
         add_msg( m_info, _( "%s helps with this task…" ), helpers[i]->get_name() );
     }
-    p->assign_activity( chop_logs_activity_actor( moves, item_location( *p, it ) ) );
+    p->assign_activity( chop_logs_activity_actor( moves, it ) );
     p->activity.placement = here.get_abs( pnt );
 
     return 1;
 }
 
-std::optional<int> iuse::oxytorch( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::oxytorch( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ) {
         // Long action
@@ -4767,12 +4440,12 @@ std::optional<int> iuse::oxytorch( Character *p, item *it, const tripoint_bub_ms
         return std::nullopt;
     }
 
-    p->assign_activity( oxytorch_activity_actor( pnt, item_location{*p, it} ) );
+    p->assign_activity( oxytorch_activity_actor( pnt, it ) );
 
     return std::nullopt;
 }
 
-std::optional<int> iuse::hacksaw( Character *p, item *it, const tripoint_bub_ms &it_pnt )
+std::optional<int> iuse::hacksaw( Character *p, item_location &it, const tripoint_bub_ms &it_pnt )
 {
     if( !p ) {
         debugmsg( "%s called action hacksaw that requires character but no character is present",
@@ -4820,7 +4493,7 @@ std::optional<int> iuse::hacksaw( Character *p, item *it, const tripoint_bub_ms 
     }
     // Assign activity to calculate total_moves via ::start _before_ asking for confirmation.
     if( p->pos_bub() == it_pnt ) {
-        p->assign_activity( hacksaw_activity_actor( pnt, item_location{ *p, it } ) );
+        p->assign_activity( hacksaw_activity_actor( pnt, it ) );
     } else {
         p->assign_activity( hacksaw_activity_actor( pnt, it->typeId(), it_pnt ) );
     }
@@ -4880,7 +4553,7 @@ std::optional<int> iuse::hacksaw( Character *p, item *it, const tripoint_bub_ms 
     return std::nullopt;
 }
 
-std::optional<int> iuse::boltcutters( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::boltcutters( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -4915,11 +4588,11 @@ std::optional<int> iuse::boltcutters( Character *p, item *it, const tripoint_bub
         return std::nullopt;
     }
 
-    p->assign_activity( boltcutting_activity_actor( pnt, item_location{*p, it} ) );
+    p->assign_activity( boltcutting_activity_actor( pnt, it ) );
     return std::nullopt;
 }
 
-std::optional<int> iuse::mop( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::mop( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -4966,7 +4639,7 @@ std::optional<int> iuse::mop( Character *p, item *it, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::spray_can( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::spray_can( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -4982,7 +4655,7 @@ std::optional<int> iuse::spray_can( Character *p, item *it, const tripoint_bub_m
         return std::nullopt;
     }
 
-    return handle_ground_graffiti( *p, it, _( "Spray what?" ), &here, dest_.value() );
+    return handle_ground_graffiti( *p, &*it, _( "Spray what?" ), &here, dest_.value() );
 }
 
 std::optional<int> iuse::handle_ground_graffiti( Character &p, item *it, const std::string &prefix,
@@ -5028,7 +4701,7 @@ std::optional<int> iuse::handle_ground_graffiti( Character &p, item *it, const s
     }
 }
 
-std::optional<int> iuse::heat_food( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::heat_food( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( get_map().has_nearby_fire( p->pos_bub() ) ) {
         heat_solid_items( p, it, p->pos_bub() );
@@ -5047,7 +4720,7 @@ std::optional<int> iuse::heat_food( Character *p, item *it, const tripoint_bub_m
     return std::nullopt;
 }
 
-std::optional<int> iuse::hotplate( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::hotplate( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -5063,7 +4736,7 @@ std::optional<int> iuse::hotplate( Character *p, item *it, const tripoint_bub_ms
     return std::nullopt;
 }
 
-std::optional<int> iuse::hotplate_atomic( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::hotplate_atomic( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -5075,9 +4748,9 @@ std::optional<int> iuse::hotplate_atomic( Character *p, item *it, const tripoint
     return std::nullopt;
 }
 
-std::optional<int> iuse::towel( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::towel( Character *p, item_location &it, const tripoint_bub_ms & )
 {
-    return towel_common( p, it, false );
+    return towel_common( p, &*it, false );
 }
 
 int iuse::towel_common( Character *p, item *it, bool )
@@ -5150,14 +4823,15 @@ int iuse::towel_common( Character *p, item *it, bool )
     return it ? 1 : 0;
 }
 
-std::optional<int> iuse::unfold_generic( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::unfold_generic( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->assign_activity( vehicle_unfolding_activity_actor( *it ) );
-    p->i_rem( it );
+    p->i_rem( &*it );
     return 0;
 }
 
-std::optional<int> iuse::adrenaline_injector( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::adrenaline_injector( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( p->is_npc() && p->get_effect_dur( effect_adrenaline ) >= 30_minutes ) {
         return std::nullopt;
@@ -5180,7 +4854,7 @@ std::optional<int> iuse::adrenaline_injector( Character *p, item *it, const trip
     return 1;
 }
 
-std::optional<int> iuse::jet_injector( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::jet_injector( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->ammo_sufficient( p ) ) {
         p->add_msg_if_player( m_info, _( "The jet injector is empty." ) );
@@ -5208,9 +4882,9 @@ std::optional<int> iuse::jet_injector( Character *p, item *it, const tripoint_bu
     return 1;
 }
 
-std::optional<int> iuse::stimpack( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::stimpack( Character *p, item_location &it, const tripoint_bub_ms & )
 {
-    if( p->get_item_position( it ) >= -1 ) {
+    if( !p->is_worn( *it ) ) {
         p->add_msg_if_player( m_info,
                               _( "You must wear the stimulant delivery system before you can activate it." ) );
         return std::nullopt;
@@ -5237,9 +4911,9 @@ std::optional<int> iuse::stimpack( Character *p, item *it, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::radglove( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::radglove( Character *p, item_location &it, const tripoint_bub_ms & )
 {
-    if( p->get_item_position( it ) >= -1 ) {
+    if( !p->is_worn( *it ) ) {
         p->add_msg_if_player( m_info,
                               _( "You must wear the radiation biomonitor before you can activate it." ) );
         return std::nullopt;
@@ -5271,7 +4945,7 @@ std::optional<int> iuse::radglove( Character *p, item *it, const tripoint_bub_ms
     return 1;
 }
 
-std::optional<int> iuse::talking_doll( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::talking_doll( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->ammo_sufficient( p ) ) {
         p->add_msg_if_player( m_info, _( "The %s's batteries are dead." ), it->tname() );
@@ -5292,7 +4966,7 @@ std::optional<int> iuse::talking_doll( Character *p, item *it, const tripoint_bu
     }
 }
 
-std::optional<int> iuse::gun_repair( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::gun_repair( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it->ammo_sufficient( p ) ) {
         return std::nullopt;
@@ -5318,7 +4992,7 @@ std::optional<int> iuse::gun_repair( Character *p, item *it, const tripoint_bub_
     return ::gun_repair( p, it, loc );
 }
 
-std::optional<int> gun_repair( Character *p, item *, item_location &loc )
+std::optional<int> gun_repair( Character *p, item_location &, item_location &loc )
 {
     item &fix = *loc;
     if( p->fine_detail_vision_mod() > 4 ) {
@@ -5347,7 +5021,7 @@ std::optional<int> gun_repair( Character *p, item *, item_location &loc )
     return 1;
 }
 
-std::optional<int> iuse::gunmod_attach( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::gunmod_attach( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it || !it->is_gunmod() ) {
         debugmsg( "tried to attach non-gunmod" );
@@ -5384,7 +5058,7 @@ std::optional<int> iuse::gunmod_attach( Character *p, item *it, const tripoint_b
     } while( true );
 }
 
-std::optional<int> iuse::toolmod_attach( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::toolmod_attach( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !it || !it->is_toolmod() ) {
         debugmsg( "tried to attach non-toolmod" );
@@ -5435,11 +5109,11 @@ std::optional<int> iuse::toolmod_attach( Character *p, item *it, const tripoint_
         }
     }
 
-    p->toolmod_add( std::move( loc ), item_location( *p, it ) );
+    p->toolmod_add( std::move( loc ), it );
     return 0;
 }
 
-std::optional<int> iuse::bell( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::bell( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( it->typeId() == itype_cow_bell ) {
         sounds::sound( p->pos_bub(), 12, sounds::sound_t::music, _( "Clank!  Clank!" ), true, "misc",
@@ -5459,7 +5133,7 @@ std::optional<int> iuse::bell( Character *p, item *it, const tripoint_bub_ms & )
     return 1;
 }
 
-std::optional<int> iuse::seed( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::seed( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->is_npc() ||
         query_yn( _( "Are you sure you want to eat the %s?  You could plant it in a mound of dirt." ),
@@ -5477,7 +5151,7 @@ bool iuse::robotcontrol_can_target( Character &p, const monster &m )
            && rl_dist( p.pos_bub(), m.pos_bub() ) <= 10;
 }
 
-std::optional<int> iuse::robotcontrol( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::robotcontrol( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     const map &here = get_map();
 
@@ -5653,7 +5327,7 @@ void item::extended_photo_def::serialize( JsonOut &jsout ) const
     jsout.end_object();
 }
 
-std::optional<int> iuse::efiledevice( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::efiledevice( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     //restrictions
     if( p->is_npc() ) {
@@ -5682,7 +5356,7 @@ std::optional<int> iuse::efiledevice( Character *p, item *it, const tripoint_bub
         return std::nullopt;
     }
 
-    item_location used_edevice( *p, it );
+    item_location &used_edevice = it;
     auto read_edevice = [&p, &used_edevice]( bool edevice_selection ) {
         avatar *a = p->as_avatar();
         item_location edevice = used_edevice;
@@ -6641,7 +6315,7 @@ static bool show_photo_selection( Character &p, item &it, const std::string &var
     return true;
 }
 
-std::optional<int> iuse::camera( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::camera( Character *p, item_location &it, const tripoint_bub_ms & )
 {
 
     enum {c_shot, c_view};
@@ -6835,13 +6509,14 @@ std::optional<int> iuse::camera( Character *p, item *it, const tripoint_bub_ms &
         return 1;
     }
     if( c_view == choice ) {
-        view_photos( p, edevice_photos, p->pos_bub() );
+        item_location loc( *p, edevice_photos );
+        view_photos( p, loc, p->pos_bub() );
         return 1;
     }
     return 1;
 }
 
-std::optional<int> iuse::view_photos( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::view_photos( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     enum { c_photos, c_monsters };
 
@@ -6909,7 +6584,7 @@ std::optional<int> iuse::view_photos( Character *p, item *it, const tripoint_bub
     return std::nullopt;
 }
 
-std::optional<int> iuse::view_recipes( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::view_recipes( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->mod_moves( -to_moves<int>( 1_seconds ) * 0.5 );
 
@@ -6923,7 +6598,8 @@ std::optional<int> iuse::view_recipes( Character *p, item *it, const tripoint_bu
     return std::nullopt;
 }
 
-std::optional<int> iuse::ehandcuffs_tick( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::ehandcuffs_tick( Character *p, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     if( get_map().has_flag( ter_furn_flag::TFLAG_SWIMMABLE, pos.xy() ) ) {
         it->unset_flag( flag_NO_UNWIELD );
@@ -7004,7 +6680,7 @@ std::optional<int> iuse::ehandcuffs_tick( Character *p, item *it, const tripoint
     return 0;
 }
 
-std::optional<int> iuse::ehandcuffs( Character *, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::ehandcuffs( Character *, item_location &it, const tripoint_bub_ms & )
 {
     if( it->active ) {
         add_msg( _( "The %s are clamped tightly on your wrists.  You can't take them off." ),
@@ -7016,7 +6692,8 @@ std::optional<int> iuse::ehandcuffs( Character *, item *it, const tripoint_bub_m
     return 1;
 }
 
-std::optional<int> iuse::afs_translocator( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::afs_translocator( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( !it->ammo_sufficient( p ) ) {
         return std::nullopt;
@@ -7044,7 +6721,8 @@ std::optional<int> iuse::afs_translocator( Character *p, item *it, const tripoin
     }
 }
 
-std::optional<int> iuse::foodperson_voice( Character *, item *, const tripoint_bub_ms &pos )
+std::optional<int> iuse::foodperson_voice( Character *, item_location &,
+        const tripoint_bub_ms &pos )
 {
     if( calendar::once_every( 1_minutes ) ) {
         const SpeechBubble &speech = get_speech( "foodperson_mask" );
@@ -7054,7 +6732,7 @@ std::optional<int> iuse::foodperson_voice( Character *, item *, const tripoint_b
     return 0;
 }
 
-std::optional<int> iuse::foodperson( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::foodperson( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     // Prevent crash if battery was somehow removed.
     if( !it->magazine_current() ) {
@@ -7075,7 +6753,7 @@ std::optional<int> iuse::foodperson( Character *p, item *it, const tripoint_bub_
     return 0;
 }
 
-std::optional<int> iuse::radiocar( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::radiocar( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     int choice = -1;
     item *bomb_it = it->get_item_with( []( const item & c ) {
@@ -7147,9 +6825,11 @@ std::optional<int> iuse::radiocar( Character *p, item *it, const tripoint_bub_ms
         } else { // Disarm the car
             p->mod_moves( -to_moves<int>( 2_seconds ) );
 
-            p->inv->assign_empty_invlet( *bomb_it, *p, true ); // force getting an invlet.
+            if( p->is_avatar() ) {
+                p->as_avatar()->assign_empty_invlet( *bomb_it, true ); // force getting an invlet.
+            }
             p->i_add( *bomb_it );
-            it->remove_item( *bomb_it );
+            it.remove_item( *bomb_it );
 
             p->add_msg_if_player( _( "You disarmed your RC car." ) );
         }
@@ -7161,44 +6841,40 @@ std::optional<int> iuse::radiocar( Character *p, item *it, const tripoint_bub_ms
 static void sendRadioSignal( Character &p, const flag_id &signal )
 {
     map &here = get_map();
+    std::map<tripoint_bub_ms, item_location> found;
     for( const tripoint_bub_ms &loc : here.points_in_radius( p.pos_bub(), MAX_VIEW_DISTANCE ) ) {
-        for( item &it : here.i_at( loc ) ) {
-            if( it.has_flag( flag_RADIO_ACTIVATION ) && it.has_flag( signal ) ) {
-                sounds::sound( p.pos_bub(), 6, sounds::sound_t::alarm, _( "beep" ), true, "misc", "beep" );
-                if( it.has_flag( flag_RADIO_INVOKE_PROC ) ) {
-                    // Invoke to transform a radio-modded explosive into its active form
-                    // The item activation may have all kinds of requirements. Like requiring item to be wielded.
-                    // We do not care. Call item action directly without checking can_use.
-                    // Items where this can be a problem should not be radio moddable
-                    std::map<std::string, use_function> use_methods = it.type->use_methods;
-                    if( use_methods.find( "transform" ) != use_methods.end() ) {
-                        it.type->get_use( "transform" )->call( &p, it, loc );
-                        item_location itm_loc = item_location( map_cursor( loc ), &it );
-                        here.update_lum( itm_loc, true );
-                    } else {
-                        it.type->get_use( it.type->use_methods.begin()->first )->call( &p, it, loc );
-                    }
-                }
-            } else if( !it.empty_container() ) {
-                item *itm = it.get_item_with( [&signal]( const item & c ) {
-                    return c.has_flag( signal );
-                } );
-
-                if( itm != nullptr ) {
-                    sounds::sound( p.pos_bub(), 6, sounds::sound_t::alarm, _( "beep" ), true, "misc", "beep" );
-                    // Invoke to transform a radio-modded explosive into its active form
-                    if( itm->has_flag( flag_RADIO_INVOKE_PROC ) ) {
-                        itm->type->invoke( &p, *itm, loc );
-                        item_location itm_loc = item_location( map_cursor( loc ), itm );
-                        here.update_lum( itm_loc, true );
-                    }
-                }
+        map_cursor mc( loc );
+        mc.visit_items( [&found, loc, signal]( const item_location & it ) {
+            if( it->has_flag( flag_RADIO_ACTIVATION ) &&
+                it->has_flag( signal ) &&
+                it->has_flag( flag_RADIO_INVOKE_PROC ) ) {
+                found.emplace( loc, it );
             }
+            return VisitResponse::NEXT;
+        } );
+    }
+
+    for( std::pair<const tripoint_bub_ms, item_location> &pair : found ) {
+        tripoint_bub_ms loc = pair.first;
+        item_location it = pair.second;
+
+        // Invoke to transform a radio-modded explosive into its active form
+        // The item activation may have all kinds of requirements. Like requiring item to be wielded.
+        // We do not care. Call item action directly without checking can_use.
+        // Items where this can be a problem should not be radio moddable
+        sounds::sound( p.pos_bub(), 6, sounds::sound_t::alarm, _( "beep" ), true, "misc", "beep" );
+        std::map<std::string, use_function> use_methods = it->type->use_methods;
+        if( use_methods.find( "transform" ) != use_methods.end() ) {
+            it->type->get_use( "transform" )->call( &p, it, loc );
+            get_map().update_lum( it, true );
+        } else {
+            it->type->get_use( it->type->use_methods.begin()->first )->call( &p, it, loc );
         }
     }
 }
 
-std::optional<int> iuse::radiocontrol_tick( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::radiocontrol_tick( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( !p ) {
         // Player has dropped the controller
@@ -7217,7 +6893,7 @@ std::optional<int> iuse::radiocontrol_tick( Character *p, item *it, const tripoi
     return 0;
 }
 
-std::optional<int> iuse::radiocontrol( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::radiocontrol( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     const char *car_action = nullptr;
 
@@ -7406,7 +7082,7 @@ static vehicle *pickveh( const tripoint_bub_ms &center, bool advanced )
     }
 }
 
-std::optional<int> iuse::remoteveh_tick( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::remoteveh_tick( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -7438,7 +7114,7 @@ std::optional<int> iuse::remoteveh_tick( Character *p, item *it, const tripoint_
     return 0;
 }
 
-std::optional<int> iuse::remoteveh( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::remoteveh( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     map &here = get_map();
 
@@ -7558,7 +7234,8 @@ static bool multicooker_hallu( Character &p )
 
 }
 
-std::optional<int> iuse::multicooker( Character *p, item *it, const tripoint_bub_ms &pos )
+// Remove after 0.J.
+std::optional<int> iuse::multicooker( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     map &here = get_map();
 
@@ -7673,7 +7350,7 @@ std::optional<int> iuse::multicooker( Character *p, item *it, const tripoint_bub
             p->i_add( dish );
         }
 
-        it->remove_item( *dish_it );
+        it.remove_item( *dish_it );
         it->erase_var( "RECIPE" );
         if( is_delicious ) {
             p->add_msg_if_player( m_good,
@@ -7698,17 +7375,17 @@ std::optional<int> iuse::multicooker( Character *p, item *it, const tripoint_bub
 
         std::vector<const recipe *> dishes;
 
-        inventory crafting_inv = p->crafting_inventory();
+        temp_crafting_inventory crafting_inv = p->crafting_inventory();
         // add some tools and qualities. we can't add this qualities to
         // json, because multicook must be used only by activating, not as
         // component other crafts.
-        crafting_inv.push_back( item( itype_hotplate, calendar::turn_zero ) ); //hotplate inside
+        crafting_inv.add_item_copy( item( itype_hotplate, calendar::turn_zero ) ); //hotplate inside
         // some recipes requires tongs
-        crafting_inv.push_back( item( itype_tongs, calendar::turn_zero ) );
+        crafting_inv.add_item_copy( item( itype_tongs, calendar::turn_zero ) );
         // toolset with CUT and other qualities inside
-        crafting_inv.push_back( item( itype_toolset, calendar::turn_zero ) );
+        crafting_inv.add_item_copy( item( itype_toolset, calendar::turn_zero ) );
         // good COOK, BOIL, CONTAIN qualities inside
-        crafting_inv.push_back( item( itype_pot, calendar::turn_zero ) );
+        crafting_inv.add_item_copy( item( itype_pot, calendar::turn_zero ) );
 
         int counter = 0;
         static const std::set<std::string> multicooked_subcats = { "CSC_FOOD_MEAT", "CSC_FOOD_VEGGI", "CSC_FOOD_PASTA" };
@@ -7728,7 +7405,7 @@ std::optional<int> iuse::multicooker( Character *p, item *it, const tripoint_bub
                 for( const recipe * const &rec : recipes_to_add ) {
                     dishes.push_back( rec );
                     const bool can_make = rec->deduped_requirements().can_make_with_inventory(
-                                              crafting_inv, rec->get_component_filter() );
+                                              p, crafting_inv, rec->get_component_filter() );
                     dmenu.addentry( counter++, can_make, -1, rec->result_name( /*decorated=*/true ) );
                 }
             }
@@ -7797,7 +7474,7 @@ std::optional<int> iuse::multicooker( Character *p, item *it, const tripoint_bub
 
         bool has_tools = true;
 
-        const inventory &cinv = p->crafting_inventory();
+        const temp_crafting_inventory &cinv = p->crafting_inventory();
 
         if( !cinv.has_amount( itype_soldering_iron, 1 ) ) {
             p->add_msg_if_player( m_warning, _( "You need a %s." ),
@@ -7858,7 +7535,9 @@ std::optional<int> iuse::multicooker( Character *p, item *it, const tripoint_bub
     return 0;
 }
 
-std::optional<int> iuse::multicooker_tick( Character *p, item *it, const tripoint_bub_ms &pos )
+// Remove after 0.J
+std::optional<int> iuse::multicooker_tick( Character *p, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     map &here = get_map();
 
@@ -7924,7 +7603,7 @@ std::optional<int> iuse::multicooker_tick( Character *p, item *it, const tripoin
     return 0;
 }
 
-std::optional<int> iuse::weather_tool( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::weather_tool( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -8015,7 +7694,7 @@ std::optional<int> iuse::weather_tool( Character *p, item *it, const tripoint_bu
     return 1; //TODO check
 }
 
-std::optional<int> iuse::sextant( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::sextant( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     const std::pair<units::angle, units::angle> sun_position = sun_azimuth_altitude( calendar::turn );
     const float altitude = to_degrees( sun_position.second );
@@ -8028,7 +7707,7 @@ std::optional<int> iuse::sextant( Character *p, item *it, const tripoint_bub_ms 
     if( debug_mode ) {
         // Debug mode always shows all sun angles
         const float azimuth = to_degrees( sun_position.first );
-        p->add_msg_if_player( m_neutral, "Sun altitude %.1f°, azimuth %.1f°", altitude, azimuth );
+        p->add_msg_if_player( m_neutral, _( "Sun altitude %.1f°, azimuth %.1f°" ), altitude, azimuth );
     } else if( g->is_sheltered( pos ) ) {
         p->add_msg_if_player( m_neutral, _( "You can't see the Sun from here." ) );
     } else if( altitude > 0 ) {
@@ -8040,7 +7719,7 @@ std::optional<int> iuse::sextant( Character *p, item *it, const tripoint_bub_ms 
     return 0;
 }
 
-std::optional<int> iuse::lux_meter( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::lux_meter( Character *p, item_location &it, const tripoint_bub_ms &pos )
 {
     p->add_msg_if_player( m_neutral, _( "The illumination is %.1f." ),
                           g->natural_light_level( pos.z() ) );
@@ -8048,7 +7727,7 @@ std::optional<int> iuse::lux_meter( Character *p, item *it, const tripoint_bub_m
     return it->type->charges_to_use();
 }
 
-std::optional<int> iuse::dbg_lux_meter( Character *p, item *, const tripoint_bub_ms &pos )
+std::optional<int> iuse::dbg_lux_meter( Character *p, item_location &, const tripoint_bub_ms &pos )
 {
     map &here = get_map();
     const float incident_light = incident_sunlight( current_weather( here.get_abs( pos ) ),
@@ -8065,7 +7744,8 @@ std::optional<int> iuse::dbg_lux_meter( Character *p, item *, const tripoint_bub
     return 0;
 }
 
-std::optional<int> iuse::calories_intake_tracker( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::calories_intake_tracker( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( p->has_trait( trait_ILLITERATE ) ) {
         p->add_msg_if_player( m_info, _( "You don't know what you're looking at." ) );
@@ -8091,7 +7771,8 @@ std::optional<int> iuse::calories_intake_tracker( Character *p, item *it, const 
     return 1;
 }
 
-std::optional<int> iuse::directional_hologram( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::directional_hologram( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( it->is_armor() &&  !p->is_worn( *it ) ) {
         p->add_msg_if_player( m_neutral, _( "You need to wear the %1$s before activating it." ),
@@ -8120,7 +7801,8 @@ std::optional<int> iuse::directional_hologram( Character *p, item *it, const tri
     return 1;
 }
 
-std::optional<int> iuse::capture_monster_veh( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::capture_monster_veh( Character *p, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -8200,7 +7882,8 @@ int item::contain_monster( const tripoint_bub_ms &target )
     return 0;
 }
 
-std::optional<int> iuse::capture_monster_act( Character *p, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::capture_monster_act( Character *p, item_location &it,
+        const tripoint_bub_ms &pos )
 {
     map &here = get_map();
 
@@ -8380,7 +8063,7 @@ void heater::deserialize( const JsonValue &jsin )
     data.read( "vpt", vpt );
 }
 
-heater find_heater( Character *p, item *it, bool force_use_it )
+static heater find_heater( Character *p, item_location &it, bool force_use_it )
 {
     map &here = get_map();
 
@@ -8388,7 +8071,7 @@ heater find_heater( Character *p, item *it, bool force_use_it )
     bool pseudo_flag = false;
     int available_heater = 1;
     int heating_effect = 0;
-    item_location loc = item_location( *p, it );
+    item_location loc = it;
     tripoint_abs_ms vpt;
     if( it->has_flag( flag_PSEUDO ) && it->has_quality( qual_HOTPLATE ) ) {
         pseudo_flag = true;
@@ -8463,12 +8146,11 @@ heater find_heater( Character *p, item *it, bool force_use_it )
 }
 
 
-static bool heat_items( Character *p, item *it, bool liquid_items, bool solid_items,
+static bool heat_items( Character *p, item_location &it, bool liquid_items, bool solid_items,
                         bool force_use_it = false )
 {
     map &here = get_map();
 
-    p->inv->restack( *p );
     heater heater_data = find_heater( p, it, force_use_it );
     if( heater_data.available_heater == -1 ) {
         add_msg( m_info, _( "Never mind." ) );
@@ -8598,7 +8280,7 @@ static bool heat_items( Character *p, item *it, bool liquid_items, bool solid_it
     return true;
 }
 
-std::optional<int> iuse::heatpack( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::heatpack( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->fine_detail_vision_mod() > 4 ) {
         p->add_msg_if_player( _( "You can't see to do that!" ) );
@@ -8619,7 +8301,8 @@ std::optional<int> iuse::heatpack( Character *p, item *it, const tripoint_bub_ms
     return 0;
 }
 
-std::optional<int> iuse::heat_solid_items( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::heat_solid_items( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( p->fine_detail_vision_mod() > 4 ) {
         p->add_msg_if_player( _( "You can't see to do that!" ) );
@@ -8639,7 +8322,8 @@ std::optional<int> iuse::heat_solid_items( Character *p, item *it, const tripoin
     return std::nullopt;
 }
 
-std::optional<int> iuse::heat_liquid_items( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::heat_liquid_items( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( p->fine_detail_vision_mod() > 4 ) {
         p->add_msg_if_player( _( "You can't see to do that!" ) );
@@ -8659,7 +8343,7 @@ std::optional<int> iuse::heat_liquid_items( Character *p, item *it, const tripoi
     return std::nullopt;
 }
 
-std::optional<int> iuse::heat_all_items( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::heat_all_items( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->fine_detail_vision_mod() > 4 ) {
         p->add_msg_if_player( _( "You can't see to do that!" ) );
@@ -8687,7 +8371,7 @@ washing_requirements washing_requirements_for_volume( const units::volume &vol )
     return { water, cleanser, time };
 }
 
-std::optional<int> iuse::wash_soft_items( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::wash_soft_items( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->fine_detail_vision_mod() > 4 ) {
         p->add_msg_if_player( _( "You can't see to do that!" ) );
@@ -8707,7 +8391,7 @@ std::optional<int> iuse::wash_soft_items( Character *p, item *, const tripoint_b
     return 0;
 }
 
-std::optional<int> iuse::wash_hard_items( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::wash_hard_items( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->fine_detail_vision_mod() > 4 ) {
         p->add_msg_if_player( _( "You can't see to do that!" ) );
@@ -8727,7 +8411,7 @@ std::optional<int> iuse::wash_hard_items( Character *p, item *, const tripoint_b
     return 0;
 }
 
-std::optional<int> iuse::wash_all_items( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> iuse::wash_all_items( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p->fine_detail_vision_mod() > 4 ) {
         p->add_msg_if_player( _( "You can't see to do that!" ) );
@@ -8750,8 +8434,7 @@ std::optional<int> iuse::wash_items( Character *p, bool soft_items, bool hard_it
     if( p->cant_do_mounted() ) {
         return std::nullopt;
     }
-    p->inv->restack( *p );
-    const inventory &crafting_inv = p->crafting_inventory();
+    const temp_crafting_inventory &crafting_inv = p->crafting_inventory();
 
     auto is_liquid = []( const item & it ) {
         return it.made_of( phase_id::LIQUID );
@@ -8848,7 +8531,7 @@ std::optional<int> iuse::wash_items( Character *p, bool soft_items, bool hard_it
     return 0;
 }
 
-std::optional<int> iuse::break_stick( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::break_stick( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->mod_moves( -to_moves<int>( 2_seconds ) );
     p->mod_stamina( static_cast<int>( 0.05f * p->get_stamina_max() ) );
@@ -8880,7 +8563,7 @@ std::optional<int> iuse::break_stick( Character *p, item *it, const tripoint_bub
     return 0;
 }
 
-std::optional<int> iuse::weak_antibiotic( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::weak_antibiotic( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->add_msg_if_player( _( "You take some %s." ), it->tname() );
     if( p->has_effect( effect_infected ) && !p->has_effect( effect_weak_antibiotic ) ) {
@@ -8891,7 +8574,8 @@ std::optional<int> iuse::weak_antibiotic( Character *p, item *it, const tripoint
     return 1;
 }
 
-std::optional<int> iuse::strong_antibiotic( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::strong_antibiotic( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     p->add_msg_if_player( _( "You take some %s." ), it->tname() );
     if( p->has_effect( effect_infected ) && !p->has_effect( effect_strong_antibiotic ) ) {
@@ -8902,32 +8586,9 @@ std::optional<int> iuse::strong_antibiotic( Character *p, item *it, const tripoi
     return 1;
 }
 
-static item *wield_before_use( Character *const p, item *const it, const std::string &msg )
-{
-    if( !p->is_wielding( *it ) ) {
-        if( !p->is_armed() || query_yn( msg.c_str(), it->tname() ) ) {
-            if( !p->wield( *it ) ) {
-                // Will likely happen if it is too heavy, or the player is
-                // wielding something that can't be unwielded
-                add_msg( m_bad, "%s", p->can_wield( *it ).str() );
-                return nullptr;
-            }
-            // `it` is no longer the item we are using (note that `player::wielded` is a value).
-            return &*p->get_wielded_item();
-        } else {
-            return nullptr;
-        }
-    }
-    return it;
-}
-
-std::optional<int> iuse::craft( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::craft( Character *p, item_location &it, const tripoint_bub_ms &/*loc*/ )
 {
     if( p->cant_do_mounted() ) {
-        return std::nullopt;
-    }
-    it = wield_before_use( p, it, _( "Wield the %s and start working?" ) );
-    if( !it ) {
         return std::nullopt;
     }
 
@@ -8938,14 +8599,13 @@ std::optional<int> iuse::craft( Character *p, item *it, const tripoint_bub_ms & 
         return std::nullopt;
     }
 
-    item_location craft_loc( *p, it );
-    craft_resolve_overdue_passive( *it, calendar::turn, craft_loc );
-    if( !craft_loc || !craft_loc.get_item() ) {
+    craft_resolve_overdue_passive( *it, calendar::turn, it );
+    if( !it || !it.get_item() ) {
         return std::nullopt;
     }
-    it = craft_loc.get_item();
+
     if( it->is_awaiting_collection() ) {
-        craft_collect_finalized( craft_loc );
+        craft_collect_finalized( it );
         return 0;
     }
     const recipe &rec = it->get_making();
@@ -8953,7 +8613,7 @@ std::optional<int> iuse::craft( Character *p, item *it, const tripoint_bub_ms & 
     if( rec.has_remaining_attention_steps( it->get_current_step() ) && p->is_avatar() ) {
         chosen = show_craft_planning_modal( rec, *p, it->get_making_batch_size(),
                                             it->get_current_step(),
-                                            it->get_step_plans(), it );
+                                            it->get_step_plans(), &*it );
         if( !chosen ) {
             return std::nullopt;
         }
@@ -8971,35 +8631,28 @@ std::optional<int> iuse::craft( Character *p, item *it, const tripoint_bub_ms & 
     if( chosen ) {
         it->set_step_plans( std::move( *chosen ) );
         it->set_crafter_id( p->getID() );
-        craft_apply_resume_replan( craft_loc );
+        craft_apply_resume_replan( it );
     }
     p->add_msg_player_or_npc(
         pgettext( "in progress craft", "You start working on the %s." ),
         pgettext( "in progress craft", "<npcname> starts working on the %s." ), craft_name );
-    p->assign_activity( craft_activity_actor( craft_loc, false ) );
+    p->assign_activity( craft_activity_actor( it, false ) );
 
     return 0;
 }
 
-std::optional<int> iuse::disassemble( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::disassemble( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
     }
-    it = wield_before_use( p, it, _( "Wield the %s and start working?" ) );
-    if( !it ) {
-        return std::nullopt;
-    }
-    if( !p->has_item( *it ) ) {
-        return std::nullopt;
-    }
 
-    p->disassemble( item_location( *p, it ), false );
+    p->disassemble( it, false );
 
     return 0;
 }
 
-std::optional<int> iuse::post_up( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::post_up( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -9015,23 +8668,23 @@ std::optional<int> iuse::post_up( Character *p, item *it, const tripoint_bub_ms 
     }
 
     //copy and place used item and remove the used item from inventory
-    item_location original_item( *p, it );
-    item copy_item( *original_item );
+    item copy_item( *it );
     here.add_item( *pnt_, copy_item );
-    original_item.remove_item();
+    it.remove_item();
     p->add_msg_if_player( m_good, _( "You put up the %s." ), copy_item.tname() );
 
     return 0;
 }
 
-std::optional<int> iuse::coin_flip( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::coin_flip( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->add_msg_if_player( m_info, _( "You flip a %s." ), it->tname() );
     p->add_msg_if_player( m_info, one_in( 2 ) ? _( "Heads!" ) : _( "Tails!" ) );
     return 0;
 }
 
-std::optional<int> iuse::play_game( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::play_game( Character *p, item_location &entertain_item,
+                                    const tripoint_bub_ms & )
 {
     const map &here = get_map();
     if( p->is_npc() ) {
@@ -9045,7 +8698,6 @@ std::optional<int> iuse::play_game( Character *p, item *it, const tripoint_bub_m
     const bool w_friends = fcount > 0;
     std::vector<character_id> entertain_players = { p->getID() };
     const time_duration play_time = 1_hours;
-    const item_location entertain_item( *p, it );
     int winner_index = -1;
 
     auto assign_game_activity = [&play_time, &entertain_item, &entertain_players,
@@ -9060,7 +8712,7 @@ std::optional<int> iuse::play_game( Character *p, item *it, const tripoint_bub_m
                            _( "Play the %s with your friend?" );
         std::string res = query_popup()
                           .context( "FRIENDS_ME_CANCEL" )
-                          .message( qstr, it->tname() )
+                          .message( qstr, entertain_item->tname() )
                           .option( "FRIENDS" ).option( "ME" ).option( "CANCEL" )
                           .query().action;
         if( res == "FRIENDS" ) {
@@ -9087,7 +8739,7 @@ std::optional<int> iuse::play_game( Character *p, item *it, const tripoint_bub_m
         return 0;
     } // else, fall through to playing alone
 
-    if( query_yn( _( "Play a game with the %s?" ), it->tname() ) ) {
+    if( query_yn( _( "Play a game with the %s?" ), entertain_item->tname() ) ) {
         p->add_msg_if_player( _( "You start playing." ) );
         assign_game_activity( p );
     } else {
@@ -9096,7 +8748,7 @@ std::optional<int> iuse::play_game( Character *p, item *it, const tripoint_bub_m
     return 0;
 }
 
-std::optional<int> iuse::magic_8_ball( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::magic_8_ball( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     p->add_msg_if_player( m_info, _( "You ask the %s, then flip it." ), it->tname() );
     int rn = rng( 0, 3 );
@@ -9117,7 +8769,8 @@ std::optional<int> iuse::magic_8_ball( Character *p, item *it, const tripoint_bu
     return 0;
 }
 
-std::optional<int> iuse::measure_resonance( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::measure_resonance( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( !it->ammo_sufficient( p ) ) {
         popup( _( "The device doesn't have enough power to function!" ) );
@@ -9133,7 +8786,8 @@ std::optional<int> iuse::measure_resonance( Character *p, item *it, const tripoi
     std::vector<uilist_entry> uile;
     std::vector<item_location> artifacts;
     int i = 0;
-    for( const item_location &item_loc : p->all_items_loc() ) {
+    p->visit_items(
+    [&i, &uile, &artifacts]( const item_location & item_loc ) {
         const item *tested_item = item_loc.get_item();
         if( !tested_item->get_proc_enchantments().empty() ) {
             // We've found an item with an enchantment. This doesn't guarantee it is an artifact! Prune the list to only items with resonance
@@ -9152,7 +8806,9 @@ std::optional<int> iuse::measure_resonance( Character *p, item *it, const tripoi
                 i++;
             }
         }
+        return VisitResponse::NEXT;
     }
+    );
 
     if( artifacts.empty() ) {
         popup( _( "The device indicates none of the items on your person resonate with registered nether phenomena." ) );
@@ -9189,20 +8845,41 @@ std::optional<int> iuse::measure_resonance( Character *p, item *it, const tripoi
     return 0;
 }
 
-std::optional<int> iuse::change_outfit( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::existing_dimension_travel( Character *, item_location &,
+        const tripoint_bub_ms & )
+{
+    uilist list;
+    list.title = _( "Which dimension?" );
+    const std::vector<dimension_world> &dimensions = dimension_world::get_all();
+    for( size_t i = 0; i < dimensions.size(); ++i ) {
+        list.addentry( i, true, -1, dimensions[i].id.str() );
+    }
+    list.query();
+
+    if( list.ret < 0 || list.ret >= static_cast<int>( dimensions.size() ) ) {
+        add_msg( m_info, _( "Never mind." ) );
+        return std::nullopt;
+    }
+
+    dimension_id id = dimensions[list.ret].id;
+    g->travel_to_dimension( id, {}, {}, {}, nullptr );
+    return 0;
+}
+
+std::optional<int> iuse::change_outfit( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( !p->is_avatar() ) {
         debugmsg( "NPC %s tried to swap outfit", p->get_name() );
         return std::nullopt;
     }
 
-    p->assign_activity( outfit_swap_actor( item_location{*p, it} ) );
+    p->assign_activity( outfit_swap_actor( it ) );
 
     // Deleting the item we activated is handled in outfit_swap_actor::finish
     return std::nullopt;
 }
 
-std::optional<int> iuse::ebooksave( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::ebooksave( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     if( p->has_flag( json_flag_CANNOT_USE_COMPUTERS ) ) {
         p->add_msg_if_player( m_info, _( "You push some buttons but it's all meaningless to you." ) );
@@ -9240,7 +8917,7 @@ std::optional<int> iuse::ebooksave( Character *p, item *it, const tripoint_bub_m
         p->add_msg_if_player( m_info, _( "You can't see to do that!" ) );
         return std::nullopt;
     }
-    item_location ereader = item_location( *p, it );
+    item_location ereader = it;
     const drop_locations to_scan = game_menus::inv::ebooksave( *p, ereader );
     if( to_scan.empty() ) {
         return std::nullopt;
@@ -9254,7 +8931,8 @@ std::optional<int> iuse::ebooksave( Character *p, item *it, const tripoint_bub_m
     return std::nullopt;
 }
 
-std::optional<int> iuse::binder_add_recipe( Character *p, item *binder, const tripoint_bub_ms & )
+std::optional<int> iuse::binder_add_recipe( Character *p, item_location &binder,
+        const tripoint_bub_ms & )
 {
     if( p->cant_do_mounted() ) {
         return std::nullopt;
@@ -9265,7 +8943,7 @@ std::optional<int> iuse::binder_add_recipe( Character *p, item *binder, const tr
         return std::nullopt;
     }
 
-    const inventory crafting_inv = p->crafting_inventory();
+    const temp_crafting_inventory crafting_inv = p->crafting_inventory();
     const std::vector<const item *> writing_tools = crafting_inv.items_with( [&]( const item & it ) {
         return it.has_flag( flag_WRITE_MESSAGE ) && it.ammo_sufficient( p );
     } );
@@ -9330,13 +9008,13 @@ std::optional<int> iuse::binder_add_recipe( Character *p, item *binder, const tr
         return std::nullopt;
     }
 
-    bookbinder_copy_activity_actor act( item_location( *p, binder ), recipes[menu.ret]->ident() );
+    bookbinder_copy_activity_actor act( binder, recipes[menu.ret]->ident() );
     p->assign_activity( act );
 
     return std::nullopt;
 }
 
-std::optional<int> iuse::binder_manage_recipe( Character *p, item *binder,
+std::optional<int> iuse::binder_manage_recipe( Character *p, item_location &binder,
         const tripoint_bub_ms &ipos )
 {
     if( p->is_underwater() ) {
@@ -9383,7 +9061,7 @@ std::optional<int> iuse::binder_manage_recipe( Character *p, item *binder,
     return std::nullopt;
 }
 
-std::optional<int> iuse::voltmeter( Character *p, item *it, const tripoint_bub_ms & )
+std::optional<int> iuse::voltmeter( Character *p, item_location &it, const tripoint_bub_ms & )
 {
     map &here = get_map();
 
@@ -9419,35 +9097,35 @@ void use_function::dump_info( const item &it, std::vector<iteminfo> &dump ) cons
     }
 }
 
-ret_val<void> use_function::can_call( const Character &p, const item &it,
+ret_val<void> use_function::can_call( const Character &p, const item_location &it,
                                       const tripoint_bub_ms &pos ) const
 {
     return use_function::can_call( p, it, &get_map(), pos );
 }
 
-ret_val<void> use_function::can_call( const Character &p, const item &it,
+ret_val<void> use_function::can_call( const Character &p, const item_location &it,
                                       map *here, const tripoint_bub_ms &pos ) const
 {
     if( actor == nullptr ) {
         return ret_val<void>::make_failure( _( "You can't do anything interesting with your %s." ),
-                                            it.tname() );
-    } else if( it.is_broken() ) {
+                                            it->tname() );
+    } else if( it->is_broken() ) {
         return ret_val<void>::make_failure( _( "Your %s is broken and won't activate." ),
-                                            it.tname() );
-    } else if( it.has_flag( json_flag_NO_MANUAL_ACTIVATION ) ) {
+                                            it->tname() );
+    } else if( it->has_flag( json_flag_NO_MANUAL_ACTIVATION ) ) {
         return ret_val<void>::make_failure( _( "You can't do anything interesting with your %s." ),
-                                            it.tname() );
+                                            it->tname() );
     }
     return actor->can_use( p, it, here, pos );
 }
 
-std::optional<int> use_function::call( Character *p, item &it,
+std::optional<int> use_function::call( Character *p, item_location &it,
                                        const tripoint_bub_ms &pos ) const
 {
     return use_function::call( p, it, &get_map(), pos );
 }
 
-std::optional<int> use_function::call( Character *p, item &it,
+std::optional<int> use_function::call( Character *p, item_location &it,
                                        map *here, const tripoint_bub_ms &pos ) const
 {
     return actor->use( p, it, here, pos );

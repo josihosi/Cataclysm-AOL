@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -47,6 +48,7 @@
 class Character;
 class Item_factory;
 class Trait_group;
+class item_location;
 class map;
 template <typename E> struct enum_traits;
 
@@ -292,10 +294,15 @@ struct islot_comestible {
             return default_nutrition.kcal() / kcal_per_nutr;
         }
 
+        std::list<itype_id> get_seasonings() const;
+
         /** The monster that is drawn from when the item rots away */
         rot_spawn_data rot_spawn;
 
     private:
+        // What seasonings can be eaten with this food for a morale bonus?
+        std::vector<item_group_id> seasonings;
+
         /** Nutrition values to use for this type when they aren't calculated from
          * components */
         nutrients default_nutrition;
@@ -1253,10 +1260,6 @@ struct islot_seed {
         void deserialize( const JsonObject &jo );
 
         /**
-         * Amount of harvested charges of fruits is divided by this number.
-         */
-        int fruit_div = 1;
-        /**
          * Name of the plant.
          */
         translation plant_name;
@@ -1766,16 +1769,16 @@ struct itype {
 
         // Here "invoke" means "actively use". "Tick" means "active item working"
         // TODO: Replace usage of map less overload.
-        std::optional<int> invoke( Character *p, item &it,
+        std::optional<int> invoke( Character *p, item_location &it,
                                    const tripoint_bub_ms &pos ) const; // Picks first method or returns 0
-        std::optional<int> invoke( Character *p, item &it,
+        std::optional<int> invoke( Character *p, item_location &it,
                                    map *here, const tripoint_bub_ms &pos ) const; // Picks first method or returns 0
         // TODO: Replace usage of map less overload.
-        std::optional<int> invoke( Character *p, item &it, const tripoint_bub_ms &pos,
+        std::optional<int> invoke( Character *p, item_location &it, const tripoint_bub_ms &pos,
                                    const std::string &iuse_name ) const;
-        std::optional<int> invoke( Character *p, item &it, map *here, const tripoint_bub_ms &pos,
+        std::optional<int> invoke( Character *p, item_location &it, map *here, const tripoint_bub_ms &pos,
                                    const std::string &iuse_name ) const;
-        int tick( Character *p, item &it, const tripoint_bub_ms &pos ) const;
+        int tick( Character *p, item_location &it, const tripoint_bub_ms &pos ) const;
 
         virtual ~itype() = default;
 

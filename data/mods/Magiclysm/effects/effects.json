@@ -1219,7 +1219,8 @@
             "value": "METABOLISM",
             "multiply": { "math": [ "(-0.2 - (0.04 * u_spell_level('earthshaper_fortitude_of_stone')))" ] }
           },
-          { "value": "REGEN_HP", "multiply": -1.0 }
+          { "value": "REGEN_HP", "multiply": -1.0 },
+          { "value": "REGEN_WOUND", "multiply": -1 }
         ]
       }
     ]
@@ -1708,7 +1709,7 @@
     "desc": [ "You bleed less than normal." ],
     "rating": "good",
     "max_duration": 25200,
-    "flags": [ "BLEEDSLOW" ]
+    "enchantments": [ { "values": [ { "value": "BLEEDING_RATE", "multiply": -0.333 } ] } ]
   },
   {
     "type": "effect_type",
@@ -1717,7 +1718,7 @@
     "desc": [ "You bleed much less than normal." ],
     "rating": "good",
     "max_duration": 25200,
-    "flags": [ "BLEEDSLOW2" ]
+    "enchantments": [ { "values": [ { "value": "BLEEDING_RATE", "multiply": -0.666 } ] } ]
   },
   {
     "type": "effect_type",
@@ -2016,6 +2017,48 @@
   },
   {
     "type": "effect_type",
+    "id": "effect_periapt_health",
+    "//": "Hidden effect, makes the periapt of health block diseases and infection",
+    "name": [ "" ],
+    "desc": [ "" ],
+    "removes_effects": [
+      "nausea",
+      "bite",
+      "infected",
+      "spores",
+      "fungus",
+      "dermatik",
+      "pre_common_cold",
+      "pre_flu",
+      "common_cold",
+      "flu",
+      "tetanus",
+      "asthma",
+      "tapeworm",
+      "brainworms",
+      "bloodworms"
+    ]
+  },
+  {
+    "type": "effect_type",
+    "id": "effect_periapt_proof_against_poison",
+    "//": "Hidden effect, makes the periapt of proof against poison prevent poisons",
+    "name": [ "" ],
+    "desc": [ "" ],
+    "removes_effects": [
+      "poison",
+      "badpoison",
+      "tpollen",
+      "venom_dmg",
+      "venom_weaken",
+      "venom_blind",
+      "venom_pain",
+      "foodpoison",
+      "paralyzepoison"
+    ]
+  },
+  {
+    "type": "effect_type",
     "id": "effect_feral_stormshaper_stormhammer",
     "name": [ { "str": "Wielding Stormhammer", "//~": "NO_I18N" } ],
     "desc": [ { "str": "You are a monster wielding a stormhammer, as this effect indicates.", "//~": "NO_I18N" } ],
@@ -2108,7 +2151,7 @@
     "rating": "bad",
     "max_duration": "48 hours",
     "show_in_info": true,
-    "enchantments": [ { "values": [ { "value": "REGEN_HP", "multiply": -1 } ] } ],
+    "enchantments": [ { "values": [ { "value": "REGEN_HP", "multiply": -1 }, { "value": "REGEN_WOUND", "multiply": -1 } ] } ],
     "flags": [ "BLOCK_SUPERNATURAL_HEALING" ]
   },
   {

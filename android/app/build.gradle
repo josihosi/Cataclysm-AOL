@@ -213,6 +213,19 @@ task makeLocalization(type: Exec) {
     commandLine args
 }
 
+// The SDL_GPU renderer needs data/shaders/*.spv at runtime; without them it
+// falls back to CPU rendering and smooth lighting is unavailable. The release
+// workflow ships them precompiled, but a plain `gradlew assembleRelease` had
+// nothing to produce them, so generate the SPIR-V (Vulkan) set here.
+task compileShaders(type: Exec) {
+    description 'Compile data/shaders/*.frag/.vert to SPIR-V for the SDL_GPU renderer.'
+    def python = OperatingSystem.current() == OperatingSystem.WINDOWS ? 'python' : 'python3'
+    workingDir projectRoot
+    commandLine python, 'tools/build_shaders.py',
+                '--formats', 'spv',
+                '--stamp', 'data/shaders/build-spv.stamp'
+}
+
 task generateVersionHeader() {
     // this taks imitates `make version` while respecting version_header_path
     if (override_version.isEmpty()) {
@@ -273,10 +286,49 @@ task createWindowsJunctionLinks() {
     }
 }
 
+// asset list for the installer, so it needn't walk the APK. rules mirror aapt
+// packaging: default ignore patterns, .gz files stored without the suffix, no broken links
+def assetFileListDir = "$buildDir/generated/assetFileList"
+task generateAssetFileList {
+    dependsOn makeLocalization
+    dependsOn compileShaders
+    dependsOn createWindowsJunctionLinks
+    def listFile = file("$assetFileListDir/android/asset_files.txt")
+    outputs.file listFile
+    outputs.upToDateWhen { false }
+    doLast {
+        def assetRoot = file(OperatingSystem.current() == OperatingSystem.WINDOWS ? assetsDirWindows : assetsDir)
+        def packaged = { String name, boolean isDir ->
+            def lower = name.toLowerCase()
+            !( lower.startsWith('.') || ( isDir && lower.startsWith('_') ) ||
+               lower in ['cvs', 'thumbs.db', 'picasa.ini'] || lower.endsWith('.scc') || lower.endsWith('~') )
+        }
+        def assetFiles = new TreeSet<String>()
+        def walk
+        walk = { File dir, String path ->
+            dir.listFiles().each { File child ->
+                String childPath = path + "/" + child.name
+                if (child.isDirectory()) {
+                    if (packaged(child.name, true)) {
+                        walk(child, childPath)
+                    }
+                } else if (child.isFile() && packaged(child.name, false)) {
+                    assetFiles << ( childPath.toLowerCase().endsWith('.gz') ? childPath[0..-4] : childPath )
+                }
+            }
+        }
+        ['data', 'gfx', 'lang'].each { top -> walk(new File(assetRoot, top), top) }
+        listFile.parentFile.mkdirs()
+        listFile.text = assetFiles.join('\n') + '\n'
+    }
+}
+
 preBuild.dependsOn fetchSdl3Aars
 preBuild.dependsOn makeLocalization
+preBuild.dependsOn compileShaders
 preBuild.dependsOn generateVersionHeader
 preBuild.dependsOn createWindowsJunctionLinks
+preBuild.dependsOn generateAssetFileList
 createWindowsJunctionLinks.dependsOn makeLocalization
 
 android {
@@ -445,6 +497,7 @@ android {
     if (OperatingSystem.current() == OperatingSystem.WINDOWS) {
         sourceSets.main.assets.srcDirs = ['src/main/assetsWinHost']
     }
+    sourceSets.main.assets.srcDir assetFileListDir
 
     if (buildAsLibrary) {
         libraryVariants.all { variant ->
@@ -479,9 +532,7 @@ sourceSets {
 
 dependencies {
     api fileTree(include: ['*.jar'], dir: 'libs')
-    implementation files(
-        'libs/SDL3-3.4.10.aar',
-        'libs/SDL3_image-3.4.4.aar',
-        'libs/SDL3_ttf-3.2.2.aar',
-        'libs/SDL3_mixer-3.2.4.aar')
+    sdl3Aars.each { entry ->
+        implementation files("libs/${entry.name}-${entry.version}.aar")
+    }
 }

@@ -1027,6 +1027,10 @@ std::string effect::disp_short_desc( bool reduced ) const
 }
 std::string effect::disp_mod_source_info() const
 {
+    if( !debug_mode ) {
+        return {};
+    }
+
     return get_origin( eff_type->src );
 }
 
@@ -1835,10 +1839,10 @@ nc_color colorize_bleeding_intensity( const int intensity )
     if( intensity == 0 ) {
         return c_unset;
     } else if( intensity < 11 ) {
-        return c_light_red;
+        return c_white;
     } else if( intensity < 21 ) {
-        return c_red;
+        return c_light_red;
     } else {
-        return c_red_red;
+        return c_red;
     }
 }

@@ -377,7 +377,7 @@
     "type": "effect_type",
     "id": "effect_biokin_combat_dance",
     "name": [ "Combat Dance" ],
-    "desc": [ "You are a dynamo of death." ],
+    "desc": [ "You are a dynamo of death.  The effects of your other biokinetic powers are enhanced." ],
     "apply_message": "",
     "remove_message": "Your movements return to normal.",
     "rating": "good",
@@ -961,7 +961,6 @@
     "remove_message": "The world lurches as apparent distances snap back into place.",
     "rating": "good",
     "max_duration": "7 days",
-    "max_intensity": 46,
     "enchantments": [
       {
         "values": [
@@ -970,8 +969,8 @@
             "add": { "math": [ "( ( u_spell_level('clair_ranged_enhance') * 0.25 ) + 1 ) * psionic_power_modifiers()" ] }
           },
           {
-            "value": "WEAPON_DISPERSION",
-            "multiply": { "math": [ "max( ( ( u_spell_level('clair_ranged_enhance') * -0.025) * psionic_power_modifiers() ),-0.6)" ] }
+            "value": "AIMING_SPEED",
+            "multiply": { "math": [ "min( ( ( ( u_spell_level('clair_ranged_enhance') * 0.025) + 0.1) * psionic_power_modifiers() ), 5)" ] }
           }
         ]
       },
@@ -1078,6 +1077,8 @@
     "desc": [
       "You just know what you need to do next.  It's harder for you to pay attention to anything else due to the shifting futures, however, and you will lose awareness of the outside world entirely when making something."
     ],
+    "apply_message": "",
+    "remove_message": "The visions of your next step fade away.",
     "rating": "good",
     "max_duration": "7 days",
     "enchantments": [
@@ -2561,65 +2562,19 @@
   {
     "type": "effect_type",
     "id": "effect_vitakin_slow_bleeding",
-    "//": "Hidden effect, used as a tracker",
-    "name": [ "" ],
-    "desc": [ "" ],
-    "rating": "good",
-    "max_duration": "7 days"
-  },
-  {
-    "type": "effect_type",
-    "id": "effect_vitakin_slow_bleeding_01",
     "name": [ "Coagulation" ],
     "desc": [ "You bleed less than normal." ],
     "rating": "good",
-    "remove_message": "For just a moment, you feel your blood rushing through your veins.",
     "max_duration": "7 days",
-    "flags": [ "BLEEDSLOW" ],
     "enchantments": [
       {
         "values": [
           {
-            "value": "BLEED_STOP_BONUS",
-            "multiply": { "math": [ "( ( u_spell_level('vita_slow_bleeding') * 0.05 ) + 0.15 ) * psionic_power_modifiers()" ] }
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "type": "effect_type",
-    "id": "effect_vitakin_slow_bleeding_02",
-    "name": [ "Coagulation" ],
-    "desc": [ "You bleed much less than normal." ],
-    "rating": "good",
-    "remove_message": "For just a moment, you feel your blood rushing through your veins.",
-    "max_duration": "7 days",
-    "flags": [ "BLEEDSLOW2" ],
-    "enchantments": [
-      {
-        "values": [
-          {
-            "value": "BLEED_STOP_BONUS",
-            "multiply": { "math": [ "( ( u_spell_level('vita_slow_bleeding') * 0.05 ) + 0.15 ) * psionic_power_modifiers()" ] }
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "type": "effect_type",
-    "id": "effect_vitakin_slow_bleeding_03",
-    "name": [ "Coagulation" ],
-    "desc": [ "You bleed much less than normal and sometimes not at all." ],
-    "rating": "good",
-    "remove_message": "For just a moment, you feel your blood rushing through your veins.",
-    "max_duration": "7 days",
-    "blocks_effects": [ "bleed" ],
-    "flags": [ "BLEEDSLOW2" ],
-    "enchantments": [
-      {
-        "values": [
+            "value": "BLEEDING_RATE",
+            "multiply": {
+              "math": [ "clamp( ( ( ( u_spell_level('vita_slow_bleeding') * -0.03 ) + -0.15 ) * psionic_power_modifiers() ), -0.99, 0)" ]
+            }
+          },
           {
             "value": "BLEED_STOP_BONUS",
             "multiply": { "math": [ "( ( u_spell_level('vita_slow_bleeding') * 0.05 ) + 0.15 ) * psionic_power_modifiers()" ] }
@@ -2659,7 +2614,8 @@
     "apply_message": "",
     "remove_message": "",
     "rating": "good",
-    "max_duration": "7 days"
+    "max_duration": "7 days",
+    "enchantments": [ { "values": [ { "value": "REGEN_WOUND", "multiply": -0.99 } ] } ]
   },
   {
     "type": "effect_type",
@@ -2685,7 +2641,8 @@
     "show_intensity": false,
     "max_duration": "7 days",
     "base_mods": { "healing_rate": [ 20 ], "healing_head": [ 100 ], "healing_torso": [ 100 ] },
-    "scaling_mods": { "healing_rate": [ 6 ] }
+    "scaling_mods": { "healing_rate": [ 6 ] },
+    "flags": [ "PAUSE_BODYPART_INFECTION" ]
   },
   {
     "type": "effect_type",
@@ -2693,9 +2650,29 @@
     "name": [ "Immunostimulated" ],
     "desc": [ "You are not going to get sick.  You absolutely refuse.  And if you do, you're going to get better." ],
     "apply_message": "",
-    "remove_message": "",
+    "remove_message": "You cough once.",
     "rating": "good",
     "max_duration": "7 days"
+  },
+  {
+    "type": "effect_type",
+    "id": "effect_vita_increase_hp",
+    "name": [ "Augmented Durability" ],
+    "desc": [ "You are more resilient against damage." ],
+    "apply_message": "",
+    "remove_message": "The feeling of resilience fades away.",
+    "rating": "good",
+    "max_duration": "7 days",
+    "enchantments": [
+      {
+        "values": [
+          {
+            "value": "MAX_HP",
+            "multiply": { "math": [ "( ( u_spell_level('vita_increased_hp') * 0.02 ) + 0.15 ) * psionic_power_modifiers()" ] }
+          }
+        ]
+      }
+    ]
   },
   {
     "type": "effect_type",
@@ -2708,6 +2685,10 @@
         "values": [
           {
             "value": "REGEN_HP",
+            "multiply": { "math": [ "( ( u_spell_level('vita_healing_trance') * 0.75 ) + 4 ) * psionic_power_modifiers()" ] }
+          },
+          {
+            "value": "REGEN_WOUND",
             "multiply": { "math": [ "( ( u_spell_level('vita_healing_trance') * 0.75 ) + 4 ) * psionic_power_modifiers()" ] }
           },
           {
@@ -2728,7 +2709,15 @@
     "max_duration": "300 minutes",
     "show_in_info": true,
     "base_mods": { "hit_mod": [ -1 ] },
-    "enchantments": [ { "values": [ { "value": "SPEED", "multiply": -0.05 }, { "value": "REGEN_HP", "multiply": -0.5 } ] } ]
+    "enchantments": [
+      {
+        "values": [
+          { "value": "SPEED", "multiply": -0.05 },
+          { "value": "REGEN_HP", "multiply": -0.5 },
+          { "value": "REGEN_WOUND", "multiply": -0.5 }
+        ]
+      }
+    ]
   },
   {
     "type": "effect_type",
@@ -2797,7 +2786,17 @@
     "desc": [ "You are healing extraordinarily quickly." ],
     "apply_message": "",
     "remove_message": "Your body aches as your preternatural healing slows to a stop.",
-    "rating": "good"
+    "rating": "good",
+    "enchantments": [
+      {
+        "values": [
+          {
+            "value": "REGEN_WOUND",
+            "multiply": { "math": [ "( ( u_spell_level('vita_healing_trance') * 85 ) + 500 ) * psionic_power_modifiers()" ] }
+          }
+        ]
+      }
+    ]
   },
   {
     "type": "effect_type",

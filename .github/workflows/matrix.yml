@@ -43,10 +43,10 @@ concurrency:
 # At the time of writing (June 2025), the feature matrix for the above criteria looks like this:
 # | name                                 | OS       | compiler | newest/ oldest | tiles | sound | localize | cmake | backtrace | lto | sanitize | mods |
 # | ------------------------------------ | -------- | -------- | -------------- | ----- | ----- | -------- | ----- | --------- | --- | -------- | ---- |
-# | Basic Build and Test                 | ubuntu   | clang-13 | oldest (clang) |       |       | yes      |       |           |     |          | yes  |
-# | Clang 18, Ubuntu, Tiles, ASan        | ubuntu   | clang-18 | newest (clang) | yes   |       | yes      |       | yes       |     | address  |      |
+# | Basic Build and Test                 | ubuntu   | clang-14 | oldest (clang) |       |       | yes      |       |           |     |          | yes  |
+# | Clang 22, Ubuntu, Tiles, ASan        | ubuntu   | clang-22 | newest (clang) | yes   |       | yes      |       | yes       |     | address  |      |
 # | GCC 9, Curses, LTO                   | ubuntu   | gcc-9    | oldest   (gcc) |       |       | yes      |       | yes       | yes |          |      |
-# | GCC 14, Ubuntu, Curses               | ubuntu   | gcc-14   | newest   (gcc) |       |       | yes      |       |           |     |          |      |
+# | GCC 16, Ubuntu, Curses               | ubuntu   | gcc-16   | newest   (gcc) |       |       | yes      |       |           |     |          |      |
 # | GCC 9, Ubuntu, Tiles, Sound, CMake   | ubuntu   | gcc-9    | oldest   (gcc) | yes   | yes   |          | yes   |           |     |          |      |
 # | macOS 15, Apple Clang 17             | macOS 15 | apple clang-17  |  N/A    | yes   | yes   | yes      |       |           |     |          |      |
 # | Windows (in msvc-full-features.yml)  | windows  | msvc     |     N/A        | yes   | yes   | yes      |       | yes?      |     |          |      |
@@ -103,7 +103,7 @@ jobs:
       should_skip_code: ${{ steps.skip_check.outputs.should_skip }}
     steps:
       - id: skip_check
-        uses: fkirc/skip-duplicate-actions@04a1aebece824b56e6ad6a401d015479cd1c50b3 # master
+        uses: fkirc/skip-duplicate-actions@b974a9395958c231af965b70070979a577efa578 # v5.3.2
         with:
           skip_after_successful_duplicate: 'false'
           paths_ignore: '["android/**", "build-data/osx/**", "doc/**", "doxygen_doc/**", "lgtm/**", "msvc-**", "tools/**", "utilities/**", "data/**", "lang/**", "*.md", "**/*.md"]'
@@ -115,7 +115,7 @@ jobs:
       should_skip_data: ${{ steps.skip_check.outputs.should_skip }}
     steps:
       - id: skip_check
-        uses: fkirc/skip-duplicate-actions@04a1aebece824b56e6ad6a401d015479cd1c50b3 # master
+        uses: fkirc/skip-duplicate-actions@b974a9395958c231af965b70070979a577efa578 # v5.3.2
         with:
           skip_after_successful_duplicate: 'false'
           paths_ignore: '["android/**", "build-data/osx/**", "doc/**", "doxygen_doc/**", "lgtm/**", "msvc-**", "tools/**", "utilities/**", "*.md", "**/*.md"]'
@@ -141,7 +141,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
     - name: checkout repository
-      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: build SDL3 shader artifacts
@@ -216,8 +216,8 @@ jobs:
       max-parallel: ${{ fromJSON(needs.matrix-variables.outputs.max_parallel) }}
       matrix:
         include:
-          - compiler: clang++-13
-            os: ubuntu-22.04
+          - compiler: clang++-14
+            os: ubuntu-24.04
             tiles: 0
             sound: 0
             cmake: 0
@@ -227,10 +227,11 @@ jobs:
             pch: 1
             archive-success: basic-build
             dont_skip_data_only_changes: 1
-            mods: --mods=magiclysm
+            mods: magiclysm|xedra_evolved
             title: Basic Build and Test (Clang oldest supported, Ubuntu, Curses)
             ccache_limit: 4.5G
-            ccache_key: linux-llvm-13
+            ccache_key: linux-llvm-14
+            extra_package: clang-14
 
           - compiler: clang++
             os: macos-15
@@ -239,16 +240,14 @@ jobs:
             pch: 0
             tiles: 1
             sound: 1
-            sdl3: 1
             localize: 1
-            title: macOS 15, Apple Clang 17, Tiles, Sound, SDL3
+            title: macOS 15, Apple Clang 17, Tiles, Sound
             ccache_limit: 12G
             ccache_key: macos-llvm-17-sdl3
 
           - title: Android x64 (build only)
             os: ubuntu-latest
             android: arm64
-            sdl3: 1
 
           - compiler: g++-9
             os: ubuntu-24.04
@@ -267,39 +266,38 @@ jobs:
             ccache_key: linux-gcc-9-lto
             extra_package: g++-9
 
-          - compiler: clang++-18
-            os: ubuntu-24.04
+          - compiler: clang++-22
+            os: ubuntu-26.04
             cmake: 0
             tiles: 1
             sound: 0
-            sdl3: 1
             localize: 1
             native: linux64
             pch: 1
             sanitize: address
             dont_skip_data_only_changes: 1
-            title: Clang 18, Ubuntu, Tiles, ASan
+            title: Clang 22, Ubuntu, Tiles, ASan
             ccache_limit: 6G
-            ccache_key: linux-llvm-18-asan
+            ccache_key: linux-llvm-22-asan
 
-          - compiler: g++-14
-            os: ubuntu-latest
+          - compiler: g++-16
+            os: ubuntu-26.04
             cmake: 0
             tiles: 0
             sound: 0
             localize: 1
             native: linux64
             pch: 1
-            title: GCC 14, Ubuntu, Curses
+            title: GCC 16, Ubuntu, Curses
             ccache_limit: 6.5G
-            ccache_key: linux-gcc-14
+            ccache_key: linux-gcc-16
+            extra_package: g++-16
 
           - compiler: g++-9
             os: ubuntu-24.04
             cmake: 1
             tiles: 1
             sound: 1
-            sdl3: 1
             localize: 0
             native: linux64
             sanitize: undefined
@@ -317,13 +315,10 @@ jobs:
         ZSTD_CLEVEL: 17
         CMAKE: ${{ matrix.cmake }}
         COMPILER: ${{ matrix.compiler }}
-        MXE_TARGET: ${{ matrix.mxe_target }}
-        WINE: ${{ matrix.wine }}
         ANDROID: ${{ matrix.android }}
         OS: ${{ matrix.os }}
         TILES: ${{ matrix.tiles }}
         SOUND: ${{ matrix.sound }}
-        SDL3: ${{ matrix.sdl3 }}
         LOCALIZE: ${{ matrix.localize }}
         MODS: ${{ matrix.mods }}
         SANITIZE: ${{ matrix.sanitize }}
@@ -362,27 +357,27 @@ jobs:
         sudo rm -rf $ANDROID_HOME
     - name: checkout repository
       if: ${{ env.SKIP == 'false' }}
-      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: download prebuilt shader artifacts
-      if: ${{ env.SKIP == 'false' && matrix.tiles == 1 && matrix.sdl3 == 1 }}
+      if: ${{ env.SKIP == 'false' && matrix.tiles == 1 }}
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         name: cdda-shaders
         path: data/shaders
     - name: mark shader artifacts fresh
-      if: ${{ env.SKIP == 'false' && matrix.tiles == 1 && matrix.sdl3 == 1 }}
+      if: ${{ env.SKIP == 'false' && matrix.tiles == 1 }}
       run: |
           touch data/shaders/build-*.stamp data/shaders/*.spv data/shaders/*.dxil data/shaders/*.msl
     - name: install dependencies (ubuntu)
       if: ${{ env.SKIP == 'false' && runner.os == 'Linux' }}
       run: |
           sudo apt-get update
-          sudo apt-get install libncursesw5-dev ccache gettext parallel ${{ matrix.extra_package }}
+          sudo apt-get install libncursesw5-dev ccache gettext parallel glslang-tools ${{ matrix.extra_package }}
           sudo locale-gen en_US.UTF-8 de_DE.UTF-8
     - name: setup SDL3 stack (ubuntu)
-      if: ${{ env.SKIP == 'false' && runner.os == 'Linux' && matrix.tiles == 1 && matrix.sdl3 == 1 }}
+      if: ${{ env.SKIP == 'false' && runner.os == 'Linux' && matrix.tiles == 1 }}
       uses: ./.github/actions/setup-sdl3-stack
       with:
         cache-key: sdl3-stack-strict-sdl-3.4.10-image-3.4.4-ttf-3.2.2-mixer-3.2.4-ubuntu-24.04-v2
@@ -399,7 +394,7 @@ jobs:
       run: |
           HOMEBREW_NO_AUTO_UPDATE=yes HOMEBREW_NO_INSTALL_CLEANUP=yes brew install gettext ccache parallel
     - name: install SDL3 dependencies (mac)
-      if: ${{ env.SKIP == 'false' && runner.os == 'macOS' && matrix.tiles == 1 && matrix.sdl3 == 1 }}
+      if: ${{ env.SKIP == 'false' && runner.os == 'macOS' && matrix.tiles == 1 }}
       run: |
           HOMEBREW_NO_AUTO_UPDATE=yes HOMEBREW_NO_INSTALL_CLEANUP=yes \
               brew install pkgconf sdl3 sdl3_image sdl3_ttf sdl3_mixer
@@ -423,7 +418,7 @@ jobs:
         key: ccache-${{ github.ref_name }}-${{ matrix.ccache_key }}--${{ steps.get-vars.outputs.datetime }}
         restore-keys: |
           ccache-master-${{ matrix.ccache_key }}--
-    - uses: ammaraskar/gcc-problem-matcher@0f9c86f9e693db67dacf53986e1674de5f2e5f28 # master
+    - uses: ammaraskar/gcc-problem-matcher@cb2e3f949c41b7818628f35f8484a9b0acf90cf9 # Node24 point release
 
     - name: Set up JDK (android)
       if: runner.os == 'Linux' && matrix.android != 'none'
@@ -472,18 +467,18 @@ jobs:
         echo ${{ github.event.number }} > pull_request_id
         echo "false" > ${{ env.ARCHIVE_SUCCESS }}
       if: ${{ env.ARCHIVE_SUCCESS && failure() }}
-    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: ${{ always() && env.ARCHIVE_SUCCESS }}
       with:
         name: pull_request_id
         path: pull_request_id
-    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: ${{ always() && env.ARCHIVE_SUCCESS }}
       with:
         name: ${{ env.ARCHIVE_SUCCESS }}
         path: ${{ env.ARCHIVE_SUCCESS }}
     - name: upload artifacts if failed
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: failure()
       with:
         name: cata_test

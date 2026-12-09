@@ -102,6 +102,7 @@ static const zone_type_id zone_type_CAMP_FOOD( "CAMP_FOOD" );
 static const zone_type_id zone_type_CAMP_STORAGE( "CAMP_STORAGE" );
 static const zone_type_id zone_type_CONSTRUCTION_BLUEPRINT( "CONSTRUCTION_BLUEPRINT" );
 static const zone_type_id zone_type_DISASSEMBLE( "DISASSEMBLE" );
+static const zone_type_id zone_type_DISSECT( "DISSECT" );
 static const zone_type_id zone_type_FARM_PLOT( "FARM_PLOT" );
 static const zone_type_id zone_type_LOOT_AMMO( "LOOT_AMMO" );
 static const zone_type_id zone_type_LOOT_BOOKS( "LOOT_BOOKS" );
@@ -162,6 +163,22 @@ void zone_manager::clear()
     // Do not clear types since it is needed for the next games.
     area_cache.clear();
     vzone_cache.clear();
+    filter_cache.clear();
+}
+
+const std::function<bool( const item & )> &zone_manager::cached_item_filter(
+    const std::string &filter ) const
+{
+    if( const int cur_lang_ver = detail::get_current_language_version();
+        cur_lang_ver != filter_cache_lang_version ) {
+        filter_cache_lang_version = cur_lang_ver;
+        filter_cache.clear();
+    }
+    auto iter = filter_cache.find( filter );
+    if( iter == filter_cache.end() ) {
+        iter = filter_cache.emplace( filter, item_filter_from_string( filter ) ).first;
+    }
+    return iter->second;
 }
 
 std::string zone_type::name() const
@@ -1338,7 +1355,8 @@ std::vector<zone_data const *> zone_manager::get_zones_at( const tripoint_abs_ms
 
 bool zone_manager::custom_loot_has( const tripoint_abs_ms &where, const item *it,
                                     const zone_type_id &ztype, const faction_id &fac,
-                                    std::optional<bool> from_vehicle ) const
+                                    std::optional<bool> from_vehicle,
+                                    std::unordered_map<const zone_data *, bool> *memo ) const
 {
     std::vector<zone_data const *> const zones = get_zones_at( where, ztype, fac );
     if( zones.empty() || !it ) {
@@ -1352,12 +1370,21 @@ bool zone_manager::custom_loot_has( const tripoint_abs_ms &where, const item *it
         if( from_vehicle && zone->get_is_vehicle() != *from_vehicle ) {
             continue;
         }
+        if( memo ) {
+            const auto cached = memo->find( zone );
+            if( cached != memo->end() ) {
+                if( cached->second ) {
+                    return true;
+                }
+                continue;
+            }
+        }
 
         loot_options const &options = dynamic_cast<const loot_options &>( zone->get_options() );
         std::string const filter_string = options.get_mark();
         bool has = false;
         if( ztype == zone_type_LOOT_CUSTOM ) {
-            auto const z = item_filter_from_string( filter_string );
+            const std::function<bool( const item & )> &z = cached_item_filter( filter_string );
             has = z( *check_it ) || ( check_it != it && z( *it ) );
         } else if( ztype == zone_type_LOOT_ITEM_GROUP ) {
             has = item_group::group_contains_item( item_group_id( filter_string ),
@@ -1365,6 +1392,9 @@ bool zone_manager::custom_loot_has( const tripoint_abs_ms &where, const item *it
                   ( check_it != it &&
                     item_group::group_contains_item( item_group_id( filter_string ),
                             it->typeId() ) );
+        }
+        if( memo ) {
+            memo->emplace( zone, has );
         }
         if( has ) {
             return true;
@@ -1379,11 +1409,15 @@ std::unordered_set<tripoint_abs_ms> zone_manager::get_near( const zone_type_id &
 {
     const auto &point_set = get_point_set( type, fac );
     std::unordered_set<tripoint_abs_ms> near_point_set;
+    // filtered zone answers the same for every tile it covers, and one zone can
+    // cover hundreds of them
+    std::unordered_map<const zone_data *, bool> filter_memo;
 
     for( const tripoint_abs_ms &point : point_set ) {
         if( square_dist( point, where ) <= range ) {
             if( ( type != zone_type_LOOT_CUSTOM && type != zone_type_LOOT_ITEM_GROUP ) ||
-                ( it != nullptr && custom_loot_has( point, it, type, fac ) ) ) {
+                ( it != nullptr && custom_loot_has( point, it, type, fac, std::nullopt,
+                                                    &filter_memo ) ) ) {
                 near_point_set.insert( point );
             }
         }
@@ -1394,7 +1428,8 @@ std::unordered_set<tripoint_abs_ms> zone_manager::get_near( const zone_type_id &
         if( point.z() == where.z() ) {
             if( square_dist( point, where ) <= range ) {
                 if( ( type != zone_type_LOOT_CUSTOM && type != zone_type_LOOT_ITEM_GROUP ) ||
-                    ( it != nullptr && custom_loot_has( point, it, type, fac ) ) ) {
+                    ( it != nullptr && custom_loot_has( point, it, type, fac, std::nullopt,
+                                                        &filter_memo ) ) ) {
                     near_point_set.insert( point );
                 }
             }
@@ -1466,6 +1501,9 @@ zone_type_id zone_manager::get_near_zone_type_for_item( const item &it,
         if( has_near( zone_type_LOOT_CORPSE, where, range, fac ) ) {
             return zone_type_LOOT_CORPSE;
         }
+        if( has_near( zone_type_DISSECT, where, range, fac ) ) {
+            return zone_type_DISSECT;
+        }
     }
     if( it.typeId() == itype_disassembly ) {
         if( has_near( zone_type_DISASSEMBLE, where, range, fac ) ) {
@@ -1485,18 +1523,19 @@ zone_type_id zone_manager::get_near_zone_type_for_item( const item &it,
 
     if( cat.get_id() == item_category_food ) {
 
-        const item *it_food = nullptr;
+        item_location it_food;
         bool perishable = false;
         // Look for food, and whether any contents which will spoil if left out.
         // Food crafts and food without comestible, like MREs, will fall down to LOOT_FOOD.
-        it.visit_items( [&it_food, &perishable]( const item * node, const item * parent ) {
+        item_location( map_cursor( where ), const_cast<item *>( &it ) ).visit_items( [&it_food,
+        &perishable]( item_location node ) {
             if( node && node->is_food() ) {
                 it_food = node;
 
                 if( node->goes_bad() ) {
                     float spoil_multiplier = 1.0f;
-                    if( parent ) {
-                        const item_pocket *parent_pocket = parent->contained_where( *node );
+                    if( node.has_parent() ) {
+                        const item_pocket *parent_pocket = node.parent_item()->contained_where( *node );
                         if( parent_pocket ) {
                             spoil_multiplier = parent_pocket->spoil_multiplier();
                         }
@@ -1509,7 +1548,7 @@ zone_type_id zone_manager::get_near_zone_type_for_item( const item &it,
             return VisitResponse::NEXT;
         } );
 
-        if( it_food != nullptr ) {
+        if( it_food.valid() ) {
             if( it_food->get_comestible()->comesttype == "DRINK" ) {
                 if( perishable && has_near( zone_type_LOOT_PDRINK, where, range, fac ) ) {
                     if( !get_near( zone_type_LOOT_PDRINK, where, range, &it, fac ).empty() ) {

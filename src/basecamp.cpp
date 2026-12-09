@@ -31,7 +31,6 @@
 #include "flag.h"
 #include "game.h"
 #include "input_popup.h"
-#include "inventory.h"
 #include "item.h"
 #include "item_factory.h"
 #include "itype.h"
@@ -50,7 +49,9 @@
 #include "recipe_dictionary.h"
 #include "recipe_groups.h"
 #include "requirements.h"
+#include "stomach.h"
 #include "string_formatter.h"
+#include "temp_crafting_inventory.h"
 #include "translations.h"
 #include "type_id.h"
 #include "units.h"
@@ -3516,13 +3517,11 @@ std::string basecamp::om_upgrade_description( const std::string &bldg,
 
     std::vector<std::string> component_print_buffer;
     const int pane = FULL_SCREEN_WIDTH;
-    const auto tools = reqs->get_folded_tools_list( pane, c_white, _inv, 1 );
-    const auto comps = reqs->get_folded_components_list(
-                           pane, c_white, _inv, making.get_component_filter(), 1 );
-    component_print_buffer.insert( component_print_buffer.end(), tools.begin(),
-                                   tools.end() );
-    component_print_buffer.insert( component_print_buffer.end(), comps.begin(),
-                                   comps.end() );
+    const auto tools = reqs->get_folded_tools_list( nullptr, pane, c_white, _inv, 1 );
+    const auto comps = reqs->get_folded_components_list( nullptr, pane, c_white, _inv,
+                       making.get_component_filter(), 1 );
+    component_print_buffer.insert( component_print_buffer.end(), tools.begin(), tools.end() );
+    component_print_buffer.insert( component_print_buffer.end(), comps.begin(), comps.end() );
 
     std::string comp;
     for( auto &elem : component_print_buffer ) {
@@ -3536,6 +3535,21 @@ std::string basecamp::om_upgrade_description( const std::string &bldg,
                                to_string( base_camps::to_workdays( base_time ) ) );
     }
     return comp;
+}
+
+basecamp *basecamp::any_claim_at( tripoint_abs_omt there )
+{
+    std::optional<basecamp *> any_camp = overmap_buffer.find_camp( there.xy() );
+    if( !any_camp ) {
+        return nullptr;
+    }
+    basecamp *actual_camp = *any_camp;
+    if( actual_camp->get_owner()->limited_area_claim && there != actual_camp->camp_omt_pos() ) {
+        return nullptr; // outside of claimed area
+    }
+
+    // A camp exists in range, and this area is claimed.
+    return actual_camp;
 }
 
 // upgrade levels
@@ -3680,10 +3694,10 @@ basecamp::available_upgrades( const point_rel_omt &dir )
                  recp.blueprint_build_reqs().reqs_by_parameters ) {
                 const mapgen_arguments &args = args_and_reqs.first;
                 const requirement_data &reqs = args_and_reqs.second.consolidated_reqs;
-                bool can_make = reqs.can_make_with_inventory(
-                                    _inv, recp.get_component_filter(), 1, craft_flags::none, false );
-                ret_data.push_back(
-                {bldg, args, recp.blueprint_name(), can_make, in_progress} );
+                bool can_make =
+                    reqs.can_make_with_inventory( nullptr, _inv, recp.get_component_filter(), 1, craft_flags::none,
+                                                  false );
+                ret_data.push_back( { bldg, args, recp.blueprint_name(), can_make, in_progress } );
             }
         }
     }
@@ -4091,7 +4105,7 @@ void basecamp::form_crafting_inventory( map &target_map )
         mgr.cache_vzones();
     }
     if( !src_set.empty() ) {
-        _inv.form_from_zone( target_map, src_set, nullptr, false );
+        _inv.form_from_zone( target_map, src_set, nullptr );
     }
     /*
      * something of a hack: add the resources we know the camp has
@@ -4137,7 +4151,7 @@ void basecamp::form_crafting_inventory( map &target_map )
                 }
             }
         }
-        _inv.add_item( camp_item );
+        _inv.add_item_copy( camp_item );
     }
 
     //  We're potentially adding the same item multiple times if present in
@@ -4158,7 +4172,7 @@ void basecamp::form_crafting_inventory( map &target_map )
                 }
             }
 
-            _inv.add_item( camp_item );
+            _inv.add_item_copy( camp_item );
         }
     }
 }

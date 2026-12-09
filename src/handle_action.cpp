@@ -30,7 +30,7 @@
 #include "avatar_status.h"
 #include "bandit_live_world.h"
 #include "bionics.h"
-#include "bodygraph.h"
+#include "body_status_ui.h"
 #include "bodypart.h"
 #include "basecamp.h"
 #include "cached_options.h"
@@ -61,7 +61,6 @@
 #include "game_constants.h"
 #include "game_inventory.h"
 #include "gamemode.h"
-#include "gates.h"
 #include "gun_mode.h"
 #include "help.h"
 #include "input_context.h"
@@ -99,6 +98,7 @@
 #include "panels.h"
 #include "pathfinding.h"
 #include "zombie_rider_overmap_ai.h"
+#include "perf.h"
 #include "point.h"
 #include "popup.h"
 #include "ranged.h"
@@ -121,6 +121,7 @@
 #include "value_ptr.h"
 #include "veh_type.h"
 #include "vehicle.h"
+#include "visitable.h"
 #include "vpart_position.h"
 #include "vpart_range.h"
 #include "weather.h"
@@ -2543,6 +2544,7 @@ static const trait_id trait_WAYFARER( "WAYFARER" );
 static const zone_type_id zone_type_CHOP_TREES( "CHOP_TREES" );
 static const zone_type_id zone_type_CONSTRUCTION_BLUEPRINT( "CONSTRUCTION_BLUEPRINT" );
 static const zone_type_id zone_type_DISASSEMBLE( "DISASSEMBLE" );
+static const zone_type_id zone_type_DISSECT( "DISSECT" );
 static const zone_type_id zone_type_FARM_PLOT( "FARM_PLOT" );
 static const zone_type_id zone_type_LOOT_CORPSE( "LOOT_CORPSE" );
 static const zone_type_id zone_type_LOOT_UNSORTED( "LOOT_UNSORTED" );
@@ -2622,6 +2624,7 @@ class user_turn
 
 input_context game::get_player_input( std::string &action )
 {
+    cata_timer get_player_input_timer( "get_player_input" );
     map &here = get_map();
 
     const tripoint_bub_ms pos = u.pos_bub( here );
@@ -3023,96 +3026,6 @@ static void pldrive( point_rel_ms d )
     pldrive( tripoint_rel_ms( d, 0 ) );
 }
 
-static void open( const std::optional<tripoint_bub_ms> &p = std::nullopt )
-{
-    map &here = get_map();
-
-    avatar &player_character = get_avatar();
-    std::optional<tripoint_bub_ms> openp_ = p;
-    if( !openp_ ) {
-        openp_ = choose_adjacent_highlight( here, _( "Open where?" ),
-                                            pgettext( "no door, gate, curtain, etc.", "There is nothing that can be opened nearby." ),
-                                            ACTION_OPEN, false );
-    }
-
-    if( !openp_ ) {
-        return;
-    }
-    const tripoint_bub_ms openp = *openp_;
-
-    player_character.mod_moves( -to_moves<int>( 1_seconds ) );
-
-    // Is a vehicle part here?
-    if( const optional_vpart_position vp = here.veh_at( openp ) ) {
-        vehicle *const veh = &vp->vehicle();
-        // Check for potential thievery, and restore moves if action is canceled
-        if( !veh->handle_potential_theft( player_character ) ) {
-            player_character.mod_moves( to_moves<int>( 1_seconds ) );
-            return;
-        }
-        // Check if vehicle has a part here that can be opened
-        int openable = veh->next_part_to_open( vp->part_index() );
-        if( openable >= 0 ) {
-            // If player is inside vehicle, open the door/window/curtain
-            const vehicle *player_veh = veh_pointer_or_null( here.veh_at( player_character.pos_bub() ) );
-            const std::string part_name = veh->part( openable ).name();
-            bool outside = !player_veh || player_veh != veh;
-            if( !outside ) {
-                veh->open( here, openable );
-                //~ %1$s - vehicle name, %2$s - part name
-                player_character.add_msg_if_player( _( "You open the %1$s's %2$s." ), veh->name, part_name );
-            } else {
-                // Outside means we check if there's anything in that tile outside-openable.
-                // If there is, we open everything on tile. This means opening a closed,
-                // curtained door from outside is possible, but it will magically open the
-                // curtains as well.
-                int outside_openable = veh->next_part_to_open( vp->part_index(), true );
-                if( outside_openable == -1 ) {
-                    add_msg( m_info, _( "That %s can only be opened from the inside." ), part_name );
-                    player_character.mod_moves( to_moves<int>( 1_seconds ) );
-                } else {
-                    veh->open_all_at( here, openable );
-                    //~ %1$s - vehicle name, %2$s - part name
-                    player_character.add_msg_if_player( _( "You open the %1$s's %2$s." ), veh->name, part_name );
-                }
-            }
-        } else {
-            // If there are any OPENABLE parts here, they must be already open or locked
-            if( const std::optional<vpart_reference> openable_part = vp.part_with_feature( "OPENABLE",
-                    true ); openable_part.has_value() ) {
-                const std::string name = openable_part->info().name();
-                if( vp->vehicle().part( openable_part->part_index() ).locked ) {
-                    add_msg( m_info, _( "That %s is locked." ), name );
-                } else {
-                    add_msg( m_info, _( "That %s is already open." ), name );
-                }
-            }
-            player_character.mod_moves( to_moves<int>( 1_seconds ) );
-        }
-        return;
-    }
-    // Not a vehicle part, just a regular door
-    bool didit = here.open_door( player_character, openp,
-                                 !here.is_outside( player_character.pos_bub() ) );
-    if( didit ) {
-        player_character.add_msg_if_player( _( "You open the %s." ), here.name( openp ) );
-    } else {
-        const ter_str_id tid = here.ter( openp ).id();
-
-        if( here.has_flag( ter_furn_flag::TFLAG_LOCKED, openp ) ) {
-            add_msg( m_info, _( "The door is locked!" ) );
-            return;
-        } else if( tid.obj().close ) {
-            // if the following message appears unexpectedly, the prior check was for t_door_o
-            add_msg( m_info, _( "The door is already open." ) );
-            player_character.mod_moves( to_moves<int>( 1_seconds ) );
-            return;
-        }
-        add_msg( m_info, _( "No door there." ) );
-        player_character.mod_moves( to_moves<int>( 1_seconds ) );
-    }
-}
-
 static void close( const std::optional<tripoint_bub_ms> &p = std::nullopt )
 {
     map &here = get_map();
@@ -3126,7 +3039,7 @@ static void close( const std::optional<tripoint_bub_ms> &p = std::nullopt )
     }
 
     if( pnt ) {
-        doors::close_door( here, get_player_character(), *pnt );
+        get_player_character().assign_activity( close_tile_activity_actor( *pnt ) );
     }
 }
 
@@ -3268,11 +3181,15 @@ static void haul()
 
     uilist menu;
 
-    bool hauling = player_character.is_hauling();
-    bool autohaul = player_character.is_autohauling();
     std::vector<item_location> &haul_list = player_character.haul_list;
     std::vector<item_location> haulable_items = get_map().get_haulable_items(
                 player_character.pos_bub() );
+    player_character.trim_haul_list( haulable_items );
+    if( player_character.is_hauling() && haul_list.empty() && !player_character.is_autohauling() ) {
+        player_character.stop_hauling();
+    }
+    bool hauling = player_character.is_hauling();
+    bool autohaul = player_character.is_autohauling();
     int haul_qty = haul_list.size();
     std::string &haul_filter = player_character.hauling_filter;
 
@@ -3917,12 +3834,15 @@ static void sleep()
 
     // List all active items, bionics or mutations so player can deactivate them
     std::vector<std::string> active;
-    for( item_location &it : player_character.all_items_loc() ) {
+    player_character.visit_items(
+    [&active, &player_character]( const item_location & it ) {
         if( it->has_flag( flag_LITCIG ) || ( it->active && it->ammo_sufficient( &player_character ) &&
                                              it->is_tool() && !it->has_flag( flag_SLEEP_IGNORE ) ) ) {
             active.push_back( it->tname() );
         }
+        return VisitResponse::NEXT;
     }
+    );
     for( int i = 0; i < player_character.num_bionics(); i++ ) {
         const bionic &bio = player_character.bionic_at_index( i );
         if( !bio.powered ) {
@@ -4039,7 +3959,8 @@ static void loot()
         MultiDis = 16384,
         MultiMopping = 32768,
         MultiStudy = 131072,
-        UnloadLoot = 65536
+        UnloadLoot = 65536,
+        MultiDissection = 262144
     };
 
     Character &player_character = get_player_character();
@@ -4079,6 +4000,8 @@ static void loot()
                                  player_character.pos_bub() ) ? Multirepairvehicle : 0;
     flags |= g->check_near_zone( zone_type_LOOT_CORPSE,
                                  player_character.pos_bub() ) ? MultiButchery : 0;
+    flags |= g->check_near_zone( zone_type_DISSECT,
+                                 player_character.pos_bub() ) ? MultiDissection : 0;
     flags |= g->check_near_zone( zone_type_MINING, player_character.pos_bub() ) ? MultiMining : 0;
     flags |= g->check_near_zone( zone_type_DISASSEMBLE,
                                  player_character.pos_bub() ) ? MultiDis : 0;
@@ -4140,6 +4063,10 @@ static void loot()
     if( flags & MultiButchery ) {
         menu.addentry_desc( MultiButchery, true, 'B', _( "Butcher corpses" ),
                             wrap60( _( "Auto-butcher anything in corpse loot zones - auto-fetch tools." ) ) );
+    }
+    if( flags & MultiDissection ) {
+        menu.addentry_desc( MultiDissection, true, 'Y', _( "Dissect corpses" ),
+                            wrap60( _( "Auto-dissect anything in designated zone - auto-fetch tools." ) ) );
     }
     if( flags & MultiMining ) {
         menu.addentry_desc( MultiMining, true, 'M', _( "Mine Area" ),
@@ -4223,6 +4150,9 @@ static void loot()
         case MultiButchery:
             player_character.assign_activity( multi_butchery_activity_actor() );
             break;
+        case MultiDissection:
+            player_character.assign_activity( multi_dissection_activity_actor() );
+            break;
         case MultiMining:
             player_character.assign_activity( multi_mine_activity_actor() );
             break;
@@ -4276,7 +4206,7 @@ static void read()
         if( avatar_action::check_stealing( get_player_character(), the_book ) ) {
             item_location parent_loc = loc.parent_item();
             if( loc->type->can_use( "learn_spell" ) ) {
-                the_book.get_use( "learn_spell" )->call( &player_character, the_book, player_character.pos_bub() );
+                the_book.get_use( "learn_spell" )->call( &player_character, loc, player_character.pos_bub() );
             } else if( loc.is_efile() ) {
                 // obtain e-storage device if not allowed to use remotely
                 if( !parent_loc->has_flag( json_flag_ALLOWS_REMOTE_USE ) ) {
@@ -4457,15 +4387,12 @@ static void cast_spell( bool recast_spell = false )
     }
 
     std::map<magic_type_id, bool> success_tracker = {};
-    for( const spell_id &sp : spells ) {
-        spell &temp_spell = player_character.magic->get_spell( sp );
-        temp_spell.can_cast( player_character, success_tracker );
-    }
-
-    for( auto const& [m_type, any_success] : success_tracker ) {
-        if( !any_success && m_type->cannot_cast_message.has_value() ) {
-            add_msg( game_message_params{ m_bad, gmf_bypass_cooldown },
-                     m_type->cannot_cast_message.value() );
+    if( !player_character.magic->can_cast_any_spell( player_character, success_tracker ) ) {
+        for( auto const& [m_type, any_success] : success_tracker ) {
+            if( !any_success && m_type->cannot_cast_message.has_value() ) {
+                add_msg( game_message_params{ m_bad, gmf_bypass_cooldown },
+                         m_type->cannot_cast_message.value() );
+            }
         }
     }
 
@@ -5205,7 +5132,7 @@ bool game::do_regular_action( action_id &act, avatar &player_character,
             break;
 
         case ACTION_OPEN:
-            open( mouse_target );
+            player_character.assign_activity( open_tile_activity_actor( std::nullopt ) );
             break;
 
         case ACTION_CLOSE:
@@ -5668,23 +5595,27 @@ bool game::do_regular_action( action_id &act, avatar &player_character,
             player_character.disp_morale();
             break;
 
-        case ACTION_MEDICAL:
-            if( player_character.disp_medical() ) {
+        case ACTION_MEDICAL: {
+            body_status_ui bsui( get_player_character(), body_status_tab::BS_TAB_MEDICAL );
+            if( bsui.display() ) {
                 return false;
             }
             break;
-
-        case ACTION_BODYSTATUS:
-            display_bodygraph( get_player_character() );
+        }
+        case ACTION_BODYSTATUS: {
+            body_status_ui bsui( get_player_character() );
+            bsui.display();
             break;
-
+        }
         case ACTION_MESSAGES:
             Messages::display_messages();
             break;
 
-        case ACTION_HELP:
-            get_help().display_help();
+        case ACTION_HELP: {
+            help_window hw;
+            hw.show();
             break;
+        }
 
         case ACTION_OPTIONS:
             get_options().show( true );
@@ -5831,6 +5762,7 @@ bool game::do_regular_action( action_id &act, avatar &player_character,
 
 bool game::handle_action()
 {
+    cata_timer handle_action_timer( "handle_action" );
     map &here = get_map();
 
     std::string action;

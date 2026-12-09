@@ -1,3 +1,9 @@
+# UNSUPPORTED: this workflow cannot currently produce a working build.
+# The target was abandoned in 2025; its caller in matrix.yml was commented out
+# on 2025-07-14 in commit f530407bda (PR #81827). SDL2 support has since been
+# removed. Emscripten ships an SDL3 port and SDL3_ttf, but no SDL3_image or
+# SDL3_mixer, so how to build tiles here is an open question. Kept in its
+# bit-rotted state for anyone who wants to revive the path.
 name: Emscripten build
 
 on:
@@ -16,7 +22,7 @@ jobs:
       CCACHE: 1
 
     steps:
-    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
 
@@ -87,7 +93,7 @@ jobs:
       run: ./build-scripts/prepare-web.sh
 
     - name: Create artifact
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: play-cdda
         path: build/*

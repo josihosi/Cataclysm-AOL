@@ -129,7 +129,7 @@
       [ "smokebomb", 5 ],
       [ "suppressor", 25 ],
       [ "suppressor_compact", 20 ],
-      [ "tac_fullhelmet", 5 ],
+      { "group": "tac_fullhelmet_group", "prob": 5 },
       [ "tac_helmet", 10 ],
       { "item": "teargas_sprayer", "prob": 25, "charges": [ 1, 10 ] }
     ]
@@ -268,6 +268,7 @@
     "id": "fireman_gear",
     "items": [
       { "item": "extinguisher", "prob": 10, "charges": 100 },
+      { "item": "firefighter_scba_tank", "prob": 60, "charges": 30 },
       { "item": "sm_extinguisher", "prob": 20, "charges": 10 },
       [ "fire_ax", 60 ],
       [ "halligan", 50 ],
@@ -365,6 +366,7 @@
       { "item": "wetsuit_gloves", "prob": 70 },
       { "item": "wetsuit_booties", "prob": 70 },
       { "item": "swim_fins", "prob": 100 },
+      { "item": "scuba_regulator", "prob": 60 },
       {
         "distribution": [ { "item": "airspeargun", "prob": 20 }, { "item": "doublespeargun", "prob": 10 }, { "item": "speargun", "prob": 40 } ],
         "prob": 65
@@ -466,5 +468,20 @@
     "type": "item_group",
     "subtype": "collection",
     "items": [ { "item": "oxygen_tank", "charges": 24 } ]
+  },
+  {
+    "id": "tac_fullhelmet_group",
+    "type": "item_group",
+    "//": "tactical helmet with mods",
+    "subtype": "collection",
+    "ammo": 100,
+    "entries": [ { "item": "tac_helmet", "contents-group": "tac_fullhelmet_mods" } ]
+  },
+  {
+    "type": "item_group",
+    "id": "tac_fullhelmet_mods",
+    "//": "Mods to turn a tactical helmet into a tac_fullhelmet",
+    "subtype": "collection",
+    "entries": [ { "item": "kevlar_nape_protector" }, { "item": "ballistic_mandible_guard" }, { "item": "face_shield_tactical" } ]
   }
 ]

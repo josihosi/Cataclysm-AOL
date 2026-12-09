@@ -56,7 +56,7 @@
     "block_counter": true,
     "dodge_counter": true,
     "flat_bonuses": [ { "stat": "damage", "type": "bash", "scale": 15 }, { "stat": "damage", "type": "cut", "scale": -1 } ],
-    "tech_effects": [ { "id": "downed", "chance": 100, "duration": 5, "message": "You smash %s and make him fall" } ]
+    "tech_effects": [ { "id": "downed", "chance": 100, "duration": 5, "message": "You smash %s and make them fall" } ]
   },
   {
     "type": "technique",
@@ -74,7 +74,7 @@
     "condition_desc": "* Only works on target of <info>similar or bigger</info> size",
     "messages": [ "You send %s reeling", "<npcname> sends %s reeling" ],
     "description": "Down 4 turns, knockback 3 tiles, 250% damage, 140% move, crit only, min 3 melee",
-    "attack_vectors": [ "vector_null", "vector_punch" ]
+    "attack_vectors": [ "vector_null", "vector_punch", "vector_slime_punch", "vector_paw_rat_punch", "vector_little_paw_punch" ]
   },
   {
     "type": "technique",

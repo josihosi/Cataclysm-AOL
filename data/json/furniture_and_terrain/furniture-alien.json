@@ -1057,7 +1057,7 @@
         { "item": "scrap", "count": [ 4, 16 ] },
         { "item": "mc_steel_chunk", "count": [ 1, 6 ] },
         { "item": "uranium", "count": [ 10, 50 ] },
-        { "item": "uran_cell", "charges": [ 10, 150 ] },
+        { "item": "uran_cell", "count": [ 10, 150 ] },
         { "item": "plutonium", "count": [ 0, 20 ] },
         { "item": "lead", "count": [ 12, 18 ] }
       ]
@@ -1128,6 +1128,44 @@
       "str_max": 150,
       "sound": "clang!",
       "items": [ { "item": "scrap", "count": [ 2, 6 ] }, { "item": "scrap_copper", "count": [ 1, 4 ] } ]
+    }
+  },
+  {
+    "type": "furniture",
+    "id": "f_dead_exodii",
+    "name": "remains of a cyborg",
+    "description": "The deteriorated, heavily rusted remains of some sort of robotic knight.  Their form lies frozen on its knee, head bowed, hands gripped around the barrel of what must have once been a gigantic rifle stuck into the dirt in front of it.  Overgrowth splits the gaps of its plating; whoever this was, they must have died here a long time ago.",
+    "symbol": "@",
+    "color": "dark_gray",
+    "flags": [ "NOITEM", "BLOCK_WIND", "TRANSPARENT" ],
+    "move_cost_mod": -1,
+    "required_str": -1,
+    "bash": {
+      "str_min": 50,
+      "str_max": 80,
+      "sound": "crash!",
+      "sound_fail": "an absence of sound.",
+      "items": [
+        { "item": "scrap", "count": [ 5, 12 ] },
+        { "item": "ch_steel_chunk", "count": [ 10, 18 ] },
+        { "item": "burnt_out_bionic", "count": [ 0, 4 ] }
+      ]
+    },
+    "examine_action": { "type": "effect_on_condition", "effect_on_conditions": [ "EOC_bio_creeyncaggii_check_location" ] }
+  },
+  {
+    "type": "furniture",
+    "id": "f_dead_exodii_heartless",
+    "name": "crumbled remains of a cyborg",
+    "move_cost_mod": -1,
+    "required_str": -1,
+    "description": "A pile of rusted metal that resembles a collapsed statue more than it does the knight it once was.  Nothing beside remains, and at some point it too will disappear entirely.",
+    "symbol": "@",
+    "color": "dark_gray",
+    "flags": [ "NOITEM", "BLOCK_WIND", "TRANSPARENT" ],
+    "examine_action": {
+      "type": "effect_on_condition",
+      "effect_on_conditions": [ { "id": "EOC_DEAD_EXODII_FINISHED", "effect": [ { "u_message": "Memento Mori." } ] } ]
     }
   }
 ]

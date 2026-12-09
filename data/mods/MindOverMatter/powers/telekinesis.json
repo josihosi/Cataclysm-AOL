@@ -23,7 +23,7 @@
     "base_casting_time": 150,
     "final_casting_time": 65,
     "casting_time_increment": -4,
-    "ignored_monster_species": [ "PSI_NULL", "TELEKIN_PUSHPULL_NULL" ]
+    "ignored_monster_species": [ "PSI_NULL" ]
   },
   {
     "id": "telekinetic_item_pull_real",
@@ -135,7 +135,7 @@
     "base_casting_time": 150,
     "final_casting_time": 65,
     "casting_time_increment": -4,
-    "ignored_monster_species": [ "PSI_NULL", "TELEKIN_PUSHPULL_NULL" ]
+    "ignored_monster_species": [ "PSI_NULL" ]
   },
   {
     "id": "telekinetic_force_shove_real",
@@ -195,7 +195,7 @@
     "spell_class": "TELEKINETIC",
     "magic_type": "mom_psionics",
     "skill": "metaphysics",
-    "flags": [ "PSIONIC", "RANDOM_DAMAGE", "NO_HANDS", "NO_LEGS", "NO_EXPLOSION_SFX" ],
+    "flags": [ "PSIONIC", "RANDOM_DAMAGE", "NO_PROJECTILE", "NO_HANDS", "NO_LEGS", "NO_EXPLOSION_SFX" ],
     "difficulty": 2,
     "max_level": { "math": [ "mom_telekinesis_max_power_formula()" ] },
     "effect": "attack",
@@ -234,7 +234,7 @@
     "base_casting_time": 75,
     "final_casting_time": 30,
     "casting_time_increment": -3,
-    "ignored_monster_species": [ "PSI_NULL", "TELEKIN_PUSHPULL_NULL" ]
+    "ignored_monster_species": [ "PSI_NULL" ]
   },
   {
     "id": "telekinetic_momentum",

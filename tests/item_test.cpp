@@ -81,7 +81,7 @@ static const itype_id itype_barrel_glock_short( "barrel_glock_short" );
 static const itype_id itype_battery( "battery" );
 static const itype_id itype_bottle_plastic_small( "bottle_plastic_small" );
 static const itype_id itype_butter( "butter" );
-static const itype_id itype_cash_card( "cash_card" );
+static const itype_id itype_cash_card_test( "cash_card_test" );
 static const itype_id itype_chem_black_powder( "chem_black_powder" );
 static const itype_id itype_chem_muriatic_acid( "chem_muriatic_acid" );
 static const itype_id itype_duffelbag( "duffelbag" );
@@ -106,6 +106,9 @@ static const itype_id itype_test_exo_lense_module( "test_exo_lense_module" );
 static const itype_id itype_test_liquid( "test_liquid" );
 static const itype_id itype_test_modular_exosuit( "test_modular_exosuit" );
 static const itype_id itype_test_mp3( "test_mp3" );
+static const itype_id itype_test_one_per_layer_ring_a( "test_one_per_layer_ring_a" );
+static const itype_id itype_test_one_per_layer_ring_b( "test_one_per_layer_ring_b" );
+static const itype_id itype_test_one_per_layer_ring_c( "test_one_per_layer_ring_c" );
 static const itype_id itype_test_rock( "test_rock" );
 static const itype_id itype_test_smart_phone( "test_smart_phone" );
 static const itype_id itype_test_waterproof_bag( "test_waterproof_bag" );
@@ -180,9 +183,9 @@ TEST_CASE( "gun_with_gunmod_price_sums_components", "[item][price][gunmod]" )
 TEST_CASE( "stacking_cash_cards", "[item]" )
 {
     // Differently-charged cash cards should stack if neither is zero.
-    item cash0( itype_cash_card, calendar::turn_zero );
-    item cash1( itype_cash_card, calendar::turn_zero );
-    item cash2( itype_cash_card, calendar::turn_zero );
+    item cash0( itype_cash_card_test, calendar::turn_zero );
+    item cash1( itype_cash_card_test, calendar::turn_zero );
+    item cash2( itype_cash_card_test, calendar::turn_zero );
     cash1.put_in( item( itype_money, calendar::turn_zero, 1 ), pocket_type::MAGAZINE );
     cash2.put_in( item( itype_money, calendar::turn_zero, 2 ), pocket_type::MAGAZINE );
     CHECK( !cash0.stacks_with( cash1 ) );
@@ -1144,6 +1147,34 @@ TEST_CASE( "rigid_armor_compliance", "[item][armor]" )
 
     item third_test_armguard( itype_test_armguard );
     REQUIRE( guy.wield( third_test_armguard ) );
+    REQUIRE( !guy.wear( guy.used_weapon(), false ) );
+}
+
+TEST_CASE( "one_per_layer_sided_armor_compliance", "[item][armor]" )
+{
+    avatar &guy = get_avatar();
+    clear_avatar();
+
+    item first_ring( itype_test_one_per_layer_ring_a );
+    REQUIRE( guy.wield( first_ring ) );
+    REQUIRE( guy.wear( guy.used_weapon(), false ) );
+    CHECK( guy.worn.is_wearing_on_bp( first_ring.typeId(), bodypart_id( "hand_l" ) ) );
+    CHECK_FALSE( guy.worn.is_wearing_on_bp( first_ring.typeId(), bodypart_id( "hand_r" ) ) );
+
+    item &worn_first_ring = *guy.worn.top_items_loc( guy ).front();
+    REQUIRE( guy.change_side( worn_first_ring, false ) );
+    CHECK( worn_first_ring.get_side() == side::RIGHT );
+    REQUIRE( guy.change_side( worn_first_ring, false ) );
+    CHECK( worn_first_ring.get_side() == side::LEFT );
+
+    item second_ring( itype_test_one_per_layer_ring_b );
+    REQUIRE( guy.wield( second_ring ) );
+    REQUIRE( guy.wear( guy.used_weapon(), false ) );
+    CHECK( guy.worn.is_wearing_on_bp( second_ring.typeId(), bodypart_id( "hand_r" ) ) );
+    CHECK_FALSE( guy.worn.is_wearing_on_bp( second_ring.typeId(), bodypart_id( "hand_l" ) ) );
+
+    item third_ring( itype_test_one_per_layer_ring_c );
+    REQUIRE( guy.wield( third_ring ) );
     REQUIRE( !guy.wear( guy.used_weapon(), false ) );
 }
 

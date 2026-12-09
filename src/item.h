@@ -23,6 +23,7 @@
 #include "character_id.h"
 #include "coordinates.h"
 #include "craft_command.h"
+#include "craft_reservation.h"
 #include "crafting_enums.h"
 #include "enums.h"
 #include "flat_set.h"
@@ -37,6 +38,7 @@
 #include "item_uid.h"
 #include "material.h"
 #include "math_parser_diag_value.h"
+#include "pocket_type.h"
 #include "point.h"
 #include "requirements.h"
 #include "rng.h"
@@ -66,7 +68,6 @@ class optional_vpart_position;
 class recipe;
 class relic;
 class vehicle;
-enum class pocket_type;
 struct armor_portion_data;
 struct islot_comestible;
 struct itype;
@@ -202,7 +203,7 @@ struct stacking_info {
     }
 };
 
-class item : public visitable
+class item
 {
     public:
         using FlagsSetType = cata::flat_set<flag_id>;
@@ -234,7 +235,7 @@ class item : public visitable
         /** For constructing in-progress disassemblies */
         item( const recipe *rec, int qty, item &component );
 
-        ~item() override;
+        ~item();
 
         /** Return a pointer-like type that's automatically invalidated if this
          * item is destroyed or assigned-to */
@@ -454,14 +455,19 @@ class item : public visitable
          */
         nc_color color_in_inventory( const Character *ch = nullptr ) const;
         /**
+         * Returns the base color, overridden when this item has a fault with a defined severity.
+         */
+        nc_color get_fault_color( nc_color base_color ) const;
+        /**
          * Return the (translated) item name.
          * @param quantity used for translation to the proper plural form of the name, e.g.
          * returns "rock" for quantity 1 and "rocks" for quantity > 0.
          * @param segments determines which tname elements are included
          */
         std::string tname( unsigned int quantity = 1,
-                           tname::segment_bitset const &segments = tname::default_tname ) const;
-        std::string tname( unsigned int quantity, bool with_prefix ) const;
+                           tname::segment_bitset const &segments = tname::default_tname,
+                           bool color_faults = false ) const;
+        std::string tname( unsigned int quantity, bool with_prefix, bool color_faults = false ) const;
         static std::string tname( const itype_id &id, unsigned int quantity = 1,
                                   tname::segment_bitset const &segments = tname::default_tname );
         std::string display_money( unsigned int quantity, unsigned int total,
@@ -470,7 +476,7 @@ class item : public visitable
          * Returns the item name and the charges or contained charges (if the item can have
          * charges at all). Calls @ref tname with given quantity and with_prefix being true.
          */
-        std::string display_name( unsigned int quantity = 1 ) const;
+        std::string display_name( unsigned int quantity = 1, bool color_faults = false ) const;
 
         std::vector<iteminfo> get_info( bool showtext ) const;
         std::vector<iteminfo> get_info( bool showtext, int batch ) const;
@@ -575,6 +581,7 @@ class item : public visitable
                                bool debug ) const;
         void qualities_info( std::vector<iteminfo> &info, const iteminfo_query *parts, int batch,
                              bool debug ) const;
+        void use_methods_info( std::vector<iteminfo> &info, const iteminfo_query *parts, int, bool ) const;
         void bionic_info( std::vector<iteminfo> &info, const iteminfo_query *parts, int batch,
                           bool debug ) const;
         void melee_combat_info( std::vector<iteminfo> &info, const iteminfo_query *parts, int batch,
@@ -599,6 +606,8 @@ class item : public visitable
          * @return Amount of "burn" that would be applied to the item.
          */
         float simulate_burn( fire_data &frd ) const;
+        /** The burn that @ref burn would apply to the item; 0 for an UNBREAKABLE item. */
+        float burn_amount( fire_data &frd ) const;
         /** Burns the item. Returns true if the item was destroyed. */
         bool burn( fire_data &frd );
 
@@ -854,9 +863,9 @@ class item : public visitable
          * @param filter Must return true for use to occur.
          * @return true if this item should be deleted (count-by-charges items with no remaining charges)
          */
-        bool use_charges( const itype_id &what, int &qty, std::list<item> &used, const tripoint_bub_ms &pos,
-                          const std::function<bool( const item & )> &filter = return_true<item>,
-                          Character *carrier = nullptr, bool in_tools = false );
+        bool use_charges( const item_location &self, const itype_id &what, int &qty, std::list<item> &used,
+                          const tripoint_bub_ms &pos, const std::function<bool( const item & )> &filter = return_true<item>,
+                          bool in_tools = false );
 
         /**
          * Invokes item type's @ref itype::drop_action.
@@ -884,7 +893,7 @@ class item : public visitable
          * @param used On success all consumed items will be stored here.
          * @param filter Must return true for use to occur.
          */
-        bool use_amount( const itype_id &it, int &quantity, std::list<item> &used,
+        bool use_amount( item_location self, const itype_id &it, int &quantity, std::list<item> &used,
                          const std::function<bool( const item & )> &filter = return_true<item> );
 
         /** Permits filthy components, should only be used as a helper in creating filters */
@@ -988,9 +997,9 @@ class item : public visitable
          * @param err Message to print if no more material will fit
          */
         int get_remaining_capacity_for_liquid( const item &liquid, bool allow_bucket = false,
-                                               std::string *err = nullptr ) const;
+                                               rem_cap_return *err = nullptr ) const;
         int get_remaining_capacity_for_liquid( const item &liquid, const Character &p,
-                                               std::string *err = nullptr ) const;
+                                               rem_cap_return *err = nullptr ) const;
 
         /**
          * Returns total capacity of pockets belonging to this item
@@ -1480,7 +1489,9 @@ class item : public visitable
         */
         bool activation_success() const;
 
-        /** Modifiy melee weapon damage to account for item's damage. */
+        /** Multiplier for attack speed from item's faults. Always 1.0 if faults aren't present. */
+        double attack_time_modifier_from_faults() const;
+        /** Modifiy melee weapon damage to account for item's damage, faults. */
         float damage_adjusted_melee_weapon_damage( float value, const damage_type_id &dt ) const;
         /** Modifiy gun damage to account for item's damage. */
         float damage_adjusted_gun_damage( float value ) const;
@@ -1614,8 +1625,8 @@ class item : public visitable
             tripoint_abs_ms t_abs_pos = tripoint_abs_ms::invalid;
             /// The linked part's mount offset on the target vehicle.
             point_rel_ms t_mount = point_rel_ms::zero;
-            /// Reality bubble position of the link's source cable item.
-            tripoint_bub_ms s_bub_pos = tripoint_bub_ms::invalid; // NOLINT(cata-serialize)
+            /// Absolute position of the link's source cable item when the length was last checked.
+            tripoint_abs_ms s_abs_pos = tripoint_abs_ms::invalid; // NOLINT(cata-serialize)
             /// The last turn process_link was called on this cable. Used to find how much time the cable spends outside the reality bubble.
             time_point last_processed = calendar::turn;
             /// The current slack of the cable.
@@ -2353,6 +2364,8 @@ class item : public visitable
         int get_warmth() const;
         /** Returns the warmth on the body part of the item on a specific bp. */
         int get_warmth( const bodypart_id &bp ) const;
+        /** Clears and fills @p result with the warmth provided by this item for each covered body part. */
+        void get_warmth_by_bodypart( std::vector<std::pair<bodypart_id, int>> &result ) const;
         /**
          * Returns the @ref islot_armor::thickness value, or 0 for non-armor. Thickness is are
          * relative value that affects the items resistance against bash / cutting / bullet damage.
@@ -2368,6 +2381,11 @@ class item : public visitable
          * is a relative value that affects the items resistance against bash / cutting / bullet damage.
          */
         float get_thickness( const sub_bodypart_id &bp ) const;
+
+        /**
+        * Used by items that do not have actual coverage, but has to cover some location still (like tourniquets)
+        */
+        std::optional<bodypart_str_id> get_pseudo_cover_location() const;
         /**
          * Returns clothing layer for item.
          */
@@ -3090,6 +3108,8 @@ class item : public visitable
          */
         const item *get_usable_item( const std::string &use_name ) const;
         item *get_usable_item( const std::string &use_name );
+        item_location get_usable_item_loc( const item_location &loc, const std::string &use_name ) const;
+
 
         /**
          * Returns name of deceased being if it had any or empty string if not
@@ -3206,6 +3226,15 @@ class item : public visitable
         int get_making_batch_size() const;
 
         /**
+         * Format craft's name and primary skill for display in a list.
+         * eg. 50% medium steel spear [fabrication 4]
+         * eg. 95% disassembly of wedding ring
+         * Causes a debugmsg if called on a non-craft and returns the tname.
+         * @return craft/disassembly name in uilist format
+         */
+        std::string get_craft_listing_name( const Character &crafter ) const;
+
+        /**
          * Get the failure point stored in this item.
          * returns INT_MAX if the failure point is unset.
          * Causes a debugmsg and returns INT_MAX if called on a non-craft.
@@ -3265,6 +3294,9 @@ class item : public visitable
         void set_step_progress( double progress );
         void mod_step_progress( double delta );
 
+        // Get displayable progress percentage [0-100] for in-progress crafts.
+        int get_display_progress_percent() const;
+
         // Per-step plan from the craft planning modal.
         const std::vector<attention_plan> &get_step_plans() const;
         void set_step_plans( std::vector<attention_plan> plans );
@@ -3300,6 +3332,22 @@ class item : public visitable
         bool is_awaiting_collection() const;
         void set_awaiting_collection( bool v );
 
+        const std::vector<craft_reservation::binding> &get_reservations() const;
+        void set_reservations( std::vector<craft_reservation::binding> b );
+        std::optional<tripoint_abs_ms> get_reserved_tile() const;
+        void set_reserved_tile( std::optional<tripoint_abs_ms> tile );
+        // Allocates on first call.
+        int64_t reservation_owner_token();
+        int64_t peek_reservation_owner_token() const;
+        time_point get_reservation_expiry() const;
+        void set_reservation_expiry( time_point t );
+        uint8_t get_reservation_search_attempts() const;
+        void set_reservation_search_attempts( uint8_t n );
+        uint64_t get_reservation_pool_fingerprint() const;
+        void set_reservation_pool_fingerprint( uint64_t f );
+        uint8_t get_reservation_pause_reason() const;
+        void set_reservation_pause_reason( uint8_t r );
+
         std::vector<enchant_cache> get_proc_enchantments() const;
         std::vector<enchantment> get_defined_enchantments() const;
         // calculates the enchantment value as if this item were wielded.
@@ -3314,19 +3362,26 @@ class item : public visitable
          */
         int get_recursive_disassemble_moves( const Character &guy ) const;
 
-        // inherited from visitable
-        VisitResponse visit_items( const std::function<VisitResponse( item *, item * )> &func ) const
-        override;
-        /**
-         * @relates visitable
-         * NOTE: upon expansion, this may need to be filtered by type enum depending on accessibility
-         */
-        VisitResponse visit_contents( const std::function<VisitResponse( item *, item * )> &func,
-                                      item *parent = nullptr );
+        // this is outdated, deprecate me!!
+        VisitResponse visit_items( const std::function<VisitResponse( item *, item * )> &func ) const;
+
+        // "parent" will be self plus the required other ref for the item_location constructor
+        VisitResponse visit_contents( const std::function<VisitResponse( const item_location & )> &func,
+                                      const item_location &parent, const std::set<pocket_type> &allowed_pockets = {pocket_type::CONTAINER} );
+        VisitResponse visit_contents_legacy( const std::function<VisitResponse( item *, item * )> &func,
+                                             item *parent,
+                                             const std::set<pocket_type> &allowed_pockets = { pocket_type::CONTAINER } );
+        std::vector<const item *> items_with( const item_filter &filter ) const;
+        bool has_quality( const quality_id &qual, int level = 1, int qty = 1 ) const;
+        bool has_item_with( const std::function<bool( const item & )> &filter ) const;
+        bool has_item( const item & ) const;
+        int amount_of( const itype_id &what, bool pseudo = true, int limit = INT_MAX,
+                       const item_filter &filter = return_true<item> ) const;
+        int charges_of( const itype_id &what, int limit = INT_MAX,
+                        const item_filter &filter = return_true<item>,
+                        const std::function<void( int )> &visitor = nullptr, bool in_tools = false ) const;
         void remove_internal( const std::function<bool( item & )> &filter,
                               int &count, std::list<item> &res );
-        std::list<item> remove_items_with( const std::function<bool( const item & )> &filter,
-                                           int count = INT_MAX ) override;
 
         /** returns a list of pointers to all top-level items in standard pockets */
         std::list<const item *> all_items_top() const;
@@ -3609,6 +3664,25 @@ class item : public visitable
                 // until the player explicitly collects (pours) it.
                 bool awaiting_collection = false;
 
+                std::vector<craft_reservation::binding> reservations;
+                // Empty while the craft is ultimately character-held.  Derived, not
+                // owned: a craft can change tile without changing uid.
+                std::optional<tripoint_abs_ms> reserved_tile;
+                // Not an item_uid, so it survives the copy that picking a craft up
+                // performs.
+                int64_t reservation_owner = 0;
+                // Set at commit, slid by a tick that ends without pausing, untouched by
+                // a pause.  Persisted so a reload cannot re-mint a lapsed lease.
+                time_point reservation_expires_at = calendar::before_time_starts;
+                // Raises the budget on the next attempt.  Persisted, or a reload would
+                // restart from the value that already failed.
+                uint8_t reservation_search_attempts = 0;
+                // A capped craft re-runs its search only when this changes.
+                uint64_t reservation_pool_fingerprint = 0;
+                // Persisted so a pause explains itself after a reload and announces on
+                // transition rather than every minute.
+                uint8_t reservation_pause_reason = 0;
+
                 // Original crafter (for env-check fallback when craft is on
                 // map/vehicle and the crafter is no longer on top of it).
                 character_id crafter_id;
@@ -3623,14 +3697,13 @@ class item : public visitable
     public:
         // any relic data specific to this item
         cata::value_ptr<relic> relic_data;
-        int charges = 0;
         units::energy energy = 0_mJ; // Amount of energy currently stored in a battery
-
+        int charges = 0;
         int recipe_charges = 1;    // The number of charges a recipe creates.
         int burnt = 0;             // How badly we're burnt
         int poison = 0;            // How badly poisoned is it?
-        int frequency = 0;         // Radio frequency
         snippet_id snip_id = snippet_id::NULL_ID(); // Associated dynamic text snippet id.
+        int frequency = 0;         // Radio frequency
         int irradiation = 0;       // Tracks radiation dosage.
         int item_counter = 0;      // generic counter to be used with item flags
 
@@ -3642,7 +3715,6 @@ class item : public visitable
         units::temperature temperature = units::from_kelvin( 0 );       // Temperature of the item .
         int mission_id = -1;       // Refers to a mission in game's master list
         int player_id = -1;        // Only give a mission to the right player!
-        bool ethereal = false;
         int wetness = 0;           // Turns until this item is completely dry.
 
         int seed = rng( 0, INT_MAX );  // A random seed for layering and other options
@@ -3665,7 +3737,10 @@ class item : public visitable
             return contents;
         };
 
+        bool ethereal = false;
+
     private:
+        light_emission light = nolight;
         /**
          * Accumulated rot, expressed as time the item has been in standard temperature.
          * It is compared to shelf life (@ref islot_comestible::spoils) to decide if
@@ -3676,7 +3751,6 @@ class item : public visitable
         time_point last_temp_check = calendar::turn_zero;
         /// The time the item was created.
         time_point bday;
-        item_uid uid_; // persistent unique identifier, survives save/load
         /**
          * Current phase state, inherits a default at room temperature from
          * itype and can be changed through item processing.  This is a static
@@ -3684,13 +3758,14 @@ class item : public visitable
          * PNULL.
          */
         phase_id current_phase = static_cast<phase_id>( 0 );
+        /** persistent unique identifier, survives save/load */
+        item_uid uid_;
         /** The faction that owns this item. */
         mutable faction_id owner = faction_id::NULL_ID();
         /** The faction that previously owned this item. */
         mutable faction_id old_owner = faction_id::NULL_ID();
         int damage_ = 0;
         int degradation_ = 0;
-        light_emission light = nolight;
         mutable std::optional<float> cached_relative_encumbrance;
         mutable cata::value_ptr<link_data> link_;
 
@@ -3700,10 +3775,10 @@ class item : public visitable
         };
         mutable cat_cache cached_category;
 
-        /** Is this item electronically browsed? */
-        bool browsed;
         /** Additional encumbrance this item, not itype, has. */
         units::volume additional_encumbrance = 0_ml;
+        /** Is this item electronically browsed? */
+        bool browsed;
 
     public:
         char invlet = 0;      // Inventory letter
@@ -3756,12 +3831,6 @@ inline units::mass lifting_quality_to_mass( int quality_level )
 {
     return TOOL_LIFT_FACTOR * quality_level;
 }
-
-/**
- * Returns a reference to a null item (see @ref item::is_null). The reference is always valid
- * and stays valid until the program ends.
- */
-item &null_item_reference();
 
 /**
  * Default filter for crafting component searches

@@ -41,7 +41,6 @@
 #include "game_constants.h"
 #include "generic_factory.h"
 #include "gun_mode.h"
-#include "inventory.h"
 #include "item_category.h"
 #include "item_contents.h"
 #include "item_factory.h"
@@ -71,6 +70,7 @@
 #include "rng.h"
 #include "safe_reference.h"
 #include "string_formatter.h"
+#include "temp_crafting_inventory.h"
 #include "translation.h"
 #include "translations.h"
 #include "type_id.h"
@@ -422,9 +422,63 @@ double item::effective_dps( const Character &guy, Creature &mon ) const
                           100.0f );
     float mon_defense = mon_dodge + mon.size_melee_penalty() / 5.0f;
     constexpr double hit_trials = 10000.0;
-    const int rng_mean = std::max( std::min( static_cast<int>( base_hit - mon_defense ), 20 ),
-                                   -20 ) + 20;
-    double num_all_hits = hits_by_accuracy[ rng_mean ];
+
+    // (hit - dodge), then all of the effects of partial dodge
+    const int mean_spread = static_cast<int>( base_hit - mon_defense );
+    const auto hit_table = [&]( int mean ) {
+        return hits_by_accuracy[ std::max( std::min( mean, 20 ), -20 ) + 20 ];
+    };
+    constexpr int miss_threshold = 5;
+    constexpr int full_force_threshold =
+        5;
+    constexpr int mult_range = miss_threshold + full_force_threshold;
+    double num_all_hits = hit_table( mean_spread + miss_threshold );
+
+    // keep track of multipliers in a way that armor can be appropriately subtracted along the window of damage multiplied by accuracy/partial dodge
+    std::array < double, mult_range + 1 > bucket_hits{}; // how many hits
+    std::array < double, mult_range + 1 > bucket_mults{}; // damage mutlipliers
+    // grazing/partial damage hits
+    for( int i = 0; i < mult_range; i++ ) {
+        const int t = i - miss_threshold;
+        bucket_hits[i] = hit_table( mean_spread - t ) - hit_table( mean_spread - t - 1 );
+        bucket_mults[i] = ( i + 0.5 ) / mult_range;
+    }
+    // full damage hits
+    bucket_hits[mult_range] = hit_table( mean_spread - full_force_threshold );
+    bucket_mults[mult_range] = 1.0;
+
+    // helper to appropriately scale damage in calc_effective_damage, below
+    // TODO: Modify DPS calculation to consider weakpoints.
+    const auto mean_hit_damage = [&]( const damage_instance & base, Creature & mon,
+    const bodypart_id & bp ) {
+        if( num_all_hits <= 0 ) {
+            return 0.0;
+        }
+        double subtotal_damage = 0.0;
+        resistances r = resistances( *static_cast<monster *>( &mon ) );
+        for( int i = 0; i <= mult_range; i++ ) {
+            if( bucket_hits[i] <= 0 ) {
+                continue;
+            }
+            damage_instance dealt_damage = base;
+            dealt_damage.mult_damage( bucket_mults[i], true );
+            for( damage_unit &dmg_unit : dealt_damage.damage_units ) {
+                dmg_unit.amount -= std::min( r.get_effective_resist( dmg_unit ), dmg_unit.amount );
+            }
+            dealt_damage_instance dealt_dams;
+            for( const damage_unit &dmg_unit : dealt_damage.damage_units ) {
+                int cur_damage = 0;
+                int total_pain = 0;
+                mon.deal_damage_handle_type( effect_source::empty(), dmg_unit, bp, cur_damage, total_pain );
+                if( cur_damage > 0 ) {
+                    dealt_dams.dealt_dams[dmg_unit.type] += cur_damage;
+                }
+            }
+            subtotal_damage += bucket_hits[i] * dealt_dams.total_damage();
+        }
+        return subtotal_damage / num_all_hits;
+    };
+
     /* critical hits have two chances to occur: triple critical hits happen much less frequently,
      * and double critical hits can only occur if a hit roll is more than 1.5 * monster dodge.
      * Not the hit roll used to determine the attack, another one.
@@ -447,63 +501,28 @@ double item::effective_dps( const Character &guy, Creature &mon ) const
                                  num_all_hits );
     // critical hits are counted separately
     double num_hits = num_all_hits - num_crits;
+
     // sum average damage past armor and return the number of moves required to achieve
     // that damage
-    const auto calc_effective_damage = [ &, moves_per_attack]( const double num_strikes,
+    const auto calc_effective_damage = [ &, moves_per_attack ]( const double num_strikes,
     const bool crit, const Character & guy, Creature & mon ) {
         bodypart_id bp = bodypart_id( "torso" );
-        Creature *temp_mon = &mon;
-        double subtotal_damage = 0;
         damage_instance base_damage;
         guy.roll_all_damage( crit, base_damage, true, *this, attack_vector_id::NULL_ID(),
                              sub_bodypart_str_id::NULL_ID(), &mon, bp );
         damage_instance dealt_damage = base_damage;
         dealt_damage = guy.modify_damage_dealt_with_enchantments( dealt_damage );
-        // TODO: Modify DPS calculation to consider weakpoints.
-        resistances r = resistances( *static_cast<monster *>( temp_mon ) );
-        for( damage_unit &dmg_unit : dealt_damage.damage_units ) {
-            dmg_unit.amount -= std::min( r.get_effective_resist( dmg_unit ), dmg_unit.amount );
-        }
-
-        dealt_damage_instance dealt_dams;
-        for( const damage_unit &dmg_unit : dealt_damage.damage_units ) {
-            int cur_damage = 0;
-            int total_pain = 0;
-            temp_mon->deal_damage_handle_type( effect_source::empty(), dmg_unit, bp,
-                                               cur_damage, total_pain );
-            if( cur_damage > 0 ) {
-                dealt_dams.dealt_dams[dmg_unit.type] += cur_damage;
-            }
-        }
-        double damage_per_hit = dealt_dams.total_damage();
-        subtotal_damage = damage_per_hit * num_strikes;
+        const double damage_per_hit = mean_hit_damage( dealt_damage, mon, bp );
+        double subtotal_damage = damage_per_hit * num_strikes;
         double subtotal_moves = moves_per_attack * num_strikes;
-
         if( has_technique( RAPID ) ) {
-            Creature *temp_rs_mon = &mon;
             damage_instance rs_base_damage;
             guy.roll_all_damage( crit, rs_base_damage, true, *this, attack_vector_id::NULL_ID(),
                                  sub_bodypart_str_id::NULL_ID(), &mon, bp );
-            damage_instance dealt_rs_damage = rs_base_damage;
-            for( damage_unit &dmg_unit : dealt_rs_damage.damage_units ) {
+            for( damage_unit &dmg_unit : rs_base_damage.damage_units ) {
                 dmg_unit.damage_multiplier *= 0.66;
             }
-            // TODO: Modify DPS calculation to consider weakpoints.
-            resistances rs_r = resistances( *static_cast<monster *>( temp_rs_mon ) );
-            for( damage_unit &dmg_unit : dealt_rs_damage.damage_units ) {
-                dmg_unit.amount -= std::min( rs_r.get_effective_resist( dmg_unit ), dmg_unit.amount );
-            }
-            dealt_damage_instance rs_dealt_dams;
-            for( const damage_unit &dmg_unit : dealt_rs_damage.damage_units ) {
-                int cur_damage = 0;
-                int total_pain = 0;
-                temp_rs_mon->deal_damage_handle_type( effect_source::empty(), dmg_unit, bp,
-                                                      cur_damage, total_pain );
-                if( cur_damage > 0 ) {
-                    rs_dealt_dams.dealt_dams[dmg_unit.type] += cur_damage;
-                }
-            }
-            double rs_damage_per_hit = rs_dealt_dams.total_damage();
+            const double rs_damage_per_hit = mean_hit_damage( rs_base_damage, mon, bp );
             subtotal_moves *= 0.5;
             subtotal_damage *= 0.5;
             subtotal_moves += moves_per_attack * num_strikes * 0.33;
@@ -511,6 +530,7 @@ double item::effective_dps( const Character &guy, Creature &mon ) const
         }
         return std::make_pair( subtotal_moves, subtotal_damage );
     };
+
     std::pair<double, double> crit_summary = calc_effective_damage( num_crits, true, guy, mon );
     total_moves += crit_summary.first;
     total_damage += crit_summary.second;
@@ -658,7 +678,7 @@ void item::on_wield( Character &you, bool combat )
     // Update encumbrance and discomfort in case we were wearing it
     you.flag_encumbrance();
     you.calc_discomfort();
-    you.on_item_acquire( *this );
+    you.on_item_acquire( item_location( you, this ) );
 }
 
 std::string item::dirt_symbol() const
@@ -744,6 +764,7 @@ int item::attack_time( const Character &you ) const
     int ret = 65 + ( volume() / 62.5_ml + weight() / 60_gram ) / count();
     ret = calculate_by_enchantment_wield( you, ret, enchant_vals::mod::ITEM_ATTACK_SPEED,
                                           true );
+    ret *= attack_time_modifier_from_faults();
     return ret;
 }
 
@@ -1437,7 +1458,7 @@ int item::ammo_remaining( const map &here, const std::set<ammotype> &ammo, const
     const bool is_tool_with_carrier = carrier != nullptr && is_tool();
 
     if( is_tool_with_carrier && has_flag( flag_USES_NEARBY_AMMO ) && !ammo.empty() ) {
-        const inventory &crafting_inventory = carrier->crafting_inventory();
+        const temp_crafting_inventory &crafting_inventory = carrier->crafting_inventory();
         const ammotype &a = *ammo.begin();
         return crafting_inventory.charges_of( a->default_ammotype(), INT_MAX );
     }
@@ -1844,7 +1865,7 @@ int item::ammo_consume( int qty, map &here, const tripoint_bub_ms &pos, Characte
     if( is_tool_with_carrier && has_flag( flag_USES_NEARBY_AMMO ) ) {
         const ammotype ammo = ammo_type();
         if( !ammo.is_null() ) {
-            const inventory &carrier_inventory = carrier->crafting_inventory( &here );
+            const temp_crafting_inventory &carrier_inventory = carrier->crafting_inventory( &here );
             itype_id ammo_type = ammo->default_ammotype();
             const int charges_avalable = carrier_inventory.charges_of( ammo_type, INT_MAX );
 
@@ -3392,7 +3413,7 @@ bool item::reload( Character &u, item_location ammo, int qty, int pocket_index )
         return false;
     }
 
-    if( !ammo ) {
+    if( !ammo.valid() ) {
         debugmsg( "Tried to reload using non-existent ammo" );
         return false;
     }
@@ -3551,7 +3572,7 @@ bool item::reload( Character &u, item_location ammo, int qty, int pocket_index )
             allow_wield = ( !u.is_wielding( *ammo ) && !u.is_wielding( *this ) );
             // Defer placing the magazine into inventory until new magazine is installed.
             magazine_removed = *magazine_current();
-            remove_item( *magazine_current() );
+            item_location( u, this ).remove_item( *magazine_current() );
         }
 
         put_in( *ammo, pocket_type::MAGAZINE_WELL );
@@ -3743,7 +3764,7 @@ ret_val<void> item::link_to( vehicle &veh, const point_rel_ms &mount, link_state
         link().t_veh = veh.get_safe_reference();
         link().t_abs_pos = link().t_veh->pos_abs();
         link().t_mount = mount;
-        link().s_bub_pos = tripoint_bub_ms::min; // Forces the item to check the length during process_link.
+        link().s_abs_pos = tripoint_abs_ms::min; // Forces item to check length during process_link
 
         update_link_traits();
         return ret_val<void>::make_success();
@@ -3857,8 +3878,8 @@ void item::update_link_traits()
                                     ( get_use( "link_up" )->get_actor_ptr() );
     link().max_length = it_actor->cable_length == -1 ? type->maximum_charges() : it_actor->cable_length;
     link().efficiency = it_actor->efficiency < MIN_LINK_EFFICIENCY ? 0.0f : it_actor->efficiency;
-    // Reset s_bub_pos to force the item to check the length during process_link.
-    link().s_bub_pos = tripoint_bub_ms::min;
+    // reset s_abs_pos to force a length check in process_link
+    link().s_abs_pos = tripoint_abs_ms::min;
     link().last_processed = calendar::turn;
 
     for( const item *cable : cables() ) {
@@ -3965,10 +3986,11 @@ bool item::process_link( map &here, Character *carrier, const tripoint_bub_ms &p
         return false;
     };
 
-    // Check if the item has moved positions this turn.
+    // check if the item moved since last length check
     bool length_check_needed = false;
-    if( link().s_bub_pos != pos ) {
-        link().s_bub_pos = pos;
+    const tripoint_abs_ms abs_pos = here.get_abs( pos );
+    if( link().s_abs_pos != abs_pos ) {
+        link().s_abs_pos = abs_pos;
         length_check_needed = true;
     }
 
@@ -4000,8 +4022,8 @@ bool item::process_link( map &here, Character *carrier, const tripoint_bub_ms &p
         if( !length_check_needed ) {
             return false;
         }
-        link().length = rl_dist( here.get_abs( pos ), link().t_abs_pos ) +
-                        link().t_mount.abs().x() + link().t_mount.abs().y();
+        link().length = rl_dist( abs_pos,
+                                 link().t_abs_pos + t_veh->coord_translate( link().t_mount ) );
         if( check_length() ) {
             return reset_link( true, carrier );
         }
@@ -4342,7 +4364,15 @@ bool item::process_tool( Character *carrier, const tripoint_bub_ms &pos )
         if( to_turn<int>( calendar::turn ) % interval == 0 ) {
             consume_tool_uses( 1, here, pos, carrier );
         }
-        const int charges_used = type->tick( carrier, *this, pos );
+        //more guardrails in case form_loc shits itself from a nullptr. This should've never ran unconditionally!!
+        if( type->tick_action.empty() ) {
+            return false;
+        }
+        item_location loc = item_location::form_loc( carrier, &here, pos, *this );
+        if( !loc ) {
+            return false;
+        }
+        const int charges_used = type->tick( carrier, loc, pos );
         const bool destroy = has_flag( flag_DESTROY_ON_CHARGE_USE );
         if( !destroy && charges_used > 0 ) {
             debugmsg( "Item %s consumes charges via tick_action, but should not", tname() );
@@ -4386,7 +4416,8 @@ bool item::process_tool( Character *carrier, const tripoint_bub_ms &pos )
     // FIXME: some iuse functions return 1+ expecting to be destroyed (molotovs), others
     // to use charges, and others just because?
     // allow some items to opt into requesting destruction
-    const int charges_used = type->tick( carrier, *this, pos );
+    item_location loc = item_location::form_loc( carrier, &here, pos, *this );
+    const int charges_used = type->tick( carrier, loc, pos );
     const bool destroy = has_flag( flag_DESTROY_ON_CHARGE_USE );
     if( !destroy && charges_used > 0 ) {
         debugmsg( "Item %s consumes charges via tick_action, but should not", tname() );

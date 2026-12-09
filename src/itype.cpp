@@ -11,6 +11,7 @@
 #include "debug.h"
 #include "generic_factory.h"
 #include "item.h"
+#include "item_group.h"
 #include "map.h"
 #include "material.h"
 #include "recipe.h"
@@ -18,6 +19,8 @@
 #include "subbodypart.h"
 #include "translations.h"
 #include "units_utility.h"
+
+class item_location;
 
 static const flag_id json_flag_CAN_HAVE_CHARGES( "CAN_HAVE_CHARGES" );
 
@@ -84,6 +87,17 @@ std::string enum_to_string<itype_variant_kind>( itype_variant_kind data )
     return "";
 }
 } // namespace io
+
+std::list<itype_id> islot_comestible::get_seasonings() const
+{
+    std::list<itype_id> ret;
+    for( const item_group_id &group : seasonings ) {
+        for( const itype *seasoning : item_group::every_possible_item_from( group ) ) {
+            ret.push_back( seasoning->id );
+        }
+    }
+    return ret;
+}
 
 const material_type &itype::get_base_material() const
 {
@@ -244,7 +258,7 @@ const use_function *itype::get_tick( const std::string &iuse_name ) const
     return iter != tick_action.end() ? &iter->second : nullptr;
 }
 
-int itype::tick( Character *p, item &it, const tripoint_bub_ms &pos ) const
+int itype::tick( Character *p, item_location &it, const tripoint_bub_ms &pos ) const
 {
     int charges_to_use = 0;
     for( const auto &method : tick_action ) {
@@ -254,12 +268,13 @@ int itype::tick( Character *p, item &it, const tripoint_bub_ms &pos ) const
     return charges_to_use;
 }
 
-std::optional<int> itype::invoke( Character *p, item &it, const tripoint_bub_ms &pos ) const
+std::optional<int> itype::invoke( Character *p, item_location &it,
+                                  const tripoint_bub_ms &pos ) const
 {
     return itype::invoke( p, it, &get_map(), pos );
 }
 
-std::optional<int> itype::invoke( Character *p, item &it, map *here,
+std::optional<int> itype::invoke( Character *p, item_location &it, map *here,
                                   const tripoint_bub_ms &pos ) const
 {
     if( !has_use() ) {
@@ -272,13 +287,14 @@ std::optional<int> itype::invoke( Character *p, item &it, map *here,
     }
 }
 
-std::optional<int> itype::invoke( Character *p, item &it, const tripoint_bub_ms &pos,
+std::optional<int> itype::invoke( Character *p, item_location &it, const tripoint_bub_ms &pos,
                                   const std::string &iuse_name ) const
 {
     return itype::invoke( p, it, &get_map(), pos, iuse_name );
 }
 
-std::optional<int> itype::invoke( Character *p, item &it, map *here, const tripoint_bub_ms &pos,
+std::optional<int> itype::invoke( Character *p, item_location &it, map *here,
+                                  const tripoint_bub_ms &pos,
                                   const std::string &iuse_name ) const
 {
     const use_function *use = get_use( iuse_name );

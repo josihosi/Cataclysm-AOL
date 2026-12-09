@@ -63,8 +63,9 @@
 #include "translations.h"
 #include "uilist.h"
 #include "viewer.h"
+#include "visitable.h"
+#include "wound.h"
 
-static const efftype_id effect_allow_sleep( "allow_sleep" );
 static const efftype_id effect_asked_for_item( "asked_for_item" );
 static const efftype_id effect_asked_personal_info( "asked_personal_info" );
 static const efftype_id effect_asked_to_follow( "asked_to_follow" );
@@ -74,10 +75,7 @@ static const efftype_id effect_bite( "bite" );
 static const efftype_id effect_bleed( "bleed" );
 static const efftype_id effect_currently_busy( "currently_busy" );
 static const efftype_id effect_infected( "infected" );
-static const efftype_id effect_lying_down( "lying_down" );
-static const efftype_id effect_npc_suspend( "npc_suspend" );
 static const efftype_id effect_pet( "pet" );
-static const efftype_id effect_sleep( "sleep" );
 
 static const faction_id faction_no_faction( "no_faction" );
 static const faction_id faction_your_followers( "your_followers" );
@@ -302,6 +300,11 @@ void talk_function::do_butcher( npc &p )
     p.assign_activity( multi_butchery_activity_actor() );
 }
 
+void talk_function::do_dissect( npc &p )
+{
+    p.assign_activity( multi_dissection_activity_actor() );
+}
+
 void talk_function::do_chop_plank( npc &p )
 {
     p.assign_activity( multi_chop_planks_activity_actor() );
@@ -334,6 +337,8 @@ void talk_function::do_fishing( npc &p )
 
 void talk_function::revert_activity( npc &p )
 {
+    // told to stop, doesn't go back to task it put aside to rest
+    p.drop_suspended_task();
     p.revert_after_activity();
 }
 
@@ -539,12 +544,7 @@ void talk_function::stop_guard( npc &p )
 
 void talk_function::wake_up( npc &p )
 {
-    p.rules.clear_override( ally_rule::allow_sleep );
-    p.rules.enable_override( ally_rule::allow_sleep );
-    p.remove_effect( effect_allow_sleep );
-    p.remove_effect( effect_lying_down );
-    p.remove_effect( effect_npc_suspend );
-    p.remove_effect( effect_sleep );
+    p.wake_by_player();
     // TODO: Get mad at player for waking us up unless we're in danger
 }
 
@@ -795,10 +795,10 @@ void talk_function::repair_bionic_limbs( npc &p )
 
     signed int price = 0;
 
-    for( const bodypart_id &bp : player_character.get_all_body_parts(
-             get_body_part_flags::only_main ) ) {
+    for( const bodypart_id &bp : player_character.get_all_body_parts() ) {
         if( bp->has_flag( json_flag_BIONIC_LIMB ) || bp->has_flag( json_flag_PARTIAL_BIONIC_LIMB ) ) {
             price += ( player_character.get_part_hp_max( bp ) - player_character.get_part_hp_cur( bp ) ) * 20;
+            price += player_character.get_part( bp )->get_wounds().size() * 100;
         }
     }
     if( price == 0 ) {
@@ -810,9 +810,8 @@ void talk_function::repair_bionic_limbs( npc &p )
         return;
     }
 
-    for( const bodypart_id &bp :
-         player_character.get_all_body_parts( get_body_part_flags::only_main ) ) {
-        if( bp->has_flag( json_flag_BIONIC_LIMB ) ||  bp->has_flag( json_flag_PARTIAL_BIONIC_LIMB ) ) {
+    for( const bodypart_id &bp : player_character.get_all_body_parts() ) {
+        if( bp->has_flag( json_flag_BIONIC_LIMB ) || bp->has_flag( json_flag_PARTIAL_BIONIC_LIMB ) ) {
             player_character.heal( bp, player_character.get_part_hp_max( bp ) -
                                    player_character.get_part_hp_cur( bp ) );
             if( player_character.has_effect( effect_bite, bp.id() ) ) {
@@ -821,6 +820,7 @@ void talk_function::repair_bionic_limbs( npc &p )
             if( player_character.has_effect( effect_bleed, bp.id() ) ) {
                 player_character.remove_effect( effect_bleed, bp );
             }
+            player_character.get_part( bp )->get_wounds().clear();
         }
     }
     player_character.assign_activity( wait_npc_activity_actor( 30_minutes, p.get_name() ) );
@@ -901,12 +901,15 @@ void talk_function::drop_items_in_place( npc &p )
     std::vector<drop_or_stash_item_info> to_drop;
 
     // add all non favorite carried items to the drop off list
-    for( const item_location &npcs_item : p.all_items_loc() ) {
-        if( !npcs_item->is_favorite && npcs_item.where() == item_location::type::container &&
-            npcs_item.parent_item().where() == item_location::type::character ) {
+    // this is all top-level items inside worn items (and wielded)
+    p.visit_items( [&to_drop]( const item_location & npcs_item ) {
+        if( !npcs_item->is_favorite && npcs_item.has_parent() &&
+            !npcs_item.parent_item().has_parent() ) {
             to_drop.emplace_back( npcs_item, npcs_item->count() );
+            return VisitResponse::SKIP;
         }
-    }
+        return VisitResponse::NEXT;
+    } );
     if( !to_drop.empty() ) {
         // spawn a activity for the npc to drop the specified items
         p.assign_activity( drop_activity_actor( to_drop, tripoint_rel_ms::zero, false ) );
@@ -922,6 +925,11 @@ void talk_function::follow( npc &p )
     g->add_npc_follower( p.getID() );
     p.set_attitude( NPCATT_FOLLOW );
     p.set_fac( faction_your_followers );
+    p.set_mission( NPC_MISSION_NULL );
+    p.goal = npc::no_goal_point;
+    p.guard_pos = std::nullopt;
+    p.clear_ai_guard_pos();
+    p.clear_committed_goal();
     get_player_character().cash += p.cash;
     p.cash = 0;
     if( !p.custom_profession.empty() ) {
@@ -933,6 +941,11 @@ void talk_function::follow_only( npc &p )
 {
     p.cancel_llm_give( "intent.superseded" );
     p.set_attitude( NPCATT_FOLLOW );
+    p.set_mission( NPC_MISSION_NULL );
+    p.goal = npc::no_goal_point;
+    p.guard_pos = std::nullopt;
+    p.clear_ai_guard_pos();
+    p.clear_committed_goal();
 }
 
 void talk_function::deny_follow( npc &p )

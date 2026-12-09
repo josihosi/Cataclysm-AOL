@@ -842,7 +842,6 @@
     "color": "dark_gray",
     "techniques": [ "WBLOCK_1" ],
     "flags": [ "RAIN_PROTECT", "SHEATH_SWORD", "FRAGILE_MELEE" ],
-    "weapon_category": [ "FENCING_WEAPONRY" ],
     "use_action": { "menu_text": "Collapse", "type": "transform", "target": "teleumbrella", "msg": "You collapse your umbrella." },
     "melee_damage": { "bash": 6, "stab": 4 }
   },
@@ -893,6 +892,16 @@
     "symbol": ";",
     "color": "white",
     "use_action": { "menu_text": "Collapse", "type": "transform", "target": "toilet_travel", "msg": "You unfold the travel toilet." }
+  },
+  {
+    "id": "hub_teleport",
+    "copy-from": "silver_necklace",
+    "type": "ITEM",
+    "subtypes": [ "ARMOR" ],
+    "name": { "str": "Hub transposer" },
+    "description": "Debug item, teleports you to Hub 01.  Don't use it in other dimensions.",
+    "use_action": { "type": "effect_on_conditions", "description": "Transpose!", "effect_on_conditions": [ "EOC_HUB_TELEPORT" ] },
+    "variants": [  ]
   },
   {
     "id": "testflames",
@@ -946,7 +955,6 @@
     "color": "magenta",
     "techniques": [ "WBLOCK_1" ],
     "flags": [ "RAIN_PROTECT", "SHEATH_SWORD", "FRAGILE_MELEE" ],
-    "weapon_category": [ "FENCING_WEAPONRY" ],
     "melee_damage": { "bash": 6, "stab": 4 }
   },
   {

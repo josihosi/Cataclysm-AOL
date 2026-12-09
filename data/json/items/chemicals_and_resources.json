@@ -249,8 +249,7 @@
     "type": "ITEM",
     "id": "material_quicklime",
     "category": "chems",
-    "price": "1 USD",
-    "price_postapoc": "10 cent",
+    "price_postapoc": "0 cent",
     "name": { "str_sp": "quicklime powder" },
     "display_type": "BY_WEIGHT",
     "symbol": "=",
@@ -265,7 +264,7 @@
     "id": "chem_slaked_lime",
     "category": "chems",
     "price": "2 cent",
-    "price_postapoc": "2 cent",
+    "price_postapoc": "0 cent",
     "name": { "str_sp": "slaked lime powder" },
     "symbol": "=",
     "color": "white",
@@ -600,7 +599,7 @@
     "symbol": "~",
     "quench": -5,
     "healthy": -1,
-    "description": "Water with soap added.  Not good for drinking.",
+    "description": "Water with soap added.  Not good for drinking, but perfect for cleaning wounds.",
     "price": "0 cent",
     "price_postapoc": "0 cent",
     "volume": "250 ml",
@@ -756,8 +755,7 @@
     "material": [ "dense_powder" ],
     "volume": "1 ml",
     "weight": "2120 mg",
-    "//": "density: 2.12 g/cm3 (25 °C)",
-    "container": "bottle_plastic_small"
+    "//": "density: 2.12 g/cm3 (25 °C)"
   },
   {
     "type": "ITEM",
@@ -819,7 +817,7 @@
     "volume": "250 ml",
     "weight": "190 g",
     "material": [ "acetone" ],
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "phase": "liquid",
     "container": "bottle_glass"
   },
@@ -851,7 +849,7 @@
     "id": "chem_chromium_oxide",
     "category": "chems",
     "price": "5 USD",
-    "price_postapoc": "1 USD",
+    "price_postapoc": "1 cent",
     "name": { "str_sp": "chromium oxide powder" },
     "symbol": "=",
     "color": "green",
@@ -863,11 +861,10 @@
   },
   {
     "type": "ITEM",
-    "subtypes": [ "AMMO" ],
     "id": "cac2powder",
     "category": "chems",
-    "price": "2 USD",
-    "price_postapoc": "5 USD",
+    "price": "2 cent",
+    "price_postapoc": "5 cent",
     "name": { "str_sp": "calcium carbide premix powder" },
     "symbol": "=",
     "color": "dark_gray",
@@ -878,10 +875,8 @@
     "//2": "1 mole CaO equiv. of quicklime: 56.0774g, 16.78ml if solid chunk",
     "//3": "3 moles C equiv. of coal_lump (anthracite, 90% carbon): (3×12.011/0.9) = 40.03667g, 26.69ml if solid chunk",
     "//4": "56.0774 + 40.0367 = 96.1141g (100 units); 16.78 + 26.69 = 43.47ml, round to 50 due to powder form",
-    "volume": "50 ml",
-    "weight": "961 mg",
-    "ammo_type": "components",
-    "count": 100
+    "volume": "1 ml",
+    "weight": "961 mg"
   },
   {
     "type": "ITEM",
@@ -947,14 +942,14 @@
     "description": "Concentrated hydrogen peroxide is a powerful oxidant, violently decomposing in contact with most reducing agents.  Can be used as rocket fuel or to make high explosives.  Causes severe burns to any organic matter and may ignite it on contact.",
     "volume": "250 ml",
     "weight": "325 g",
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "phase": "liquid",
     "container": "bottle_glass"
   },
   {
     "type": "ITEM",
     "id": "plutonium",
-    "name": { "str_sp": "chunk of plutonium" },
+    "name": { "str": "chunk of plutonium", "str_pl": "chunks of plutonium" },
     "category": "chems",
     "//0": "Plutonium is about 5000 USD/gram",
     "price": "4950 kUSD",
@@ -970,7 +965,7 @@
   {
     "type": "ITEM",
     "id": "uranium",
-    "name": { "str_sp": "chunk of uranium" },
+    "name": { "str": "chunk of uranium", "str_pl": "chunks of uranium" },
     "category": "chems",
     "//0": "Uranium is about 40 USD/kg",
     "price": "38 USD 12 cent",
@@ -986,21 +981,6 @@
   {
     "type": "ITEM",
     "id": "chem_ammonium_nitrate",
-    "category": "chems",
-    "price": "1 cent",
-    "price_postapoc": "1 cent",
-    "name": { "str_sp": "ammonium nitrate powder" },
-    "symbol": "=",
-    "color": "white",
-    "description": "A handful of ammonium nitrate powder.  This white, crystalline powder is commonly used as a component of fertilizers and explosives.  Could also be dissolved in water to sharply lower its temperature, but is there any use for this quality in this new world?",
-    "material": [ "powder_nonflam" ],
-    "volume": "1 ml",
-    "weight": "1 g",
-    "container": "bag_canvas"
-  },
-  {
-    "type": "ITEM",
-    "id": "chem_ammonium_nitrate_pellets",
     "looks_like": "fertilizer_commercial",
     "category": "chems",
     "price": "1 cent",
@@ -1009,9 +989,19 @@
     "symbol": "=",
     "color": "white",
     "description": "A handful of ammonium nitrate pellets.  These pellets are commonly used as a component of fertilizers and explosives.  Could also be dissolved in water to sharply lower its temperature, but is there any use for this quality in this new world?",
-    "material": [ "powder_nonflam" ],
+    "variant_type": "generic",
+    "variants": [
+      {
+        "id": "powder",
+        "name": { "str_sp": "ammonium nitrate powder" },
+        "description": "A handful of ammonium nitrate powder.  This white, crystalline powder is commonly used as a component of fertilizers and explosives.  Could also be dissolved in water to sharply lower its temperature, but is there any use for this quality in this new world?.",
+        "weight": 0
+      }
+    ],
+    "material": [ "dense_powder_nonflam" ],
     "volume": "1 ml",
-    "weight": "1 g",
+    "weight": "1725 mg",
+    "//": "tnt equivalent 0.38 g/tnt",
     "container": "bag_canvas"
   },
   {
@@ -1074,7 +1064,7 @@
     "volume": "250 ml",
     "weight": "262 g",
     "material": [ "acid" ],
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "phase": "liquid",
     "container": "bottle_glass"
   },
@@ -1091,7 +1081,7 @@
     "description": "Formaldehyde, here dissolved in water, was widely used before the Cataclysm as a precursor to production of many chemicals and materials and as an embalming agent.  Easily identifiable by its pungent odor.  Terribly toxic, carcinogenic, and volatile.",
     "volume": "250 ml",
     "weight": "300 g",
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "phase": "liquid",
     "container": "bottle_glass"
   },
@@ -1124,10 +1114,12 @@
     "material": [ "powder" ],
     "volume": "1 ml",
     "weight": "1 g",
+    "//": "tnt equivalent 0.74 g/tnt",
     "container": "bag_canvas"
   },
   {
     "type": "ITEM",
+    "subtypes": [ "AMMO" ],
     "id": "chem_black_powder",
     "category": "chems",
     "price": "20 USD",
@@ -1137,9 +1129,11 @@
     "color": "dark_gray",
     "description": "A handful of black gunpowder, a mix of saltpeter, charcoal, and sulfur.  Pretty useless for making modern cartridges, as the soot produced when it burns will quickly clog any firearm, but it could be used to make some vicious bombs.",
     "material": [ "powder" ],
-    "volume": "89 ml",
+    "volume": "83 ml",
     "weight": "151 mg",
-    "container": "bag_plastic_small"
+    "ammo_type": "chem_black_powder",
+    "container": "bag_plastic_small",
+    "count": 1000
   },
   {
     "type": "ITEM",
@@ -1152,7 +1146,7 @@
     "color": "white",
     "description": "A handful of Hexogen powder or RDX, commonly known as cyclonite: a military-grade, shelf-stable high explosive white, crystalline powder.  Can be cast into shaped charges, or mixed with scrap to pepper the blast area with high-velocity shrapnel.",
     "material": [ "dense_powder" ],
-    "//": "Density of RDX/Hexogen is 1.858 g/cm3",
+    "//": [ "Density of RDX/Hexogen is 1.858 g/cm3", "tnt equivalent 1.38 g/tnt" ],
     "volume": "1 ml",
     "weight": "1858 mg"
   },
@@ -1167,7 +1161,7 @@
     "color": "brown",
     "description": "Composition B is an explosive consisting of castable mixtures of Hexogen/RDX and TNT.  It is used as the main explosive filling in artillery projectiles, rockets, land mines, hand grenades, and various other munitions.",
     "material": [ "dense_powder" ],
-    "//": "Density of composition B is 1.65 g/cm3",
+    "//": [ "Density of composition B is 1.65 g/cm3", "tnt equivalent 1.32 g/tnt" ],
     "volume": "1 ml",
     "weight": "1650 mg"
   },
@@ -1182,7 +1176,7 @@
     "color": "white",
     "description": "Hexamine peroxide: this fine, yellowish powder is a powerful primary explosive, used to initiate detonation of more stable explosives, such as RDX.  Relatively stable, but best not store it for too long.  Widely used pre-Cataclysm in amateur-made blasting caps.",
     "material": [ "dense_powder" ],
-    "//": "Density of RDX is 1.57 g/cm3",
+    "//": [ "Density of RDX is 1.57 g/cm3", "tnt equivalent 0.8 g/tnt" ],
     "volume": "1 ml",
     "weight": "1570 mg",
     "container": "bag_plastic_small"
@@ -1198,7 +1192,7 @@
     "color": "white",
     "description": "Acetone peroxide, also called APEX or Mother of Satan: this fine, white crystalline powder is a powerful primary explosive, used to initiate detonation of more stable explosives, such as RDX.  Relatively stable, with a fruit-like smell when pure.",
     "material": [ "powder" ],
-    "//": "Detonation velocity about 2500–3000 m/s near 0.5 g/cm3",
+    "//": [ "Detonation velocity about 2500–3000 m/s near 0.5 g/cm3", "tnt equivalent 0.8 g/tnt" ],
     "volume": "1 ml",
     "weight": "500 mg",
     "container": "bag_plastic_small"
@@ -1209,7 +1203,7 @@
     "category": "chems",
     "price": "5 USD",
     "price_postapoc": "5 USD",
-    "name": { "str_sp": "chunk of improvised rocket fuel" },
+    "name": { "str": "chunk of improvised rocket fuel", "str_pl": "chunks of improvised rocket fuel" },
     "symbol": "=",
     "color": "white",
     "description": "A chunk of a zinc powder-and-sulfur mixture, mixed with superglue to form a solid, that can be used as an impromptu rocket fuel.",
@@ -1449,44 +1443,38 @@
     "subtypes": [ "COMESTIBLE" ],
     "id": "lye",
     "name": { "str_sp": "lye" },
-    "weight": "125 g",
+    "weight": "69 g",
+    "//": "35% solution, so 1.38 g/cm3",
     "color": "white",
-    "container": "bottle_plastic",
-    "sealed": false,
     "symbol": "~",
-    "quench": -96,
-    "healthy": -20,
     "description": "A liquid form of sodium hydroxide.  It is highly corrosive; handle with care.",
     "comestible_type": "INVALID",
-    "price": "1 USD",
-    "price_postapoc": "1 USD",
-    "volume": "250 ml",
+    "display_type": "BY_VOLUME",
+    "price": "78 cent",
+    "price_postapoc": "5 cent",
+    "volume": "50 ml",
     "charges": 1,
     "phase": "liquid",
-    "category": "chems",
-    "fun": -20
+    "category": "chems"
   },
   {
     "type": "ITEM",
     "subtypes": [ "COMESTIBLE" ],
     "id": "lye_potassium",
     "name": { "str_sp": "potassium lye" },
-    "weight": "125 g",
+    "weight": "52 g",
+    "//": "5%, so 1.047 g/cm3",
     "color": "white",
-    "container": "bottle_plastic",
-    "sealed": false,
     "symbol": "~",
-    "quench": -96,
-    "healthy": -20,
     "description": "A liquid form of potassium hydroxide.  It is highly corrosive; handle with care.",
     "comestible_type": "INVALID",
-    "price": "1 USD",
-    "price_postapoc": "1 USD",
-    "volume": "250 ml",
+    "display_type": "BY_VOLUME",
+    "price": "67 cent",
+    "price_postapoc": "5 cent",
+    "volume": "50 ml",
     "charges": 1,
     "phase": "liquid",
-    "category": "chems",
-    "fun": -20
+    "category": "chems"
   },
   {
     "type": "ITEM",
@@ -1760,7 +1748,7 @@
     "color": "green",
     "description": "A piece of unshielded radioactive material that used to be a part of some nuclear industry equipment.  You have yet to find some use for it, and you probably shouldn't stand near it.",
     "material": [ "steel", "plastic" ],
-    "flags": [ "LEAK_ALWAYS", "RADIOACTIVE" ],
+    "flags": [ "TRADER_AVOID", "LEAK_ALWAYS", "RADIOACTIVE" ],
     "volume": "90 ml",
     "weight": "80 g"
   },
@@ -1931,6 +1919,7 @@
     "material": [ "veggy" ],
     "color": "light_blue",
     "fun": -50,
+    "consumption_effect_on_conditions": [ "EOC_CONSUMED_ANTIFUNGAL_STRONG" ],
     "vitamins": [ [ "veggy_allergen", 1 ] ]
   },
   {
@@ -1945,7 +1934,7 @@
     "volume": "5 ml",
     "count": 10,
     "stack_size": 1,
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "container": "test_tube",
     "symbol": ";",
     "color": "light_green"
@@ -1963,7 +1952,7 @@
     "id": "rocuronium",
     "type": "ITEM",
     "subtypes": [ "AMMO" ],
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "category": "chems",
     "name": { "str_sp": "rocuronium" },
     "description": "Rocuronium bromide, a fast-acting muscle relaxant.  Used primarily in emergency medicine because of its relative stability, it can serve as a component of a balanced anesthesia in a pinch.",
@@ -2110,7 +2099,7 @@
     "//": "density: 0.76–4.20 g/cm3 according to Google, I'm going with the middle ground",
     "price": "9 USD 36 cent",
     "price_postapoc": "4 USD",
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "stack_size": 10,
     "phase": "liquid",
     "container": "squeeze_tube",
@@ -2230,7 +2219,7 @@
     "id": "glue_weak",
     "type": "ITEM",
     "subtypes": [ "AMMO" ],
-    "ammo_type": "components",
+    "ammo_type": "FAKE_NO_SHOOTING_generic_liquid",
     "category": "spare_parts",
     "//": "Represents all glues that can withstand <1800 psi of tensile strength, such as PVA, bone glue and rubber cement.",
     "//1": "1 charge of weak glue should cover an area of 5mm^2",
@@ -2257,5 +2246,14 @@
     "description": "A strong adhesive to use for structural repairs or other high stress applications.  You can't sniff it, but you can use it to close up wounds in a pinch.",
     "price_postapoc": "10 cents",
     "use_action": { "type": "heal", "bandages_power": 1, "bleed": 4, "move_cost": 1000 }
+  },
+  {
+    "id": "glue_strong_metal",
+    "copy-from": "glue_weak",
+    "type": "ITEM",
+    "subtypes": [ "AMMO" ],
+    "name": { "str_sp": "steel-reinforced epoxy" },
+    "description": "A strong adhesive reinforced with steel, primarily used for repairing and adhering metals.",
+    "price_postapoc": "10 cents"
   }
 ]

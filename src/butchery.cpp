@@ -27,7 +27,6 @@
 #include "game_constants.h"
 #include "handle_liquid.h"
 #include "harvest.h"
-#include "inventory.h"
 #include "item.h"
 #include "itype.h"
 #include "map.h"
@@ -56,6 +55,7 @@ static const activity_id ACT_DISMEMBER( "ACT_DISMEMBER" );
 static const activity_id ACT_DISSECT( "ACT_DISSECT" );
 static const activity_id ACT_FIELD_DRESS( "ACT_FIELD_DRESS" );
 static const activity_id ACT_MULTIPLE_BUTCHER( "ACT_MULTIPLE_BUTCHER" );
+static const activity_id ACT_MULTIPLE_DISSECT( "ACT_MULTIPLE_DISSECT" );
 static const activity_id ACT_QUARTER( "ACT_QUARTER" );
 static const activity_id ACT_SKIN( "ACT_SKIN" );
 
@@ -278,15 +278,16 @@ bool set_up_butchery( player_activity &act, Character &you, butchery_data bd )
     const requirement_id butchery_requirement = bd.req;
 
     if( !butchery_requirement->can_make_with_inventory(
-            you.crafting_inventory( you.pos_bub(), PICKUP_RANGE ), is_crafting_component ) ) {
+            &you, you.crafting_inventory( you.pos_bub(), PICKUP_RANGE ), is_crafting_component ) ) {
         std::string popup_output = _( "You can't butcher this; you are missing some tools.\n" );
 
         for( const std::string &str : butchery_requirement->get_folded_components_list(
-                 45, c_light_gray, you.crafting_inventory( you.pos_bub(), PICKUP_RANGE ), is_crafting_component ) ) {
+                 &you, 45, c_light_gray, you.crafting_inventory( you.pos_bub(), PICKUP_RANGE ),
+                 is_crafting_component ) ) {
             popup_output += str + '\n';
         }
         for( const std::string &str : butchery_requirement->get_folded_tools_list(
-                 45, c_light_gray, you.crafting_inventory( you.pos_bub(), PICKUP_RANGE ) ) ) {
+                 &you, 45, c_light_gray, you.crafting_inventory( you.pos_bub(), PICKUP_RANGE ) ) ) {
             popup_output += str + '\n';
         }
 
@@ -353,6 +354,8 @@ bool set_up_butchery( player_activity &act, Character &you, butchery_data bd )
                     you.add_msg_if_player( m_good, SNIPPET.random_from_category(
                                                "msg_human_dissection_no_prof" ).value_or( translation() ).translated() );
                     you.add_morale( morale_butcher, -40, 0, 1_days, 2_hours );
+                    // Some trauma. You are methodically cutting a person up.
+                    you.mod_trauma( 5 );
                 }
             } else {
                 // standard refusal to butcher
@@ -367,6 +370,8 @@ bool set_up_butchery( player_activity &act, Character &you, butchery_data bd )
                 you.add_msg_if_player( m_good, SNIPPET.random_from_category(
                                            "msg_human_butchery" ).value_or( translation() ).translated() );
                 you.add_morale( morale_butcher, -50, 0, 2_days, 3_hours );
+                // LOTS of trauma. You are butchering a person.
+                you.mod_trauma( 10 );
             }
         } else {
             if( you.has_proficiency( proficiency_prof_dissect_humans ) ) {
@@ -618,9 +623,10 @@ static std::vector<item> create_charge_items( const itype *drop, int count,
         for( const fault_id &flt : entry.faults ) {
             obj.set_fault( flt );
         }
-        if( !you.backlog.empty() && you.backlog.front().id() == ACT_MULTIPLE_BUTCHER ) {
+        if( !you.backlog.empty() && (
+                you.backlog.front().id() == ACT_MULTIPLE_BUTCHER ||
+                you.backlog.front().id() == ACT_MULTIPLE_DISSECT ) ) {
             obj.set_var( "activity_var", you.name );
-
         }
         objs.push_back( obj );
     }
@@ -893,7 +899,9 @@ bool butchery_drops_harvest( butchery_data bt, Character &you )
                 for( const fault_id &flt : entry.faults ) {
                     obj.remove_fault( flt );
                 }
-                if( !you.backlog.empty() && you.backlog.front().id() == ACT_MULTIPLE_BUTCHER ) {
+                if( !you.backlog.empty() && (
+                        you.backlog.front().id() == ACT_MULTIPLE_BUTCHER ||
+                        you.backlog.front().id() == ACT_MULTIPLE_DISSECT ) ) {
                     obj.set_var( "activity_var", you.name );
                 }
                 for( int i = 0; i != roll; ++i ) {
@@ -939,7 +947,9 @@ bool butchery_drops_harvest( butchery_data bt, Character &you )
             ruined_parts.set_mtype( &mt );
             ruined_parts.set_item_temperature( corpse_item.temperature );
             ruined_parts.set_rot( corpse_item.get_rot() );
-            if( !you.backlog.empty() && you.backlog.front().id() == ACT_MULTIPLE_BUTCHER ) {
+            if( !you.backlog.empty() && (
+                    you.backlog.front().id() == ACT_MULTIPLE_BUTCHER ||
+                    you.backlog.front().id() == ACT_MULTIPLE_DISSECT ) ) {
                 ruined_parts.set_var( "activity_var", you.name );
             }
             for( int i = 0; i < item_charges; ++i ) {
@@ -1191,7 +1201,7 @@ std::optional<butcher_type> butcher_submenu( const std::vector<map_stack::iterat
         if( index != -1 ) {
             const mtype &corpse = *corpses[index]->get_mtype();
             const float factor = corpse.harvest->get_butchery_requirements().get_fastest_requirements(
-                                     player_character.crafting_inventory(),
+                                     &player_character, player_character.crafting_inventory(),
                                      corpse.size, bt ).first;
             time_to_cut = butcher_time_to_cut( player_character, *corpses[index], bt ) * factor;
             has_started[bt_i] = butcher_get_progress( *corpses[index], bt ) > 0;
@@ -1200,7 +1210,7 @@ std::optional<butcher_type> butcher_submenu( const std::vector<map_stack::iterat
             for( const map_stack::iterator &it : corpses ) {
                 const mtype &corpse = *it->get_mtype();
                 const float factor = corpse.harvest->get_butchery_requirements().get_fastest_requirements(
-                                         player_character.crafting_inventory(),
+                                         &player_character, player_character.crafting_inventory(),
                                          corpse.size, bt ).first;
                 time_to_cut += butcher_time_to_cut( player_character, *it, bt ) * factor;
                 has_started[bt_i] |= butcher_get_progress( *it, bt ) > 0;

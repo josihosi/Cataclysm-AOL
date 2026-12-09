@@ -956,7 +956,7 @@ void DebugFile::init( DebugOutput output_mode, const cata_path &filename )
             break;
         case DebugOutput::file: {
             this->filename = filename;
-            file = std::make_shared<bounded_debug_stream>( filename.generic_u8string() );
+            file = std::make_shared<bounded_debug_stream>( filename.get_unrelative_path() );
         }
         break;
         default:

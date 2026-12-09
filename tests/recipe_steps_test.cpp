@@ -17,7 +17,6 @@
 #include "craft_command.h"
 #include "debug.h"
 #include "flexbuffer_json.h"
-#include "inventory.h"
 #include "item.h"
 #include "item_location.h"
 #include "itype.h"
@@ -36,10 +35,9 @@
 #include "requirements.h"
 #include "ret_val.h"
 #include "string_formatter.h"
+#include "temp_crafting_inventory.h"
 #include "translation.h"
 #include "type_id.h"
-
-class read_only_visitable;
 
 static const activity_id ACT_CRAFT( "ACT_CRAFT" );
 
@@ -849,7 +847,7 @@ TEST_CASE( "step_recipe_interrupt_and_resume", "[recipe][steps][crafting]" )
 
     set_time( calendar::turn_zero + 12_hours );
     REQUIRE( !guy.activity );
-    guy.use( guy.get_item_position( craft ) );
+    guy.use( item_location( guy, craft ) );
     REQUIRE( guy.activity );
     REQUIRE( guy.activity.id() == ACT_CRAFT );
 
@@ -1095,7 +1093,7 @@ TEST_CASE( "step_exertion_correct_on_resume", "[recipe][steps][crafting]" )
     REQUIRE( craft->get_current_step() == 1 );
 
     set_time( calendar::turn_zero + 12_hours );
-    guy.use( guy.get_item_position( craft ) );
+    guy.use( item_location( guy, craft ) );
     REQUIRE( guy.activity );
     REQUIRE( guy.activity.id() == ACT_CRAFT );
 
@@ -1281,7 +1279,7 @@ TEST_CASE( "step_interrupt_resume_completes", "[recipe][steps][crafting]" )
     craft = find_craft_item( guy );
     REQUIRE( craft );
     set_time( calendar::turn_zero + 12_hours );
-    guy.use( guy.get_item_position( craft ) );
+    guy.use( item_location( guy, craft ) );
     REQUIRE( guy.activity.id() == ACT_CRAFT );
 
     const int resume_turns = run_craft_to_completion( guy );
@@ -1373,7 +1371,7 @@ TEST_CASE( "step_legacy_migration", "[recipe][steps][crafting]" )
     set_time( calendar::turn_zero + 12_hours );
     item *legacy_craft = find_craft_item( guy );
     REQUIRE( legacy_craft );
-    guy.use( guy.get_item_position( legacy_craft ) );
+    guy.use( item_location( guy, legacy_craft ) );
     REQUIRE( guy.activity );
     REQUIRE( guy.activity.id() == ACT_CRAFT );
 
@@ -1910,7 +1908,7 @@ TEST_CASE( "best_speed_single_item", "[recipe][steps][tool_speed]" )
     guy.setpos( get_map(), origin );
 
     place_tool( itype_test_fast_cutter );
-    const read_only_visitable &inv = guy.crafting_inventory();
+    const temp_crafting_inventory &inv = guy.crafting_inventory();
 
     CHECK( best_quality_speed_modifier( inv, guy, qual_CUT, 1 ) == Approx( 0.5f ) );
 }
@@ -1926,7 +1924,7 @@ TEST_CASE( "best_speed_picks_fastest", "[recipe][steps][tool_speed]" )
 
     place_tool( itype_test_fast_cutter );
     place_tool( itype_test_slow_cutter );
-    const read_only_visitable &inv = guy.crafting_inventory();
+    const temp_crafting_inventory &inv = guy.crafting_inventory();
 
     CHECK( best_quality_speed_modifier( inv, guy, qual_CUT, 1 ) == Approx( 0.5f ) );
 }
@@ -1941,7 +1939,7 @@ TEST_CASE( "best_speed_no_modifier_returns_one", "[recipe][steps][tool_speed]" )
     guy.setpos( get_map(), origin );
 
     place_tool( itype_knife_hunting );
-    const read_only_visitable &inv = guy.crafting_inventory();
+    const temp_crafting_inventory &inv = guy.crafting_inventory();
 
     CHECK( best_quality_speed_modifier( inv, guy, qual_CUT, 1 ) == Approx( 1.0f ) );
 }
@@ -1956,7 +1954,7 @@ TEST_CASE( "best_speed_insufficient_level_ignored", "[recipe][steps][tool_speed]
     guy.setpos( get_map(), origin );
 
     place_tool( itype_test_fast_cutter );
-    const read_only_visitable &inv = guy.crafting_inventory();
+    const temp_crafting_inventory &inv = guy.crafting_inventory();
 
     // Level 1 should work
     CHECK( best_quality_speed_modifier( inv, guy, qual_CUT, 1 ) == Approx( 0.5f ) );
@@ -1974,7 +1972,7 @@ TEST_CASE( "best_speed_slow_tool_returns_above_one", "[recipe][steps][tool_speed
     guy.setpos( get_map(), origin );
 
     place_tool( itype_test_slow_cutter );
-    const read_only_visitable &inv = guy.crafting_inventory();
+    const temp_crafting_inventory &inv = guy.crafting_inventory();
 
     CHECK( best_quality_speed_modifier( inv, guy, qual_CUT, 1 ) == Approx( 1.5f ) );
 }
@@ -1999,7 +1997,7 @@ TEST_CASE( "best_speed_charged_quality_when_charged", "[recipe][steps][tool_spee
 
     here.add_item( origin, tool );
     guy.invalidate_crafting_inventory();
-    const read_only_visitable &inv = guy.crafting_inventory();
+    const temp_crafting_inventory &inv = guy.crafting_inventory();
 
     // Level 1 query -- charged quality at level 2 qualifies, speed 0.3
     CHECK( best_quality_speed_modifier( inv, guy, qual_CUT, 1 ) == Approx( 0.3f ) );
@@ -2336,7 +2334,7 @@ TEST_CASE( "step_recipe_root_tool_distributed_by_step_budget", "[recipe][steps][
     r.load( jo, "dda" );
     r.finalize();
 
-    inventory map_inv;
+    temp_crafting_inventory map_inv;
     bool cancelled = false;
     const std::vector<std::vector<step_tool_alloc>> allocs =
                 select_step_tool_allocs( u, r, 1, map_inv, cancelled );

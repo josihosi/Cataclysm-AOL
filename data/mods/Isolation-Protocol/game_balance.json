@@ -19,8 +19,14 @@
   },
   {
     "type": "EXTERNAL_OPTION",
-    "name": "WOUND_CHANCE",
+    "name": "DISABLE_WOUNDS",
+    "stype": "bool",
+    "value": true
+  },
+  {
+    "type": "EXTERNAL_OPTION",
+    "name": "COMBAT_SPEED_MODIFIER",
     "stype": "float",
-    "value": 0.0
+    "value": 1.66
   }
 ]

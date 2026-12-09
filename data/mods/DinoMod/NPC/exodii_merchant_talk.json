@@ -2,7 +2,19 @@
   {
     "id": "TALK_EXODII_MERCHANT",
     "type": "talk_topic",
-    "responses": [ { "text": "What can you tell me about the dinosaurs?", "topic": "TALK_EXODII_MERCHANT_DINOSAURS" } ]
+    "responses": [
+      {
+        "text": "What can you tell me about the dinosaurs?",
+        "condition": {
+          "and": [
+            { "not": { "test_eoc": "EOC_CONDITION_XE_YOU_ARE_FAIR_FOLK" } },
+            { "not": { "compare_string": [ "yes", { "u_val": "general_meeting_u_met_Rubik" } ] } },
+            { "not": { "test_eoc": "EOC_CONDITION_EXODII_MERCHANT_HATES_HUB_CYBORGS" } }
+          ]
+        },
+        "topic": "TALK_EXODII_MERCHANT_DINOSAURS"
+      }
+    ]
   },
   {
     "id": "TALK_EXODII_MERCHANT_DINOSAURS",
@@ -21,7 +33,7 @@
     "type": "talk_topic",
     "dynamic_line": {
       "//~": "Yes, and yes again.  If every world has zombies, 90% of the ones we reach have dinos.",
-      "str": "Aye, n'aye again!  E'ry ball o mud has the Enemy.  Nine mudballs out o' ten  are mudded up wit thunder chickees."
+      "str": "Aye, n'aye again!  E'ry ball o mud has the Enemy.  Nine mudballs out o' ten are mudded up wit thunder chickees."
     },
     "responses": [ { "text": "I wonder why most worlds have dinosaurs roaming?", "topic": "TALK_EXODII_MERCHANT" } ]
   }

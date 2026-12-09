@@ -1,5 +1,10 @@
 [
   {
+    "id": "HEADBLIND",
+    "type": "json_flag",
+    "info": "You have no possibility of gaining psionic powers."
+  },
+  {
     "id": "LIFESHIELD",
     "type": "json_flag",
     "info": "You are immune to life drain."
@@ -97,6 +102,11 @@
     "id": "TELEKIN_IMMUNE",
     "type": "monster_flag",
     "//": "Immune to telekinetic damage"
+  },
+  {
+    "id": "TELEKIN_PUSH_PULL_IMMUNE",
+    "type": "monster_flag",
+    "//": "Immune to being telekinetically thrown"
   },
   {
     "id": "HIVE_MIND",

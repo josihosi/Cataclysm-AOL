@@ -1425,6 +1425,38 @@
     ]
   },
   {
+    "id": "arachnid_beetle_solar",
+    "type": "harvest",
+    "message": "<solar_beetle_harvest>",
+    "entries": [
+      { "drop": "mutant_meat", "type": "flesh", "mass_ratio": 0.25 },
+      { "drop": "mutant_fat", "type": "flesh", "mass_ratio": 0.06 },
+      { "drop": "mutant_blood", "type": "blood", "mass_ratio": 0.1 },
+      { "drop": "sinew", "type": "bone", "mass_ratio": 0.035 },
+      { "drop": "plastic_chunk", "type": "bone", "mass_ratio": 0.2 },
+      { "drop": "mutant_bug_lungs", "type": "flesh", "mass_ratio": 0.005 },
+      { "drop": "mutant_bug_organs", "type": "offal", "mass_ratio": 0.03 },
+      { "drop": "glass_shard", "type": "bone", "mass_ratio": 0.3 },
+      { "drop": "solar_cell", "type": "bone", "base_num": [ 0, 8 ], "scale_num": [ 0.5, 1 ], "max": 16 }
+    ]
+  },
+  {
+    "id": "arachnid_beetle_solar_starving",
+    "type": "harvest",
+    "message": "<solar_beetle_malnourished_harvest>",
+    "entries": [
+      { "drop": "mutant_meat", "type": "flesh", "mass_ratio": 0.05 },
+      { "drop": "mutant_fat", "type": "flesh", "mass_ratio": 0.001 },
+      { "drop": "mutant_blood", "type": "blood", "mass_ratio": 0.1 },
+      { "drop": "sinew", "type": "bone", "mass_ratio": 0.035 },
+      { "drop": "plastic_chunk", "type": "bone", "mass_ratio": 0.2 },
+      { "drop": "mutant_bug_lungs", "type": "flesh", "mass_ratio": 0.005 },
+      { "drop": "mutant_bug_organs", "type": "offal", "mass_ratio": 0.01 },
+      { "drop": "glass_shard", "type": "bone", "mass_ratio": 0.3 },
+      { "drop": "solar_cell", "type": "bone", "base_num": [ 0, 8 ], "scale_num": [ 0.5, 1 ], "max": 16 }
+    ]
+  },
+  {
     "id": "arachnid_flying",
     "type": "harvest",
     "message": "<arachnid_flying_harvest>",
@@ -2137,6 +2169,25 @@
       { "drop": "nether_huntsman_organ", "base_num": [ 1, 1 ], "scale_num": [ 1, 1 ], "max": 1, "type": "offal" },
       { "drop": "nether_huntsman_spike", "type": "skin", "mass_ratio": 0.1 },
       { "drop": "raw_demihumanleather", "type": "skin", "mass_ratio": 0.005 }
+    ]
+  },
+  {
+    "id": "nether_crowned",
+    "type": "harvest",
+    "//": "A strange organless creature with inorganic components seemingly grown into it.  Despite being demihuman it has a regular pelt instead of a human pelt, since its fur is more animal than human.",
+    "entries": [
+      { "drop": "demihuman_flesh", "type": "flesh", "mass_ratio": 0.3 },
+      { "drop": "demihuman_meat_scrap", "type": "flesh", "mass_ratio": 0.03 },
+      { "drop": "demihuman_blood", "type": "blood", "mass_ratio": 0.1 },
+      { "drop": "crowned_organ", "type": "flesh", "mass_ratio": 0.004 },
+      { "drop": "crowned_monolith", "type": "bone", "scale_num": [ 1, 1 ], "max": 1 },
+      { "drop": "crowned_spine", "type": "flesh", "scale_num": [ 1, 1 ], "max": 1 },
+      { "drop": "crowned_orifice", "type": "bone", "scale_num": [ 1, 1 ], "max": 1 },
+      { "drop": "demihuman_fat", "type": "flesh", "mass_ratio": 0.1 },
+      { "drop": "bone_demihuman", "type": "bone", "mass_ratio": 0.12 },
+      { "drop": "demihuman_marrow", "type": "bone", "mass_ratio": 0.005 },
+      { "drop": "sinew", "type": "bone", "mass_ratio": 0.005 },
+      { "drop": "raw_fur", "type": "skin", "mass_ratio": 0.009 }
     ]
   },
   {

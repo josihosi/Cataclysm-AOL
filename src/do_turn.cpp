@@ -75,13 +75,14 @@
 #endif
 #include "cata_scope_helpers.h"
 #include "cata_variant.h"
+#include "craft_reservation.h"
 #include "clzones.h"
 #include "coordinates.h"
 #include "creature_tracker.h"
 #include "current_map.h"
 #include "debug.h"
 #include "debug_menu.h"
-#include "dialogue_win.h"
+#include "dialogue_imgui.h"
 #include "debug_capture.h"
 #include "enums.h"
 #include "event.h"
@@ -135,6 +136,7 @@
 #include "overmapbuffer.h"
 #include "pathfinding.h"
 #include "raid_decision_trace.h"
+#include "perf.h"
 #include "pimpl.h"
 #include "player_activity.h"
 #include "point.h"
@@ -3392,11 +3394,11 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
         DebugLog( D_INFO, DC_ALL ) << "openclaw_harness_shakedown_semantic: event=scope_absent"
                                    << " run_active=" << ( openclaw_harness_semantic_session_active() ? "true" : "false" );
     }
-    dialogue_window d_win;
-    d_win.is_not_conversation = true;
     const std::pair<std::string, nc_color> speaker = radio_speaker ?
             std::make_pair( radio_speaker->disp_name(), radio_speaker->basic_symbol_color() ) :
             live_bandit_shakedown_speaker( site );
+    dialogue presentation;
+    dialogue_imgui_impl d_win( &presentation, false, true, speaker.first );
     d_win.add_to_history( surface.bark, speaker.first, speaker.second );
     if( !radio_speaker ) {
         const Character *receiver = live_bandit_shakedown_receiver( site );
@@ -3409,19 +3411,12 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
                                                          site.active_hostile_operation.reservation.shared_route.back().to_string() ),
                                                  receiver->get_name() ) );
         }
-        d_win.add_history_separator();
+        d_win.add_to_history( "" );
         d_win.add_to_history( string_format(
                                   _( "Reachable goods: %1$d\nDemanded toll: %2$d\nOpening: %3$s" ),
                                   surface.reachable_goods_value, surface.demanded_value,
                                   surface.opening_summary ) );
     }
-
-    ui_adaptor ui;
-    const auto resize_cb = [&]( ui_adaptor & ui ) {
-        d_win.resize( ui );
-    };
-    ui.on_screen_resize( resize_cb );
-    resize_cb( ui );
 
     std::vector<talk_data> responses;
     if( allows_payment ) {
@@ -3431,14 +3426,16 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
     d_win.set_responses( responses );
 
     input_context ctxt( "DIALOGUE_CHOOSE_RESPONSE" );
-    d_win.set_up_scrolling( ctxt );
+    ctxt.register_updown();
+    ctxt.register_action( "HOME" );
+    ctxt.register_action( "END" );
+    ctxt.register_action( "PAGE_UP" );
+    ctxt.register_action( "PAGE_DOWN" );
+    // Mouse buttons are owned by the ImGui frame; let it poll between keys.
+    ctxt.set_timeout( 10 );
     ctxt.register_action( "CONFIRM" );
     ctxt.register_action( "ANY_INPUT" );
     ctxt.register_action( "QUIT" );
-
-    ui.on_redraw( [&]( const ui_adaptor & ) {
-        d_win.draw( speaker.first );
-    } );
 
     while( true ) {
         if( semantic_scope ) {
@@ -3447,6 +3444,7 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
         if( semantic_response ) {
             return *semantic_response;
         }
+        ui_manager::invalidate_all_ui_adaptors();
         ui_manager::redraw();
         std::string action;
         {
@@ -3457,8 +3455,18 @@ live_bandit_shakedown_response query_live_bandit_shakedown_dialogue(
             return *semantic_response;
         }
         const input_event evt = ctxt.get_raw_input();
-        d_win.handle_scrolling( action, ctxt );
-        if( action == "CONFIRM" ) {
+        if( action == "UP" || action == "DOWN" ) {
+            d_win.sel_response = allows_payment ? 1 - d_win.sel_response : 0;
+        } else if( action == "HOME" ) {
+            d_win.scroll_to = cataimgui::scroll::page_up;
+        } else if( action == "END" ) {
+            d_win.scroll_to = cataimgui::scroll::page_down;
+        } else if( action == "PAGE_UP" ) {
+            d_win.scroll_to = cataimgui::scroll::line_up;
+        } else if( action == "PAGE_DOWN" ) {
+            d_win.scroll_to = cataimgui::scroll::line_down;
+        }
+        if( action == "CONFIRM" || d_win.user_clicked_response_button ) {
             if( allows_payment && d_win.sel_response == 0 ) {
                 return live_bandit_shakedown_response::pay;
             }
@@ -19815,8 +19823,9 @@ void handle_key_blocking_activity()
             u.disp_info( true );
         } else if( action == "messages" ) {
             Messages::display_messages();
-        } else if( action == "help" ) {
-            get_help().display_help();
+        } else if( action == "DISPLAY_HELP" ) {
+            help_window hw;
+            hw.show();
         } else if( action != "HELP_KEYBINDINGS" ) {
             refresh = false;
         }
@@ -19828,6 +19837,58 @@ void handle_key_blocking_activity()
         refresh_display();
         inp_mngr.pump_events();
     }
+}
+
+npc_turn_result process_npc_turn( map &m, npc &guy )
+{
+    cata_timer process_npc_turn_timer( "process_npc_turn" );
+    npc_turn_result result;
+    int turns = 0;
+    int real_count = 0;
+    const int count_limit = std::max( 10, guy.get_moves() / 64 );
+    if( guy.is_mounted() ) {
+        guy.check_mount_is_spooked();
+    }
+    m.creature_in_field( guy );
+    if( !guy.has_effect( effect_npc_suspend ) ) {
+        guy.process_turn();
+    }
+    while( !guy.is_dead() && ( !guy.in_sleep_state() ||
+                               guy.activity.id() == ACT_OPERATION || guy.activity.id() == ACT_MIGRATION_CANCEL ) &&
+           guy.get_moves() > 0 && turns < 10 ) {
+        const int moves = guy.get_moves();
+        const bool has_destination = guy.has_destination_activity();
+        guy.move();
+        if( moves == guy.get_moves() ) {
+            // Count every time we exit npc::move() without spending any moves.
+            real_count++;
+            if( has_destination == guy.has_destination_activity() || real_count > count_limit ) {
+                turns++;
+            }
+        }
+        // Turn on debug mode when in infinite loop
+        // It has to be done before the last turn, otherwise
+        // there will be no meaningful debug output.
+        if( turns == 9 ) {
+            debugmsg( "NPC '%s' entered infinite loop, npc activity id: '%s'",
+                      guy.get_name(), guy.activity.id().str() );
+        }
+    }
+
+    // If we spun too long trying to decide what to do (without spending moves),
+    // Invoke cognitive suspension to prevent an infinite loop.
+    if( turns == 10 ) {
+        add_msg( _( "%s faints!" ), guy.get_name() );
+        guy.reboot();
+        result.spun_out = true;
+    }
+
+    if( !guy.is_dead() ) {
+        cata_timer npc_update_body_timer( "npc_update_body" );
+        guy.npc_update_body();
+        guy.review_rest();
+    }
+    return result;
 }
 
 namespace
@@ -23861,6 +23922,7 @@ void monmove()
         if( !guy.is_dead() && !crossed_hostile_boundary ) {
             raid_perf_scope npc_body_scope( raid_perf_stage::npc_body_update );
             guy.npc_update_body();
+            guy.review_rest();
         }
     }
     for( const character_id id : hostile_boundary_unloads ) {
@@ -27849,11 +27911,12 @@ void process_avatar_activity_turn( avatar &u )
             return;
         }
     }
-    u.activity.do_turn( u );
+    u.process_activity();
 }
 
 bool game::do_turn()
 {
+    cata_timer turn_timer( "Game Turn" );
     if( is_game_over() ) {
         if( !turn_handler::cleanup_at_end() ) {
             // do_turn's result means the game ended, not that retirement saved.
@@ -27899,6 +27962,9 @@ bool game::do_turn()
     get_item_wakeups().process( calendar::turn );
     llm_intent::process_responses();
     llm_intent::enqueue_random_requests();
+    if( calendar::once_every( 1_hours ) ) {
+        get_craft_reservations().sweep_expired_records();
+    }
     mission::process_all();
     avatar &u = get_avatar();
     debug_menu::process_harness_item_setup( u.pos_bub() );
@@ -27952,23 +28018,28 @@ bool game::do_turn()
 
     debug_hour_timer.print_time();
 
-    u.update_body();
+    {
+        cata_timer update_body_timer( "avatar_update_body" );
+        u.update_body();
+    }
 
     // Auto-save if autosave is enabled
     if( get_option<bool>( "AUTOSAVE" ) &&
         calendar::once_every( 1_turns * get_option<int>( "AUTOSAVE_TURNS" ) ) &&
         !u.is_dead_state() ) {
         turn_trace.phase_begin( "save" );
+        cata_timer autosave_timer( "autosave" );
         autosave();
         turn_trace.phase_end( "save" );
     }
 
-    weather.update_weather();
+    {
+        cata_timer update_weather_timer( "update_weather" );
+        weather.update_weather();
+    }
 
     reset_light_level();
-    for( int z = -OVERMAP_DEPTH; z <= OVERMAP_HEIGHT; z++ ) {
-        m.set_lightmap_cache_dirty( z );
-    }
+    m.mark_turn_light_dirty();
 
     perhaps_add_random_npc( /* ignore_spawn_timers_and_rates = */ false );
 
@@ -27981,6 +28052,7 @@ bool game::do_turn()
 
     // Process NPC sound events before they move or they hear themselves talking
     for( npc &guy : all_npcs() ) {
+        cata_timer process_sounds_timer( string_format( "Processing sounds for %s", guy.get_name() ) );
         if( rl_dist( guy.pos_bub(), u.pos_bub() ) < MAX_VIEW_DISTANCE ) {
             sounds::process_sound_markers( &guy );
         } else {
@@ -27990,8 +28062,11 @@ bool game::do_turn()
 
     music::deactivate_music_id( music::music_id::sound );
 
-    // Process sound events into sound markers for display to the player.
-    sounds::process_sound_markers( &u );
+    {
+        cata_timer process_sound_markers_timer( "Process sound markers" );
+        // Process sound events into sound markers for display to the player.
+        sounds::process_sound_markers( &u );
+    }
 
     if( u.is_deaf() ) {
         sfx::do_hearing_loss();
@@ -28001,12 +28076,14 @@ bool game::do_turn()
     turn_trace.next_partition( raid_perf_stage::turn_input_loop );
     if( !u.has_effect( effect_sleep ) || uquit == QUIT_WATCH ) {
         if( u.get_moves() > 0 || uquit == QUIT_WATCH ) {
+            cata_timer player_turn_timer( "player_turn" );
             while( u.get_moves() > 0 || uquit == QUIT_WATCH ) {
                 {
                     raid_perf_scope diagnostic_scope( raid_perf_stage::pre_input_world );
                     // handle_action() may cause map updates, creatures to die
                     m.process_falling();
                     cleanup_dead();
+                cata_timer player_action_timer( "player_action" );
 
                     mon_info_update();
                     // Process any new sounds the player caused during their turn.
@@ -28065,6 +28142,7 @@ bool game::do_turn()
                     // avatar processes moves for activities started by handle_action()
                     while( u.get_moves() > 0 && u.activity ) {
                         openclaw_harness_trace_activity_driver( "post_handle_action_activity_do_turn_enter", u );
+                        cata_timer player_activity_timer( string_format( "do turn for %s", u.activity.id().str() ) );
                         process_avatar_activity_turn( u );
                         openclaw_harness_trace_activity_driver( "post_handle_action_activity_do_turn_exit", u );
                     }
@@ -28081,6 +28159,7 @@ bool game::do_turn()
                                  std::chrono::steady_clock::now() );
             if( ( now - start ).count() > 100 ) {
                 turn_trace.input_begin();
+                cata_timer player_handle_key_blocking_activity_timer( "handle_key_blocking_activity" );
                 handle_key_blocking_activity();
                 turn_trace.input_end();
                 start = now;
@@ -28122,33 +28201,51 @@ bool game::do_turn()
         scent.set( u.pos_bub(), u.scent, u.get_type_of_scent() );
         overmap_buffer.set_scent( u.pos_abs_omt(),  u.scent );
     }
-    scent.update( u.pos_bub(), m );
 
-    // We need floor cache before checking falling 'n stuff
-    m.build_floor_caches();
-
+    {
+        cata_timer scent_update_timer( "scent.update" );
+        scent.update( u.pos_bub(), m );
+    }
+    {
+        cata_timer build_floor_cache_timer( "build_floor_cache" );
+        // We need floor cache before checking falling 'n stuff
+        m.build_floor_caches();
+    }
+    // Timer in method.
     m.process_falling();
-    m.vehmove();
+    {
+        cata_timer vehmove_timer( "vehmove" );
+        m.vehmove();
+    }
     turn_trace.next_tail_partition( raid_perf_stage::tail_world_work );
     {
         raid_perf_scope diagnostic_scope( raid_perf_stage::fields );
+        cata_timer process_fields_timer( "process_fields" );
         m.process_fields();
     }
     {
         raid_perf_scope diagnostic_scope( raid_perf_stage::items );
         work_resource_scope item_resources( work_resource_window::items );
+        cata_timer process_items_timer( "process_items" );
         m.process_items();
     }
-    explosion_handler::process_explosions();
+    {
+        cata_timer process_explosions_timer( "process_explosions" );
+        explosion_handler::process_explosions();
+    }
     m.creature_in_field( u );
 
-    // Apply sounds from previous turn to monster and NPC AI.
-    sounds::process_sounds();
+    {
+        cata_timer process_sounds_timer( "process_sounds" );
+        // Apply sounds from previous turn to monster and NPC AI.
+        sounds::process_sounds();
+    }
     const int levz = m.get_abs_sub().z();
     // Update vision caches for monsters. If this turns out to be expensive,
     // consider a stripped down cache just for monsters.
     {
         raid_perf_scope diagnostic_scope( raid_perf_stage::map_cache );
+        cata_timer build_map_cache_timer( "build_map_cache" );
         m.build_map_cache( levz, true );
     }
 
@@ -28168,6 +28265,7 @@ bool game::do_turn()
     // process monster and npc turn
     {
         raid_perf_scope diagnostic_scope( raid_perf_stage::creatures );
+        cata_timer monmove_timer( "monmove" );
         monmove();
     }
     if( uquit == QUIT_NO ) {
@@ -28184,49 +28282,73 @@ bool game::do_turn()
         observe_live_bandit_sounds();
     }
     turn_trace.next_tail_partition( raid_perf_stage::tail_finish );
-    m.furniture_terrain_emit_fields();
+    {
+        cata_timer furniture_terrain_emit_fields_timer( "furniture_terrain_emit_fields" );
+        m.furniture_terrain_emit_fields();
+    }
     // required after monsters move and fields emit
+    // Timer called in method.
     mon_info_update();
-
-    // replenish avatar moves
-    u.process_turn();
+    {
+        cata_timer process_turn_timer( "process_turn" );
+        // replenish avatar moves
+        u.process_turn();
+    }
 
     if( u.get_moves() < 0 && get_option<bool>( "FORCE_REDRAW" ) ) {
+        cata_timer refresh_display_timer( "refresh_display" );
         ui_manager::redraw();
         refresh_display();
     }
 
     if( levz >= 0 && !u.is_underwater() ) {
+        cata_timer handle_weather_effects_timer( "handle_weather_effects" );
         handle_weather_effects( weather.weather_id );
     }
 
     handle_progress_ui();
-
-    m.invalidate_visibility_cache();
-
-    u.update_bodytemp();
-    u.update_body_wetness( *weather.weather_precise );
-    u.apply_wetness_morale( weather.temperature );
-
+    {
+        cata_timer update_body_timer( "update_bodytemp" );
+        u.update_bodytemp();
+        u.update_body_wetness( *weather.weather_precise );
+        u.apply_wetness_morale( weather.temperature );
+    }
     if( calendar::once_every( 1_minutes ) ) {
+        cata_timer update_morale_timer( "update_morale" );
         u.update_morale();
         for( npc &guy : all_npcs() ) {
+            cata_timer process_npc_morale_timer( string_format( "process_npc_morale for: %s",
+                                                 guy.get_name() ) );
             guy.update_morale();
             guy.check_and_recover_morale();
         }
     }
 
     if( calendar::once_every( 9_turns ) ) {
+        cata_timer check_and_recover_morale_timer( "check_and_recover_morale" );
         u.check_and_recover_morale();
     }
 
-    if( !u.is_deaf() ) {
-        sfx::remove_hearing_loss();
+    if( calendar::once_every( 1_days ) ) {
+        cata_timer player_mod_trauma_timer( "player_mod_trauma" );
+        u.mod_trauma( -1 );
+        for( npc &guy : all_npcs() ) {
+            cata_timer npc_mod_trauma_timer( string_format( "process_npc_mod_trauma for: %s",
+                                             guy.get_name() ) );
+            guy.mod_trauma( -1 );
+        }
     }
-    sfx::do_danger_music();
-    sfx::do_vehicle_engine_sfx();
-    sfx::do_vehicle_exterior_engine_sfx();
-    sfx::do_low_stamina_sfx();
+
+    {
+        cata_timer sfx_timer( "sfx" );
+        if( !u.is_deaf() ) {
+            sfx::remove_hearing_loss();
+        }
+        sfx::do_danger_music();
+        sfx::do_vehicle_engine_sfx();
+        sfx::do_vehicle_exterior_engine_sfx();
+        sfx::do_low_stamina_sfx();
+    }
 
     // reset player noise
     u.volume = 0;

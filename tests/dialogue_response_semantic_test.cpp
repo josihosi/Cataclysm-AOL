@@ -13,8 +13,10 @@
 #include "cursesdef.h"
 #include "debug.h"
 #include "dialogue.h"
-#include "dialogue_win.h"
+#include "dialogue_imgui.h"
 #include "game.h"
+#include "imgui/imgui.h"
+#include "input_context.h"
 #include "json.h"
 #include "json_loader.h"
 #include "map.h"
@@ -189,13 +191,24 @@ TEST_CASE( "real dialogue Bye callback preserves cached decisions and rechecks p
         REQUIRE( manager.submit_request( { manager.run_id(), frame.surface_id, frame_id,
                                            "choose-bye", "dialogue.choose", selected, parameters } ) );
     } );
-    dialogue_window window;
+    const bool owns_imgui = ImGui::GetCurrentContext() == nullptr;
+    if( owns_imgui ) {
+        ImGui::CreateContext();
+    }
+    on_out_of_scope cleanup_imgui( [owns_imgui]() {
+        if( owns_imgui ) {
+            ImGui::DestroyContext();
+        }
+    } );
+    input_context input( "DIALOGUE" );
+    input.register_action( "QUIT" );
+    dialogue_imgui_impl window( &d, false, false, "" );
     talk_topic result( "TALK_NONE" );
     const std::string topic = mode == "duplicate_stable_id" || mode == "callable_now_false" ?
                               "TALK_TEST_SEMANTIC_TWO_067" :
                               mode == "cached_disabled_no_callable" ? "TALK_TEST_SEMANTIC_DISABLED_067" :
                               fallback_topic;
-    REQUIRE_NOTHROW( result = d.opt( window, talk_topic( topic ) ) );
+    REQUIRE_NOTHROW( result = d.opt_imgui( window, talk_topic( topic ), input ) );
     CHECK( result.id == "TALK_DONE" );
     semantic_surface_scope successor( manager, "world", "World" );
     CHECK( advertised_bye == ( mode != "cached_disabled_no_callable" ) );

@@ -26,7 +26,13 @@
         "on_damage": false,
         "message": "You bleed the %s dry!"
       },
-      { "id": "downed", "chance": 50, "duration": 2, "message": "You bonk the %s real good", "req_flag": "DREAMY" }
+      {
+        "id": "downed",
+        "chance": 50,
+        "duration": 2,
+        "message": "You bonk the %s real good",
+        "condition": { "u_has_flag": "DREAMY" }
+      }
     ],
     "attack_vectors": [ "test_test" ]
   },
@@ -44,7 +50,7 @@
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
         { "not": { "u_has_any_trait": [ "MUZZLE", "MUZZLE_BEAR", "MUZZLE_LONG", "MUZZLE_RAPTOR", "MUZZLE_RAT" ] } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [
@@ -54,7 +60,137 @@
         "duration": 3000,
         "on_damage": true,
         "message": "Saliva glistens across %s's wound!",
-        "req_flag": "DRACULIN_VENOM"
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
+    "flat_bonuses": [
+      { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 1.0 },
+      { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.75 },
+      { "stat": "damage", "type": "bash", "scaling-stat": "unarmed", "scale": 0.06 },
+      { "stat": "movecost", "scaling-stat": "melee", "scale": -1.25 },
+      { "stat": "movecost", "scaling-stat": "dex", "scale": -0.5 }
+    ]
+  },
+  {
+    "type": "technique",
+    "id": "FANGS_SPIDER_BITE",
+    "//": "Same as bite by higher weighting--it's easier to bite when your fangs stretch outside your mouth",
+    "name": "Fang Bite",
+    "melee_allowed": true,
+    "messages": [ "You bite %s", "<npcname> bites %s" ],
+    "unarmed_allowed": true,
+    "weighting": -2,
+    "reach_ok": false,
+    "attack_vectors": [ "vector_bite" ],
+    "condition": {
+      "and": [
+        { "not": { "u_has_effect": "natural_stance" } },
+        { "not": { "u_has_any_trait": [ "MUZZLE", "MUZZLE_BEAR", "MUZZLE_LONG", "MUZZLE_RAPTOR", "MUZZLE_RAT" ] } },
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
+      ]
+    },
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 70,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
       }
     ],
     "flat_bonuses": [
@@ -90,7 +226,54 @@
         "duration": 3000,
         "on_damage": true,
         "message": "Saliva glistens across %s's wound!",
-        "req_flag": "DRACULIN_VENOM"
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
       }
     ],
     "flat_bonuses": [
@@ -118,7 +301,54 @@
         "duration": 6000,
         "on_damage": true,
         "message": "Saliva glistens across %s's wound!",
-        "req_flag": "DRACULIN_VENOM"
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 75,
+        "duration": 120,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 75,
+        "duration": 1200,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 75,
+        "duration": 120,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 75,
+        "duration": 1200,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
       }
     ],
     "flat_bonuses": [
@@ -142,7 +372,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [
@@ -152,7 +382,54 @@
         "duration": 3000,
         "on_damage": true,
         "message": "Saliva glistens across %s's wound!",
-        "req_flag": "DRACULIN_VENOM"
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
       }
     ],
     "flat_bonuses": [
@@ -180,7 +457,54 @@
         "duration": 3000,
         "on_damage": true,
         "message": "Saliva glistens across %s's wound!",
-        "req_flag": "DRACULIN_VENOM"
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
       }
     ],
     "condition": {
@@ -207,11 +531,58 @@
     "tech_effects": [
       {
         "id": "anticoagulant_draculin",
-        "chance": 100,
+        "chance": 90,
         "duration": 6000,
         "on_damage": true,
         "message": "Saliva glistens across %s's wound!",
-        "req_flag": "DRACULIN_VENOM"
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 75,
+        "duration": 120,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 75,
+        "duration": 1200,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 75,
+        "duration": 120,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 75,
+        "duration": 1200,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
       }
     ],
     "attack_vectors": [ "vector_bite" ],
@@ -233,6 +604,63 @@
     "messages": [ "You bite %s", "<npcname> bites %s" ],
     "description": "A bear bite.",
     "attack_vectors": [ "vector_bear_bite" ],
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 1.0 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.75 },
@@ -251,6 +679,63 @@
     "messages": [ "You bite %s", "<npcname> bites %s" ],
     "description": "A lupine bite.",
     "attack_vectors": [ "vector_lupine_bite" ],
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 1.0 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.75 },
@@ -269,6 +754,63 @@
     "messages": [ "You bite %s", "<npcname> bites %s" ],
     "description": "A reptilian bite.",
     "attack_vectors": [ "vector_reptile_bite" ],
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 1.0 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.75 },
@@ -288,6 +830,63 @@
     "description": "A rodent bite.",
     "attack_vectors": [ "vector_rodent_bite" ],
     "condition": { "u_has_trait": "INCISORS" },
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 1.0 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.75 },
@@ -307,6 +906,63 @@
     "description": "A rabbit bite.",
     "attack_vectors": [ "vector_rabbit_bite" ],
     "condition": { "u_has_trait": "INCISORS" },
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 0.75 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.5625 },
@@ -338,6 +994,63 @@
         }
       ]
     },
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 0.75 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.5625 },
@@ -483,6 +1196,63 @@
     "messages": [ "You stab %s with your sharp tongue", "<npcname> stabs %s with their sharp tongue" ],
     "description": "A stabbing attack with your gastropod tongue.",
     "attack_vectors": [ "vector_gastropod_tongue" ],
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "stab", "scaling-stat": "unarmed", "scale": 0.75 },
       { "stat": "damage", "type": "stab", "scaling-stat": "str", "scale": 0.5625 },
@@ -490,6 +1260,26 @@
       { "stat": "movecost", "scaling-stat": "melee", "scale": -1.25 },
       { "stat": "movecost", "scaling-stat": "dex", "scale": -0.5 }
     ]
+  },
+  {
+    "type": "technique",
+    "id": "TECH_SLIME_PUNCH",
+    "name": "Punch",
+    "crit_ok": true,
+    "unarmed_allowed": true,
+    "messages": [ "You punch %s", "<npcname> punch %s" ],
+    "description": "A basic gooey punch",
+    "attack_vectors": [ "vector_slime_punch" ]
+  },
+  {
+    "type": "technique",
+    "id": "TECH_SLIME_KICK",
+    "name": "Kick",
+    "crit_ok": true,
+    "unarmed_allowed": true,
+    "messages": [ "You smash %s", "<npcname> smashes %s" ],
+    "description": "A basic slime kick",
+    "attack_vectors": [ "vector_slime_kick" ]
   },
   {
     "type": "technique",
@@ -531,7 +1321,7 @@
     "unarmed_allowed": true,
     "messages": [ "You claw %s", "<npcname> claws %s" ],
     "description": "A basic ursine punch, with claws",
-    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST" ] },
+    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST", "CLAWS_RETRACT_active" ] },
     "attack_vectors": [ "vector_broad_paw_punch" ]
   },
   {
@@ -544,7 +1334,64 @@
     "description": "A vicious clawed attack.",
     "weighting": -2,
     "attack_vectors": [ "vector_broad_paw_punch" ],
-    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST" ] },
+    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST", "CLAWS_RETRACT_active" ] },
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "cut", "scaling-stat": "unarmed", "scale": 0.75 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.5625 },
@@ -582,7 +1429,7 @@
     "unarmed_allowed": true,
     "messages": [ "You punch %s", "<npcname> punches %s" ],
     "description": "A basic pawed punch",
-    "condition": { "not": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST" ] } },
+    "condition": { "not": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST", "CLAWS_RETRACT_active" ] } },
     "attack_vectors": [ "vector_paw_punch", "vector_paw_rat_punch" ]
   },
   {
@@ -593,7 +1440,64 @@
     "unarmed_allowed": true,
     "messages": [ "You claw %s", "<npcname> claw %s" ],
     "description": "A basic clawed and pawed punch",
-    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST" ] },
+    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST", "CLAWS_RETRACT_active" ] },
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "attack_vectors": [ "vector_paw_punch", "vector_paw_rat_punch" ]
   },
   {
@@ -606,7 +1510,64 @@
     "description": "A vicious clawed attack.",
     "weighting": -2,
     "attack_vectors": [ "vector_paw_punch", "vector_paw_rat_punch" ],
-    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST" ] },
+    "condition": { "u_has_any_trait": [ "CLAWS", "CLAWS_RAT", "CLAWS_ST", "CLAWS_RETRACT_active" ] },
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "flat_bonuses": [
       { "stat": "damage", "type": "cut", "scaling-stat": "unarmed", "scale": 0.75 },
       { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.5625 },
@@ -658,6 +1619,81 @@
   },
   {
     "type": "technique",
+    "id": "TECH_TENTACLE_SLAP",
+    "name": "Slap",
+    "crit_ok": true,
+    "unarmed_allowed": true,
+    "messages": [ "You tentacle slap %s", "<npcname> tentacle slaps %s" ],
+    "description": "A basic tentacle slap",
+    "attack_vectors": [ "vector_tentacle_slap" ],
+    "condition": { "not": { "u_has_trait": "CLAWS_TENTACLE" } },
+    "flat_bonuses": [
+      { "stat": "movecost", "scaling-stat": "melee", "scale": -3.75 },
+      { "stat": "movecost", "scaling-stat": "dex", "scale": -1 }
+    ]
+  },
+  {
+    "type": "technique",
+    "id": "TECH_TENTACLE_SLAP_CLAWS",
+    "name": "Slap",
+    "crit_ok": true,
+    "unarmed_allowed": true,
+    "weighting": -3,
+    "messages": [ "You tentacle slap %s", "<npcname> tentacle slaps %s" ],
+    "description": "A basic tentacle slap",
+    "attack_vectors": [ "vector_tentacle_slap" ],
+    "condition": { "u_has_trait": "CLAWS_TENTACLE" },
+    "flat_bonuses": [
+      { "stat": "movecost", "scaling-stat": "melee", "scale": -3.75 },
+      { "stat": "movecost", "scaling-stat": "dex", "scale": -1 }
+    ]
+  },
+  {
+    "type": "technique",
+    "id": "TECH_TENTACLE_CLAW",
+    "name": "Tentacle Claw",
+    "crit_ok": true,
+    "unarmed_allowed": true,
+    "messages": [ "You rake %s", "<npcname> rakes %s" ],
+    "description": "A basic tentacle slap, with claws!",
+    "attack_vectors": [ "vector_tentacle_slap" ],
+    "condition": { "u_has_trait": "CLAWS_TENTACLE" },
+    "flat_bonuses": [
+      { "stat": "damage", "type": "cut", "scale": 8.0 },
+      { "stat": "damage", "type": "cut", "scaling-stat": "unarmed", "scale": 0.75 },
+      { "stat": "damage", "type": "bash", "scaling-stat": "str", "scale": 0.5625 },
+      { "stat": "arpen", "type": "cut", "scaling-stat": "unarmed", "scale": 0.25 },
+      { "stat": "movecost", "scaling-stat": "melee", "scale": -3.75 },
+      { "stat": "movecost", "scaling-stat": "dex", "scale": -1 }
+    ]
+  },
+  {
+    "type": "technique",
+    "id": "TECH_TENTACLE_GRAB_CRUSH",
+    "name": "Tentacle Crush",
+    "crit_ok": true,
+    "unarmed_allowed": true,
+    "weighting": 2,
+    "messages": [ "You grasp the limbs of %s and wrench", "<npcname> squeezes and pulls on %s" ],
+    "description": "Grab the target!",
+    "attack_vectors": [ "vector_tentacle_slap" ],
+    "condition": {
+      "and": [
+        { "math": [ "u_val('size') >= n_val('size')" ] },
+        { "and": [ { "npc_has_flag": "GRAB_FILTER" }, { "u_has_flag": "GRAB" } ] }
+      ]
+    },
+    "flat_bonuses": [
+      { "stat": "damage", "type": "bash", "scale": 12.0 },
+      { "stat": "damage", "type": "bash", "scaling-stat": "unarmed", "scale": 1.25 },
+      { "stat": "damage", "type": "bash", "scaling-stat": "strength", "scale": 0.85 },
+      { "stat": "arpen", "type": "bash", "scaling-stat": "unarmed", "scale": 1 },
+      { "stat": "movecost", "scaling-stat": "melee", "scale": -3.75 },
+      { "stat": "movecost", "scaling-stat": "dex", "scale": -1 }
+    ]
+  },
+  {
+    "type": "technique",
     "id": "TECH_ANIMAL_FOOT_KICK",
     "//": "This is just a kick for animal feet with no special characteristics",
     "name": "Kick",
@@ -675,6 +1711,63 @@
     "unarmed_allowed": true,
     "messages": [ "You slash %s with your talons", "<npcname> slashes %s with their talons" ],
     "description": "A bird kick",
+    "tech_effects": [
+      {
+        "id": "anticoagulant_draculin",
+        "chance": 90,
+        "duration": 3000,
+        "on_damage": true,
+        "message": "Saliva glistens across %s's wound!",
+        "condition": { "u_has_flag": "DRACULIN_VENOM" }
+      },
+      {
+        "id": "venom_player1",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject poison with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS" }, "npc_is_character" ] }
+      },
+      {
+        "id": "stunned",
+        "chance": 10,
+        "duration": 1,
+        "on_damage": true,
+        "message": "",
+        "condition": {
+          "and": [
+            { "or": [ { "u_has_trait": "POISONOUS" }, { "u_has_flag": "POISONOUS2" } ] },
+            { "not": { "npc_has_species": "ZOMBIE" } },
+            { "not": { "npc_has_species": "ROBOT" } },
+            { "not": { "npc_has_species": "ROBOT_FLYING" } }
+          ]
+        }
+      },
+      {
+        "id": "venom_player2",
+        "chance": 55,
+        "duration": 60,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_monster" ] }
+      },
+      {
+        "id": "venom_dmg",
+        "chance": 55,
+        "duration": 600,
+        "on_damage": true,
+        "message": "You inject venom with your bite!",
+        "condition": { "and": [ { "u_has_trait": "POISONOUS2" }, "npc_is_character" ] }
+      }
+    ],
     "attack_vectors": [ "vector_avian_talons", "vector_avian_talons_rear" ]
   },
   {
@@ -689,7 +1782,7 @@
       "and": [
         { "math": [ "u_val('size') >= n_val('size')" ] },
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [ { "id": "downed", "chance": 50, "duration": 2, "on_damage": true, "message": "%s is knocked to the ground!" } ],
@@ -712,7 +1805,7 @@
       "and": [
         { "math": [ "u_val('size') < n_val('size')" ] },
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -737,7 +1830,7 @@
       "and": [
         { "math": [ "u_val('size') >= n_val('size')" ] },
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [ { "id": "downed", "chance": 50, "duration": 2, "on_damage": true, "message": "%s is knocked to the ground!" } ],
@@ -762,7 +1855,7 @@
       "and": [
         { "math": [ "u_val('size') < n_val('size')" ] },
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [ { "id": "downed", "chance": 50, "duration": 2, "on_damage": true, "message": "%s is knocked to the ground!" } ],
@@ -807,7 +1900,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [
@@ -840,7 +1933,7 @@
     "condition": {
       "and": [
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [
@@ -906,7 +1999,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -930,7 +2023,7 @@
     "condition": {
       "and": [
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -954,7 +2047,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -978,7 +2071,7 @@
     "condition": {
       "and": [
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1002,7 +2095,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1026,7 +2119,7 @@
     "condition": {
       "and": [
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1051,7 +2144,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1075,7 +2168,7 @@
     "condition": {
       "and": [
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1099,7 +2192,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1161,7 +2254,7 @@
     "condition": {
       "and": [
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1185,7 +2278,7 @@
     "condition": {
       "and": [
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1252,7 +2345,7 @@
       "and": [
         { "math": [ "u_val('size') >= n_val('size')" ] },
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [ { "id": "downed", "chance": 50, "duration": 2, "on_damage": true, "message": "%s is knocked to the ground!" } ],
@@ -1277,7 +2370,7 @@
       "and": [
         { "math": [ "u_val('size') < n_val('size')" ] },
         { "not": { "u_has_effect": "natural_stance" } },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [
@@ -1302,7 +2395,7 @@
       "and": [
         { "math": [ "u_val('size') >= n_val('size')" ] },
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "tech_effects": [ { "id": "downed", "chance": 50, "duration": 2, "on_damage": true, "message": "%s is knocked to the ground!" } ],
@@ -1327,7 +2420,7 @@
       "and": [
         { "math": [ "u_val('size') < n_val('size')" ] },
         { "u_has_effect": "natural_stance" },
-        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_effect": "GRAB" } } ] }
+        { "and": [ { "not": { "npc_has_flag": "GRAB_FILTER" } }, { "not": { "u_has_flag": "GRAB" } } ] }
       ]
     },
     "flat_bonuses": [

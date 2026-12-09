@@ -12,6 +12,7 @@
 #include "units_fwd.h"
 #include <list>
 
+class bodypart;
 class computer;
 class faction;
 class item_location;
@@ -27,6 +28,8 @@ class vehicle;
 class zone_data;
 struct mutation_variant;
 enum class get_body_part_flags;
+
+struct wound_timer_filter;
 
 namespace npc_factions
 {
@@ -158,6 +161,9 @@ class const_talker
         }
         // stats, skills, traits, bionics, and magic
         virtual int get_artifact_resonance() const {
+            return 0;
+        }
+        virtual int get_trauma() const {
             return 0;
         }
         virtual int str_cur() const {
@@ -332,8 +338,23 @@ class const_talker
         virtual effect get_effect( const efftype_id &, const bodypart_id & ) const {
             return effect::null_effect;
         }
+        virtual const bodypart *get_bodypart( const bodypart_id & ) const {
+            return nullptr;
+        }
+        virtual bool has_wound( const wound_type_id & ) const {
+            return false;
+        }
+        virtual bool has_wound( const wound_type_id &, const bodypart_id & ) const {
+            return false;
+        }
         virtual float get_limb_score( const limb_score_id & /*score*/, const bp_type & /*bp*/ ) const {
             return 0.0;
+        }
+        virtual bool is_underwater() const {
+            return false;
+        }
+        virtual bool is_swimming() const {
+            return false;
         }
         virtual bool is_deaf() const {
             return false;
@@ -575,7 +596,7 @@ class const_talker
         virtual int mana_max() const {
             return 0;
         }
-        virtual int morale_cur() const {
+        virtual int morale_cur( bool ) const {
             return 0;
         }
         virtual int focus_cur() const {
@@ -648,6 +669,9 @@ class const_talker
             return 0;
         }
         virtual int get_health() const {
+            return 0;
+        }
+        virtual int get_daily_health() const {
             return 0;
         }
         virtual units::temperature get_body_temp() const {
@@ -787,6 +811,7 @@ class talker: virtual public const_talker
         virtual void set_pos( tripoint_bub_ms ) {}
         virtual void set_pos( tripoint_abs_ms ) {}
         virtual void update_missions( const std::vector<mission *> & ) {}
+        virtual void set_trauma( int ) {}
         virtual void set_str_max( int ) {}
         virtual void set_dex_max( int ) {}
         virtual void set_int_max( int ) {}
@@ -837,6 +862,7 @@ class talker: virtual public const_talker
         virtual std::list<item> use_amount( const itype_id &, int ) {
             return {};
         }
+        virtual void ensure_portrait_valid() {}
         virtual void add_debt( int ) {}
         virtual void i_add( const item & ) {}
         virtual void i_add_or_drop( item &, bool = false ) {}
@@ -897,11 +923,13 @@ class talker: virtual public const_talker
         virtual void set_npc_anger( int ) {}
         virtual void set_all_parts_hp_cur( int ) {}
         virtual void set_degradation( int ) {}
+        virtual void set_rot( time_duration ) {}
         virtual void die( map * ) {}
         virtual void set_fault( const fault_id &, bool, const Character * ) {};
         virtual void set_random_fault_of_type( const std::string &, bool, const Character * ) {};
         virtual void set_mana_cur( int ) {}
         virtual void mod_daily_health( int, int ) {}
+        virtual void set_hunger( int ) {}
         virtual void mod_livestyle( int ) {}
         virtual void mod_focus( int ) {}
         virtual void set_pkill( int ) {}
@@ -912,6 +940,10 @@ class talker: virtual public const_talker
         virtual void set_fac_relation( const Character *, npc_factions::relationship, bool ) {}
         virtual std::vector<item *> items_with( const std::function<bool( const item & )> & ) {
             return {};
+        }
+        virtual float mod_wounds( float, const wound_timer_filter &, int,
+                                  const std::optional<std::vector<bodypart_id>> & ) {
+            return 0.f;
         }
 };
 

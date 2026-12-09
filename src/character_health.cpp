@@ -49,7 +49,6 @@
 #include "game.h"
 #include "game_constants.h"
 #include "input_context.h"
-#include "inventory.h"
 #include "item.h"
 #include "item_location.h"
 #include "itype.h"
@@ -89,6 +88,7 @@
 #include "value_ptr.h"
 #include "vehicle.h"
 #include "viewer.h"
+#include "visitable.h"
 #include "vitamin.h"
 #include "vpart_position.h"
 #include "weather.h"
@@ -100,6 +100,7 @@ static const activity_id ACT_READ( "ACT_READ" );
 static const activity_id ACT_TREE_COMMUNION( "ACT_TREE_COMMUNION" );
 static const activity_id ACT_TRY_SLEEP( "ACT_TRY_SLEEP" );
 
+static const bionic_id bio_creeyncaggii( "bio_creeyncaggii" );
 static const bionic_id bio_gills( "bio_gills" );
 static const bionic_id bio_sleep_shutdown( "bio_sleep_shutdown" );
 static const bionic_id bio_synlungs( "bio_synlungs" );
@@ -169,8 +170,11 @@ static const json_character_flag json_flag_BIONIC_LIMB( "BIONIC_LIMB" );
 static const json_character_flag json_flag_BIONIC_SHOCKPROOF( "BIONIC_SHOCKPROOF" );
 static const json_character_flag json_flag_BLIND( "BLIND" );
 static const json_character_flag json_flag_CANNIBAL( "CANNIBAL" );
+static const json_character_flag json_flag_CANNOT_GAIN_WEARINESS( "CANNOT_GAIN_WEARINESS" );
+static const json_character_flag json_flag_CANNOT_SLEEP( "CANNOT_SLEEP" );
 static const json_character_flag json_flag_CANNOT_TAKE_DAMAGE( "CANNOT_TAKE_DAMAGE" );
 static const json_character_flag json_flag_DEAF( "DEAF" );
+static const json_character_flag json_flag_DISTRIBUTED_DAMAGE( "DISTRIBUTED_DAMAGE" );
 static const json_character_flag json_flag_GRAB( "GRAB" );
 static const json_character_flag json_flag_HEAL_OVERRIDE( "HEAL_OVERRIDE" );
 static const json_character_flag json_flag_NO_BODY_HEAT( "NO_BODY_HEAT" );
@@ -261,7 +265,8 @@ bool Character::can_recover_oxygen() const
 {
     return get_limb_score( limb_score_breathing ) > 0.5f && !is_underwater() &&
            !has_effect_with_flag( json_flag_GRAB ) && !( has_bionic( bio_synlungs ) &&
-                   !has_active_bionic( bio_synlungs ) );
+                   !has_active_bionic( bio_synlungs ) ) && !( has_bionic( bio_creeyncaggii ) &&
+                           !has_active_bionic( bio_creeyncaggii ) );
 }
 
 bool Character::is_warm() const
@@ -477,7 +482,7 @@ int Character::get_standard_stamina_cost( const item *thrown_item ) const
 }
 
 // Actual player death is mostly handled in game::is_game_over
-void Character::die( map *, Creature *nkiller )
+void Character::die( map *here, Creature *nkiller )
 {
     g->set_critter_died();
     set_all_parts_hp_cur( 0 );
@@ -487,11 +492,11 @@ void Character::die( map *, Creature *nkiller )
     raid_decision_trace::record_confirmed_death( *this, get_killer() );
 
     if( has_effect( effect_heavysnare ) ) {
-        inv->add_item( item( itype_rope_6, calendar::turn_zero ) );
-        inv->add_item( item( itype_snare_trigger, calendar::turn_zero ) );
+        here->add_item( pos_bub(), item( itype_rope_6, calendar::turn_zero ) );
+        here->add_item( pos_bub(), item( itype_snare_trigger, calendar::turn_zero ) );
     }
     if( has_effect( effect_beartrap ) ) {
-        inv->add_item( item( itype_beartrap, calendar::turn_zero ) );
+        here->add_item( pos_bub(), item( itype_beartrap, calendar::turn_zero ) );
     }
     mission::on_creature_death( *this );
 }
@@ -659,6 +664,8 @@ void Character::apply_murder_penalties( Creature *victim )
             player_character.add_morale( morale_killed_innocent, morale_effect, 0, 10_days, 7_days );
         }
     }
+    // Guilt kills incur an extra point of "temporary" trauma that can be reduced over time, in addition to their point of "permanent" deadening.
+    player_character.mod_trauma( 1 );
 }
 
 std::pair<int, int> Character::climate_control_strength() const
@@ -715,41 +722,17 @@ std::pair<int, int> Character::climate_control_strength() const
     return { power_heat, power_chill };
 }
 
-std::map<bodypart_id, int> Character::get_wind_resistance( const std::map <bodypart_id,
-        std::vector<const item *>> &clothing_map ) const
+std::map<bodypart_id, int> Character::get_wind_resistance() const
 {
-
-    std::map<bodypart_id, int> ret;
-    for( const bodypart_id &bp : get_all_body_parts() ) {
-        ret.emplace( bp, 0 );
-    }
-    bool in_shell = has_active_mutation( trait_SHELL2 ) ||
-                    has_active_mutation( trait_SHELL3 );
+    std::map<bodypart_id, int> ret = worn.wind_resistance( *this );
+    const bool in_shell = has_active_mutation( trait_SHELL2 ) ||
+                          has_active_mutation( trait_SHELL3 );
     // Your shell provides complete wind protection if you're inside it
-    if( in_shell ) { // NOLINT(bugprone-branch-clone)
+    if( in_shell ) {
         for( std::pair<const bodypart_id, int> &this_bp : ret ) {
             this_bp.second = 100;
         }
-        return ret;
     }
-
-    for( const std::pair<const bodypart_id, std::vector<const item *>> &on_bp : clothing_map ) {
-        const bodypart_id &bp = on_bp.first;
-
-        int coverage = 0;
-        float totalExposed = 1.0f;
-        int penalty = 100;
-
-        for( const item *it : on_bp.second ) {
-            const item &i = *it;
-            penalty = 100 - i.wind_resist();
-            coverage = std::max( 0, i.get_coverage( bp ) - penalty );
-            totalExposed *= ( 1.0 - coverage / 100.0 ); // Coverage is between 0 and 1?
-        }
-
-        ret[bp] = 100 - totalExposed * 100;
-    }
-
     return ret;
 }
 
@@ -1224,8 +1207,14 @@ void Character::regen( int rate_multiplier, const npc_home_body_context *home )
         int healing_apply = roll_remainder( rate_multiplier * heal_rate );
         if( healing_apply > 0 ) {
             for( const bodypart_id &healed_part : get_all_body_parts() ) {
-                int part_healing = std::min( healing_apply,
-                                             get_part_hp_max( healed_part ) - get_part_hp_cur( healed_part ) );
+                int hp_max = get_part_hp_max( healed_part );
+                float wound_dmg = 0.f;
+
+                for( const wound &wd : get_part( healed_part )->get_wounds() ) {
+                    wound_dmg += wd.get_hp_damage();
+                }
+                hp_max -= static_cast<int>( std::lround( wound_dmg ) );
+                int part_healing = std::min( healing_apply, hp_max - get_part_hp_cur( healed_part ) );;
                 if( part_healing > 0 ) {
                     mod_part_healed_total( healed_part, part_healing );
                     heal( healed_part, part_healing );
@@ -1246,7 +1235,15 @@ void Character::regen( int rate_multiplier, const npc_home_body_context *home )
     // include healing effects
     for( const bodypart_id &bp : get_all_body_parts( get_body_part_flags::only_main ) ) {
         float healing = healing_rate_medicine( rest, bp ) * to_turns<int>( 5_minutes );
-        int healing_apply = roll_remainder( healing );
+
+        int hp_max = get_part_hp_max( bp );
+        float wound_dmg = 0.f;
+        for( const wound &wd : get_part( bp )->get_wounds() ) {
+            wound_dmg += wd.get_hp_damage();
+        }
+        hp_max -= static_cast<int>( std::lround( wound_dmg ) );
+        int healing_apply = static_cast<int>( std::min( roll_remainder( healing ),
+                                              hp_max - get_part_hp_cur( bp ) ) );
         mod_part_healed_total( bp, healing_apply );
         heal( bp, healing_apply );
         if( get_part_damage_bandaged( bp ) > 0 ) {
@@ -1314,7 +1311,12 @@ void Character::update_health()
 
 int Character::weariness() const
 {
-    return activity_history.weariness();
+    // if we're magically inexhaustable or something, weariness is 0.
+    if( has_flag( json_flag_CANNOT_GAIN_WEARINESS ) ) {
+        return 0;
+    } else {
+        return activity_history.weariness();
+    }
 }
 
 int Character::weary_threshold() const
@@ -1400,7 +1402,7 @@ float Character::maximum_exertion_level() const
 {
     switch( weariness_level() ) {
         case 0:
-            return EXTRA_EXERCISE;
+            return COMBAT_EXERCISE;
         case 1:
             return ACTIVE_EXERCISE;
         case 2:
@@ -1422,6 +1424,10 @@ float Character::exertion_adjusted_move_multiplier( float level ) const
     // will cause incorrect behavior
     if( level <= 0 ) {
         level = activity_history.activity( in_sleep_state() );
+    }
+    // We penalize COMBAT_EXERCISE as if it were EXTRA_EXERCISE.
+    if( level == COMBAT_EXERCISE ) {
+        level = EXTRA_EXERCISE;
     }
     const float max = maximum_exertion_level();
     if( level < max ) {
@@ -1473,11 +1479,6 @@ void Character::update_needs( int rate_multiplier, npc_home_body_context *home )
                 // Note: Since needs are updated in 5-minute increments, we have to multiply the roll again by
                 // 5. If rate_multiplier is > 1, sleepiness_roll will be higher and this will work out.
                 mod_sleep_deprivation( sleepiness_roll * 5 );
-            }
-
-            if( !needs_food() && get_sleepiness() > sleepiness_levels::TIRED ) {
-                set_sleepiness( sleepiness_levels::TIRED );
-                set_sleep_deprivation( 0 );
             }
         }
     } else if( asleep ) {
@@ -1536,6 +1537,15 @@ void Character::update_needs( int rate_multiplier, npc_home_body_context *home )
             ( has_trait( trait_WATERSLEEP ) || has_trait( trait_UNDINE_SLEEP_WATER ) ) ) {
             mod_sleepiness( -3 ); // Fish sleep less in water
         }
+    }
+
+    if( !needs_food() ) {
+        // without needs, tiredness is real but not harmful, and lack of sleep never
+        // accumulates
+        if( !asleep && get_sleepiness() >= sleepiness_levels::DEAD_TIRED ) {
+            set_sleepiness( static_cast<int>( sleepiness_levels::DEAD_TIRED ) - 1 );
+        }
+        set_sleep_deprivation( 0 );
     }
 
     if( is_avatar() && wasnt_sleepinessd && get_sleepiness() > sleepiness_levels::DEAD_TIRED &&
@@ -1820,7 +1830,8 @@ void Character::check_needs_extremes( npc_home_body_context *home )
 
     // Check if we're falling asleep, unless we're sleeping
     if( get_sleepiness() >= sleepiness_levels::EXHAUSTED + 25 && !in_sleep_state() ) {
-        if( get_sleepiness() >= sleepiness_levels::MASSIVE_SLEEPINESS ) {
+        if( get_sleepiness() >= sleepiness_levels::MASSIVE_SLEEPINESS &&
+            !has_flag( json_flag_CANNOT_SLEEP ) ) {
             add_msg_if_player( m_bad, _( "Survivor sleep now." ) );
             get_event_bus().send<event_type::falls_asleep_from_exhaustion>( getID() );
             mod_sleepiness( -10 );
@@ -1851,7 +1862,7 @@ void Character::check_needs_extremes( npc_home_body_context *home )
                 add_effect( effect_lack_sleep, 30_minutes + 1_turns );
             }
             /** @EFFECT_INT slightly decreases occurrence of short naps when exhausted */
-            if( one_in( 100 + get_int() ) ) {
+            if( one_in( 100 + get_int() ) && !has_flag( json_flag_CANNOT_SLEEP ) ) {
                 fall_asleep_involuntarily( 30_seconds );
             }
         } else if( get_sleepiness() >= sleepiness_levels::DEAD_TIRED &&
@@ -1899,13 +1910,14 @@ void Character::check_needs_extremes( npc_home_body_context *home )
             // Microsleeps are slightly worse if you're sleep deprived, but not by much. (chance: 1 in (75 + get_int()) at lethal sleep deprivation)
             // Note: these can coexist with sleepiness-related microsleeps
             /** @EFFECT_INT slightly decreases occurrence of short naps when sleep deprived */
-            if( one_in( static_cast<int>( sleep_deprivation_pct * 75 ) + get_int() ) ) {
+            if( one_in( static_cast<int>( sleep_deprivation_pct * 75 ) + get_int() ) &&
+                !has_flag( json_flag_CANNOT_SLEEP ) ) {
                 fall_asleep_involuntarily( 30_seconds );
             }
 
             // Stimulants can be used to stay awake a while longer, but after a while you'll just collapse.
-            bool can_pass_out = ( get_stim() < 30 && sleep_deprivation >= SLEEP_DEPRIVATION_MINOR ) ||
-                                sleep_deprivation >= SLEEP_DEPRIVATION_MAJOR;
+            bool can_pass_out = ( ( get_stim() < 30 && sleep_deprivation >= SLEEP_DEPRIVATION_MINOR ) ||
+                                  sleep_deprivation >= SLEEP_DEPRIVATION_MAJOR ) && !has_flag( json_flag_CANNOT_SLEEP );
 
             if( can_pass_out && calendar::once_every( 10_minutes ) ) {
                 /** @EFFECT_PER slightly increases resilience against passing out from sleep deprivation */
@@ -2251,7 +2263,7 @@ void Character::set_rad( int new_rad )
 
 void Character::mod_rad( int mod )
 {
-    if( has_flag( json_flag_NO_RADIATION ) ) {
+    if( mod > 0 && has_flag( json_flag_NO_RADIATION ) ) {
         return;
     }
     set_rad( std::max( 0, get_rad() + mod ) );
@@ -2261,7 +2273,7 @@ void Character::calculate_leak_level()
 {
     float ret = 0.0f;
     // This is bad way to calculate radiation and should be rewritten some day.
-    for( const item_location &item_loc : const_cast<Character *>( this )->all_items_loc() ) {
+    visit_items( [&ret]( const item_location & item_loc ) {
         const item *it = item_loc.get_item();
         if( it->has_flag( flag_RADIOACTIVE ) ) {
             if( it->has_flag( flag_LEAK_ALWAYS ) ) {
@@ -2270,7 +2282,8 @@ void Character::calculate_leak_level()
                 ret += it->damage_level();
             }
         }
-    }
+        return VisitResponse::NEXT;
+    } );
     leak_level_dirty = false;
     leak_level = ret;
 }
@@ -2648,18 +2661,121 @@ int Character::vitamin_RDA( const vitamin_id &vitamin, int amount ) const
     return std::lround( amount * multiplier );
 }
 
-void Character::apply_wound( bodypart_id bp, wound_type_id wd )
+bool Character::has_wound( wound_type_id wd ) const
+{
+    for( const std::pair<const bodypart_str_id, bodypart> &bp : get_body() ) {
+        if( bp.second.has_wound( wd ) ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Character::has_wound( wound_type_id wd, const bodypart_str_id &part ) const
+{
+    return get_part( part )->has_wound( wd );
+}
+
+bool Character::has_bleeding_wound( const bodypart_str_id &part ) const
+{
+    return get_part( part )->has_bleeding_wound();
+}
+
+std::optional<wound_severity> Character::get_bleeding_wound_severity( const bodypart_str_id &part )
+const
+{
+    return get_part( part )->get_bleeding_wound_severity();
+}
+
+bool Character::has_fixable_wounds( const bodypart_str_id &part ) const
+{
+    return get_part( part )->has_fixable_wound();
+}
+
+bool Character::has_wounds( const bodypart_str_id &part ) const
+{
+    return get_part( part )->has_wounds();
+}
+
+const std::vector<wound> &Character::wounds_on( const bodypart_str_id &part ) const
+{
+    return get_part( part )->get_wounds();
+}
+
+void Character::apply_wound( bodypart_id bp, wound_type_id wd, dealt_damage_instance &ddi )
 {
     bodypart &body_bp = body.at( bp.id() );
-    body_bp.add_or_worsen_wound( wd );
+    body_bp.add_or_worsen_wound( wd, this, ddi );
     morale->on_stat_change( "perceived_pain", get_perceived_pain() );
+}
+
+void Character::apply_wound( bodypart_id bp, const wound &wd, dealt_damage_instance &ddi )
+{
+    bodypart &body_bp = body.at( bp.id() );
+    body_bp.add_or_worsen_wound( wd, this, ddi );
+    morale->on_stat_change( "perceived_pain", get_perceived_pain() );
+}
+
+void Character::remove_all_wounds()
+{
+    for( auto& [bp_id, bp] : body ) {
+        bp.remove_all_wounds();
+    }
 }
 
 void Character::update_wounds( time_duration time_passed )
 {
-    for( auto &bp : body ) {
-        bp.second.update_wounds( time_passed );
+    for( auto& [bp_id, bp] : body ) {
+        bp.update_wounds( *this, time_passed );
+
+        for( wound &wd : bp.get_wounds() ) {
+            for( const wound_mod_values &mod_val : wd.type->get_modify_values() ) {
+                if( calendar::once_every( mod_val.rate ) ) {
+                    switch( mod_val.type ) {
+                        case wound_mod_value_type::PAIN:
+                            if( get_pain() > mod_val.cap_min &&
+                                get_pain() < mod_val.cap_max ) {
+                                wd.mod_pain( mod_val.amount );
+                            }
+                            break;
+                        case wound_mod_value_type::BLEED:
+                            bleed( get_map() );
+                            break;
+                        case wound_mod_value_type::VITAMIN:
+                            if( mod_val.vitamin.has_value() ) {
+                                const vitamin_id vit = *mod_val.vitamin;
+
+                                if( vitamin_get( vit ) <= mod_val.cap_min &&
+                                    vitamin_get( vit ) >= mod_val.cap_max ) {
+                                    break;
+                                }
+
+                                int final_amt = mod_val.amount;
+                                if( wd.type->is_bleeding_wound() ) {
+                                    if( has_tourniquet_applied( bp_id ) ) {
+                                        final_amt = 0.f;
+                                    } else {
+                                        final_amt = roll_remainder( enchantment_cache->modify_value( enchant_vals::mod::BLEEDING_RATE,
+                                                                    final_amt ) );
+                                    }
+                                }
+
+                                vitamin_mod( vit, final_amt );
+                            }
+                            break;
+                        default:
+                            break;
+                    }
+                }
+            }
+
+            const std::optional<wound_periodic_message> msg = wd.type->get_periodic_message();
+            if( msg.has_value() && calendar::once_every( msg->rate ) ) {
+                add_msg_if_player( m_bad, string_format( msg->message.translated(), body_part_name( bp_id ) ) );
+            }
+        }
     }
+
     morale->on_stat_change( "perceived_pain", get_perceived_pain() );
 }
 
@@ -2697,6 +2813,17 @@ void record_openclaw_harness_avatar_damage_source( const Character &target,
 }
 } // namespace
 
+bool Character::is_bleeding( const bodypart_id bp ) const
+{
+    for( const wound &wd : get_part( bp )->get_wounds() ) {
+        if( wd.type->is_bleeding_wound() ) {
+            return true;
+        }
+    }
+
+    return true;
+}
+
 /*
     Where damage to character is actually applied to hit body parts
     Might be where to put bleed stuff rather than in player::deal_damage()
@@ -2724,7 +2851,25 @@ void Character::apply_damage( Creature *source, bodypart_id hurt, int dam,
     const int dam_to_bodypart = std::min( dam, get_part_hp_cur( part_to_damage ) );
 
     const int hp_before = get_part_hp_cur( part_to_damage );
-    mod_part_hp_cur( part_to_damage, - dam_to_bodypart );
+    if( has_flag( json_flag_DISTRIBUTED_DAMAGE ) ) {
+        int num_limbs = 0; // number of limbs
+        for( const std::pair<const bodypart_str_id, bodypart> &elem : get_body() ) {
+            if( elem.first == bodypart_str_id::NULL_ID() ) {
+                continue;
+            }
+            num_limbs++;
+        }
+        const int dam_per_part = dam / num_limbs;
+        for( const bodypart_id &bp : get_all_body_parts() ) {
+            if( bp->main_part ) {
+                mod_part_hp_cur( bp, -dam_per_part );
+            }
+        }
+
+    } else {
+        mod_part_hp_cur( part_to_damage, - dam_to_bodypart );
+    }
+
     raid_decision_trace::record_applied_damage( source, *this, part_to_damage.id().str(),
             hp_before, get_part_hp_cur( part_to_damage ) );
     record_openclaw_harness_avatar_damage_source( *this, source, part_to_damage,
@@ -2797,43 +2942,37 @@ void record_openclaw_harness_r027_damage_source( const Character &target,
 }
 } // namespace
 
-bool Character::is_within_wound_limit_for_bp( const bodypart_id bp, wound_type_id wound_id ) const
+static weighted_int_list<wound_type_id> populate_potential_wounds( const Character *who,
+        const bodypart_id &bp, const dealt_damage_instance &d )
 {
-    if( wound_id->get_limit() == 0 ) {
-        return true;
-    }
-
-    const std::vector present_wounds = get_part( bp )->get_wounds();
-    const int amount = std::count_if( present_wounds.begin(),
-    present_wounds.end(), [wound_id]( wound wd ) {
-        return wd.type == wound_id;
-    } );
-
-    return amount < wound_id->get_limit();
-}
-
-void Character::apply_random_wound( bodypart_id bp, const damage_instance &d )
-{
-    if( x_in_y( 1.0f - get_option<float>( "WOUND_CHANCE" ), 1.0f ) ) {
-        return;
-    }
-
     weighted_int_list<wound_type_id> possible_wounds;
-    for( const auto &[potential_wound, wound_weight] : bp->potential_wounds ) {
-        for( const damage_unit &du : d.damage_units ) {
-            const bool damage_within_limits = du.amount >= potential_wound.damage_required.first &&
-                                              du.amount <= potential_wound.damage_required.second;
-            const bool damage_type_matches = std::find( potential_wound.damage_type.begin(),
-                                             potential_wound.damage_type.end(), du.type ) != potential_wound.damage_type.end();
-            const bool iwwlfb = is_within_wound_limit_for_bp( bp, potential_wound.id );
 
-            if( damage_within_limits && damage_type_matches && iwwlfb ) {
-                possible_wounds.add( potential_wound.id, wound_weight );
-            }
+    for( const auto &[potential_wound, wound_weight] : bp->potential_wounds ) {
+        if( potential_wound.id->can_be_applied( who, potential_wound, bp, d ) ) {
+            possible_wounds.add( potential_wound.id, wound_weight );
         }
     }
-    if( !possible_wounds.empty() ) {
-        apply_wound( bp, *possible_wounds.pick() );
+
+    return possible_wounds;
+}
+
+void Character::apply_random_wound_from_damage( bodypart_id bp, const dealt_damage_instance &d )
+{
+    for( const std::pair<const damage_type_id, int> &p : d.dealt_dams ) {
+        if( p.second == 0 ) {
+            continue;
+        }
+
+        dealt_damage_instance new_d;
+        new_d.set_damage( p.first, p.second );
+        new_d.bp_hit = bp;
+
+        weighted_int_list<wound_type_id> list = populate_potential_wounds( this, bp, new_d );
+        if( !list.empty() ) {
+            wound_type_id wd_id = *populate_potential_wounds( this, bp, new_d ).pick();
+            wound wd( wd_id, this, bp.id(), new_d );
+            apply_wound( bp, wd, new_d );
+        }
     }
 }
 
@@ -2954,7 +3093,9 @@ dealt_damage_instance Character::deal_damage( Creature *source, bodypart_id bp,
         }
     }
 
-    apply_random_wound( bp, d );
+    // hey, why do we pass bp, if dealt_dams should contain dealt_dams.bp_hit?
+    // because the code doesn't assign one, and i do not know if it is intentionally
+    apply_random_wound_from_damage( bp, dealt_dams );
 
     on_hurt( source );
     return dealt_dams;
@@ -3522,7 +3663,7 @@ int Character::get_pain() const
     int p = 0;
     for( const std::pair<const bodypart_str_id, bodypart> &bp : get_body() ) {
         for( const wound &wd : bp.second.get_wounds() ) {
-            p += wd.get_pain();
+            p += wd.get_pain( this );
         }
     }
 

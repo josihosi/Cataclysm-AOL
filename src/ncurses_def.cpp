@@ -45,6 +45,7 @@
 #include "game_ui.h"
 #include "output.h"
 #include "semantic_surface.h"
+#include "perf.h"
 #include "ui_manager.h"
 
 #if defined(_WIN32)

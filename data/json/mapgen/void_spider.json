@@ -23,7 +23,7 @@
               { "item": "hk_g80mag", "count": [ 1, 3 ] },
               { "item": "12mm", "count": [ 3, 6 ] },
               { "item": "UPS_OFF" },
-              { "item": "rm13_armor" }
+              { "item": "rm13_armor", "contents-item": [ "rm13_battery", "rebreather_cartridge_regen" ] }
             ],
             "prob": 10
           },
@@ -198,7 +198,7 @@
   },
   {
     "type": "mapgen",
-    "om_terrain": [ "void_spider_lair" ],
+    "om_terrain": "void_spider_lair",
     "object": {
       "fill_ter": "t_nether_glass_floor",
       "rows": [

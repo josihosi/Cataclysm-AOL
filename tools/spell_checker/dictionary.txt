@@ -187,6 +187,7 @@ An
 Anáhuac
 ananassa
 Anatolia
+Anaximander
 anchisaurus
 Ancien
 Andean
@@ -222,6 +223,7 @@ AnimeCon
 Anita
 anklebiter
 anklebiters
+ankylopollexian
 ankylosaurid
 ankylosaurus
 Ann
@@ -335,6 +337,7 @@ armguards
 Armitage
 armormaking
 armorsmithing
+Armus
 aromantic
 arowana
 arowanas
@@ -383,6 +386,7 @@ assistive
 asswagon
 asswipe
 Asterios
+asterix
 astrodon
 astrodons
 astrolaspis
@@ -1796,6 +1800,7 @@ dropoff
 Drotik
 druidry
 drylands
+dryosaurid
 dryosaurus
 dryptosaurus
 drywalled
@@ -1944,6 +1949,7 @@ emplate
 EMT
 EMTs
 enactors
+enc
 Ender
 endochitin
 Endsville
@@ -2746,6 +2752,7 @@ hacktivist
 Hadith
 Hadley
 hadoken
+hadrosauroid
 hadrosaurus
 Hael
 Haelwenn
@@ -3134,6 +3141,7 @@ ichthys
 ick
 iconical
 ICs
+idefix
 idolators
 IDW
 IDWs
@@ -3148,6 +3156,7 @@ IFF
 Ifig
 Ignus
 Igor
+iguanodontid
 II
 III
 IIIA
@@ -3169,6 +3178,7 @@ Immanuel
 immersive
 immobiliser
 impalers
+impalements
 inactionable
 Inanna
 inbox
@@ -3726,6 +3736,7 @@ Landborn
 landline
 Landough
 landrover
+Landru
 landshark
 Landstreicher
 Landwenn
@@ -3935,6 +3946,7 @@ Lorence
 Lorentz
 Los
 Losouarn
+lothar
 Lottie
 Lou
 Louan
@@ -4872,6 +4884,7 @@ nonsedated
 nonvalid
 nonverbally
 noob
+Noonien
 noosphere
 nopal
 nopales
@@ -4942,6 +4955,7 @@ Oakley
 Oan
 Oanez
 Oates
+obelix
 Obrez
 obscura
 Oceania
@@ -5107,6 +5121,7 @@ Oz
 Ozhac'h
 Pablo
 pachira
+pachycephalosaurid
 pachycephalosaurus
 pachyrhinosaurus
 packmate
@@ -5237,8 +5252,10 @@ Peran
 Percy
 Perenez
 perforators
+periapt
 periapta
 periaptas
+periapts
 Perioù
 peripheric
 Perlezennn
@@ -5680,6 +5697,7 @@ renfields
 Reno
 repairwork
 replow
+Repo
 Repolymerization
 Represa
 reprime
@@ -6341,6 +6359,8 @@ smokable
 smoothbores
 smoots
 SMR
+smurf
+smurfs
 Smythe
 snakelet
 snakelets
@@ -6951,6 +6971,7 @@ Timorese
 Tinamidae
 Tindalos
 tink
+tintin
 Tipperary
 tiramisù
 tireplate

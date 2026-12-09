@@ -1110,7 +1110,6 @@ reference at least one body part or sub body part.
   "limb_scores": [ [ "manip", 0.1, 0.2 ], [ "lift", 0.5 ], [ "block", 1.0 ], [ "swim", 0.1 ] ],
   "armor": { "electric": 2, "stab": 1 },
   "side": "left",
-  "legacy_id": "ARM_L",
   "hot_morale_mod": 0.5,
   "cold_morale_mod": 0.5,
   "fire_warmth_bonus": 600,
@@ -1202,7 +1201,7 @@ Limb scores act as the basis of calculating the effect of limb encumbrance and d
   "affected_by_wounds": true,
   "affected_by_encumb": false
 }
-```
+```c
 - `"type"`: Always "limb_score".
 - `"id"`: Identifies this limb score
 - `"name"`: Mandatory. Defines a translatable name for this limb score that will be displayed in the UI.
@@ -1215,19 +1214,20 @@ Here are the currently defined limb scores:
 |------                  |------
 | `consume_liquid`       | Speed modifier when consuming liquids.
 | `consume_solid`        | Speed multiplier when consuming solids.
-| `manipulator_score`    | Modifies aim speed, reload speed, thrown attack speed, ranged dispersion and crafting speed.  The manipulator scores of each limb type are aggregated and the best limb group is chosen for checks.
+| `manip`                | Modifies aim speed, reload speed, thrown attack speed, ranged dispersion and crafting speed.  The manipulator scores of each limb type are aggregated and the best limb group is chosen for checks.
 | `manipulator_max`      | The upper limit of manipulator score the limb can contribute to.
-| `lifting_score`        | Modifies melee attack stamina and move cost, as well as a number of STR checks.  A sum above 0.5 qualifies for wielding two-handed weapons and similar checks.  Arms below 0.1 lift score don't count as working for the purposes of melee combat.
-| `grip_score`           | Modifies chance to escape traps, ability to wield two-handed weapons, chance mounts are spooked if approaching enemies, and ability to resist being disarmed.
-| `blocking_score`       | The blocking limb is chosen by a roll weighted by eligible limbs' block score, and blocking efficiency is multiplied by the target limb's score.
-| `breathing_score`      | Modifies stamina recovery speed and shout volume.
-| `vision_score`         | Modifies ranged dispersion, ranged and melee weakpoint hit chances.
-| `nightvision_score`    | Modifies night vision range (multiplier on the calculated range).
-| `reaction_score`       | Modifies dodge chance, block chance, melee weakpoint hit chances.
-| `balance_score`        | Modifies thrown attack speed, movement cost and melee attack rolls.
-| `footing_score`        | Modifies movement cost.
-| `movement_speed_score` | Modifies movement cost.
-| `swim_score`           | Modifies swim speed.
+| `lift`                 | Modifies melee attack stamina and move cost, as well as a number of STR checks.  A sum above 0.5 qualifies for wielding two-handed weapons and similar checks.  Arms below 0.1 lift score don't count as working for the purposes of melee combat.
+| `grip`                 | Modifies chance to escape traps, ability to wield two-handed weapons, chance mounts are spooked if approaching enemies, and ability to resist being disarmed.
+| `block`                | The blocking limb is chosen by a roll weighted by eligible limbs' block score, and blocking efficiency is multiplied by the target limb's score.
+| `breathing`            | Modifies stamina recovery speed and shout volume.
+| `vision`               | Modifies ranged dispersion, ranged and melee weakpoint hit chances.
+| `night_vis`            | Modifies night vision range (multiplier on the calculated range).
+| `reaction`             | Modifies dodge chance, block chance, melee weakpoint hit chances.
+| `balance`              | Modifies thrown attack speed, movement cost and melee attack rolls.
+| `footing`              | Modifies movement cost.
+| `move_speed`           | Modifies movement cost.
+| `swim`                 | Modifies swim speed.
+| `crawl`                | Modifies crawling movement speed.
 
 These limb scores are referenced in `"body_part"` within the `"limb_scores"` array. (See [body parts](#body_parts)).
 
@@ -1668,7 +1668,8 @@ Faults can be defined for more specialized damage of an item.
   "type": "fault",
   "id": "fault_gun_chamber_spent", // unique id for the fault
   "name": { "str": "Spent casing in chamber" }, // fault name for display
-  "color": "bad" // color for displaying the fault name, accepts 'bad' (red), 'neutral' (yellow), or 'good' (green)
+  "color": "bad", // color for displaying the fault name, accepts 'bad' (red), 'neutral' (yellow), or 'good' (green)
+  "severity": "minor", // optional inventory/sidebar warning: minor uses light red text, major uses a red background, critical uses a brown background; defaults to none
   "description": "This gun currently...", // fault description
   "item_prefix": "jammed", // optional string, items with this fault will be prefixed with this
   "item_suffix": "no handle", // optional string, items with this fault will be suffixed with this. The string would be encased in parentheses, like `sword (no handle)`
@@ -1678,6 +1679,7 @@ Faults can be defined for more specialized damage of an item.
   "instant_damage": 500,  // default 0. Instantly applies this much damage to the item when the fault is applied. (A "full health" item has 4000 "HP" currently)
   "degradation_mod": 50,  // default 0. Having this fault would add this amount of temporary degradation on the item, resulting in higher chance to trigger faults with "affected_by_degradation": true. Such degradation will be removed when fault is fixed
   "price_modifier": 0.4, // (Optional, double) Defaults to 1 if not specified. A multiplier on the price of an item when this fault is present. Values above 1.0 will increase the item's value.
+  "attack_cost_modifier": 1.2, // (Optional, double) Defaults to 1.0 if not specified. A multiplier on this item's attack time when this fault is present. Values below 1.0 will decrease the attack time.
   "melee_damage_mod": [ { "damage_id": "cut", "add": -5, "multiply": 0.8 } ], // (Optional) alters the melee damage of this type for item, if fault of this type is presented. `damage_id` is mandatory, `add` is 0 by default, `multiply` is 1 by default
   "armor_mod": [ { "damage_id": "cut", "add": -5, "multiply": 0.8 } ], // (Optional) Same as armor_mod, changes the protection value of damage type of the faulted item if it's presented
   "encumbrance_add": 20,  // if armor, item encumbrance will be modified by this amount, in this case +20 encumbrance
@@ -2007,6 +2009,7 @@ The following properties (mandatory, except if noted otherwise) are supported:
     "name": { "male": "Groom", "female": "Bride" },            // String, either a single gender neutral (i.e. "Survivor") or object with members "male" and "female"
     "description": "This is an example profession.",           // In-game description
     "points": 0,                                               // Point cost of profession. Positive values cost points and negative values grant points. Has no effect as of 0.G
+    "starting_trauma": 250,                                    // (optional, integer) A counter for how much trauma the character has been exposed to. Values are clamped to the range [0-1000].
     "starting_cash": 500000,                                   // (optional) Int value for the starting bank balance.
     "npc_background": "BG_survival_story_LAB",                 // (optional) BG_trait_group ID, provides list of background stories. (see BG_trait_groups.json)
 	"chargen_allow_npc": false,                                // (optional) when false, removes this profession as an option for generated NPCs (default: true)
@@ -4430,8 +4433,6 @@ Fields can exist on top of terrain/furniture, and support different intensity le
     "type": "field_type", // this is a field type
     "id": "fd_gum_web", // id of the field
     "immune_mtypes": [ "mon_spider_gum" ], // list of monster immune to this field
-    "legacy_enum_id": -1, // Not used anymore, default -1
-    "legacy_make_rubble": true, // Transform terrain into rubble, was used when rubble was a field, not used now
     "priority": 4, // Fields with higher priority are drawn above another - smoke is drawn above the acid pool, not vice versa
     "intensity_levels":  // The below fields are all tied to the specific intensity unless they got defined in the lower-level one
     [
@@ -4537,6 +4538,7 @@ currnetly used as `"effects"` field in `field_type`, and as `passive_effects` in
     "intensity": 1, // Intensity of the effect to apply
     "body_part": "head", // Bodypart the effect gets applied to, default BP_NULL ("whole body")
     "is_environmental": false, // If true the environmental effect roll is used to determine if the effect gets applied: intensity amount of d3 vs bodypart environment resistance amount of d3 
+    "immune_inside": false, // If true, being inside protects from the effect
     "immune_in_vehicle": false, // If true, *standing* inside a vehicle (like without walls or roof) protects from the effect
     "immune_inside_vehicle": false, // If true, being inside a vehicle protects from the effect
     "immune_outside_vehicle": false, // If true, being *outside* a vehicle protects from the effect,

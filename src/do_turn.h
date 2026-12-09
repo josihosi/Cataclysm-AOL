@@ -365,4 +365,12 @@ bool live_bandit_local_handoff_position_is_motor_addressable(
     const tripoint_abs_ms &position, const tripoint_abs_sm &motor_center,
     int motor_radius_sm );
 
+struct npc_turn_result {
+    // spent no moves for the whole retry budget and was rebooted ("faints")
+    bool spun_out = false;
+};
+
+// one NPC's share of a game turn, exactly as the game loop runs it
+npc_turn_result process_npc_turn( map &m, npc &guy );
+
 #endif // CATA_SRC_DO_TURN_H

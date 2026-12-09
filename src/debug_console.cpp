@@ -106,6 +106,7 @@
 #include "units.h"
 #include "vehicle.h"
 #include "visitable.h"
+#include "vitamin.h"
 #include "vpart_position.h"
 #include "vpart_range.h"
 #include "weather.h"
@@ -2848,6 +2849,31 @@ void render_char_metabolism( Character &ch )
     } );
 }
 
+void render_char_vitamins( Character &ch )
+{
+    if( !ImGui::CollapsingHeader( "Vitamins##p_vitamins" ) ) {
+        return;
+    }
+
+    framed_section( "p_vitamins", "Vitamins", [&]() {
+        std::vector<slider_row> vitamin_rows;
+        for( const std::pair<const vitamin_id, vitamin> &vit : vitamin::all() ) {
+            const vitamin_id id = vit.first;
+            slider_row row;
+            row.label = id.str();
+            row.lo = id->min();
+            row.hi = id->max();
+            row.get = [&] {return ch.vitamin_get( id );};
+            row.set = [&]( int v ) {
+                ch.vitamin_set( id, v );
+            };
+            vitamin_rows.emplace_back( row );
+        }
+
+        scalar_slider_table( "p_vitamins", vitamin_rows, 1 );
+    } );
+}
+
 void render_char_skills( Character &ch, character_edit_state &st )
 {
     if( !ImGui::CollapsingHeader( "Skills##p_skills" ) ) {
@@ -3033,6 +3059,7 @@ void tab_player_view::draw_body( debug_console &host )
     render_char_stats( you );
     render_char_vitals( you );
     render_char_metabolism( you );
+    render_char_vitamins( you );
 
     framed_section( "p_char", "Character", [&]() {
         host.debug_button( debug_menu_index::EDIT_PLAYER );
@@ -3510,6 +3537,7 @@ void tab_creatures_view::draw_body( debug_console &host )
         render_char_stats( *sel_char );
         render_char_vitals( *sel_char );
         render_char_metabolism( *sel_char );
+        render_char_vitamins( *sel_char );
         render_char_skills( *sel_char, char_edit );
         render_char_proficiencies( *sel_char, char_edit );
     }
@@ -3530,14 +3558,14 @@ void tab_creatures_view::draw_body( debug_console &host )
         } else {
             ImGui::TextDisabled( "%s", "(empty hands)" );
         }
-        const std::vector<item_location> all = sel_npc->all_items_loc();
-        ImGui::TextDisabled( "%d carried", static_cast<int>( all.size() ) );
-        for( const item_location &loc : all ) {
-            if( loc ) {
-                ImGui::Bullet();
-                cataimgui::draw_colored_text( loc->tname(), c_white );
-            }
-        }
+        int items_carried = 0;
+        sel_npc->visit_carried( [&items_carried]( const item_location & loc ) {
+            ImGui::Bullet();
+            cataimgui::draw_colored_text( loc->tname(), c_white );
+            items_carried++;
+            return VisitResponse::NEXT;
+        } );
+        ImGui::TextDisabled( "%d carried", items_carried );
     }
 }
 
@@ -3766,8 +3794,8 @@ void tab_items_view::draw_body( debug_console &host )
                 }
             }
             if( target ) {
-                target->visit_items( [&]( const item * it, item * parent ) {
-                    const std::string loc = parent ? parent->tname( 1, false )
+                target->visit_items( [&]( const item_location & it ) {
+                    const std::string loc = it.has_parent() ? it.parent_item()->tname( 1, false )
                                             : std::string( "self" );
                     add( *it, remove_color_tags( loc ) );
                     return VisitResponse::NEXT;
@@ -3791,8 +3819,8 @@ void tab_items_view::draw_body( debug_console &host )
             }
             break;
         case item_source_ref::kind::avatar:
-            you.visit_items( [&]( const item * it, item * parent ) {
-                const std::string loc = parent ? parent->tname( 1, false )
+            you.visit_items( [&]( const item_location & it ) {
+                const std::string loc = it.has_parent() ? it.parent_item()->tname( 1, false )
                                         : std::string( "self" );
                 add( *it, remove_color_tags( loc ) );
                 return VisitResponse::NEXT;

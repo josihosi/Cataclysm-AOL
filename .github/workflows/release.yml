@@ -664,7 +664,9 @@ jobs:
             Write-Host 'msbuild failed; retrying once after a short backoff in case vcpkg download flaked out.'
             Start-Sleep -Seconds 20
           }
-          if( '${{ needs.release.outputs.use_sdl3 }}' -eq 'true' ) {
+          if( '${{ needs.release.outputs.target_ref }}' -eq 'dev' ) {
+            .\build-scripts\windist.ps1
+          } elseif( '${{ needs.release.outputs.use_sdl3 }}' -eq 'true' ) {
             .\build-scripts\windist.ps1 -SDL3
           } else {
             .\build-scripts\windist.ps1

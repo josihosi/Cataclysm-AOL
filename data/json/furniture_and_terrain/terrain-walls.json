@@ -865,6 +865,22 @@
   },
   {
     "type": "terrain",
+    "id": "t_rock_wall_fake",
+    "copy-from": "t_abstract_wall_stone",
+    "name": "stone wall",
+    "looks_like": "t_rock",
+    "description": "A sturdy stone wall.",
+    "bash": {
+      "str_min": 8,
+      "str_max": 30,
+      "sound": "crash!",
+      "sound_fail": "whump!",
+      "ter_set": "t_null",
+      "items": [ { "item": "rock", "count": [ 8, 18 ] } ]
+    }
+  },
+  {
+    "type": "terrain",
     "id": "t_stone_masonry_wall_whitewashed",
     "copy-from": "t_abstract_wall_stone",
     "name": "whitewashed stone masonry wall",
@@ -1961,6 +1977,25 @@
       "ter_set": "t_dirt",
       "ter_set_bashed_from_above": "t_dirt",
       "items": [ { "group": "digging_soil_loam_50L", "count": 20 } ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_solid_sand",
+    "copy-from": "t_abstract_wall_earthen",
+    "name": "solid sand",
+    "description": "A wall of tightly-packed sand.",
+    "extend": { "flags": [ "NATURAL_UNDERGROUND" ] },
+    "delete": { "flags": [ "AUTO_WALL_SYMBOL" ] },
+    "roof": "t_sand",
+    "bash": {
+      "str_min": 100,
+      "str_max": 400,
+      "sound": "wham!",
+      "sound_fail": "whump!",
+      "ter_set": "t_sand",
+      "ter_set_bashed_from_above": "t_sand",
+      "items": [ { "item": "material_sand", "count": [ 4000, 4000 ] } ]
     }
   },
   {
