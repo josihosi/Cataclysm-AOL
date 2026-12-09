@@ -734,9 +734,21 @@ void add_cargo_contents( item_location source, std::vector<item_location> &items
     items.push_back( std::move( source ) );
 }
 
+std::vector<item_location> carried_handoff_sources( Character &carrier )
+{
+    std::vector<item_location> result;
+    if( item_location wielded = carrier.get_wielded_item() ) {
+        add_cargo_contents( std::move( wielded ), result );
+    }
+    for( item_location &root : carrier.top_items_loc() ) {
+        add_cargo_contents( std::move( root ), result );
+    }
+    return result;
+}
+
 std::vector<item_location> handoff_sources( avatar &player )
 {
-    std::vector<item_location> items = player.all_items_loc();
+    std::vector<item_location> items = carried_handoff_sources( player );
     map &here = get_map();
     const tripoint_bub_ms origin = player.pos_bub( here );
     for( const tripoint_bub_ms &tile : closest_points_first( origin, PICKUP_RANGE ) ) {
@@ -870,7 +882,7 @@ int transfer_handoff_goods( avatar &player, item_location &source, npc &speaker,
 
     int moved = 0;
     if( portion.made_of( phase_id::LIQUID ) ) {
-        for( item_location &container : speaker.all_items_loc() ) {
+        for( item_location &container : carried_handoff_sources( speaker ) ) {
             if( container && container->is_watertight_container() ) {
                 speaker.pour_into( container, portion, false, true );
                 if( portion.charges == 0 ) {

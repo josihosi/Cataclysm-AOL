@@ -1103,7 +1103,11 @@ TEST_CASE( "inventory contents selection settles at its real parent and leaves c
         REQUIRE( u.wield( pack ) );
         item_location parent_item = u.get_wielded_item();
         REQUIRE( parent_item );
-        const auto locations = u.all_items_loc();
+        std::vector<item_location> locations;
+        u.visit_carried( [&]( const item_location &entry ) {
+            locations.push_back( entry );
+            return VisitResponse::NEXT;
+        } );
         const auto child = std::find_if( locations.begin(),
         locations.end(), []( const item_location & loc ) {
             return loc && loc->typeId() == itype_id( "rock" );

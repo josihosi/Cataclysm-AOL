@@ -1495,7 +1495,11 @@ TEST_CASE( "inventory selector keeps UID controls bound across common actions",
     REQUIRE( backpack.put_in( bottle, pocket_type::CONTAINER ).success() );
     avatar.wield( backpack );
     REQUIRE( avatar.get_wielded_item()->uid().is_valid() );
-    const std::vector<item_location> live_items = avatar.all_items_loc();
+    std::vector<item_location> live_items;
+    avatar.visit_carried( [&]( const item_location &entry ) {
+        live_items.push_back( entry );
+        return VisitResponse::NEXT;
+    } );
     const auto live_rock = std::find_if( live_items.begin(),
     live_items.end(), []( const item_location & location ) {
         return location && location->typeId() == itype_id( "rock" );
@@ -1591,7 +1595,11 @@ TEST_CASE( "inventory selector keeps UID controls bound across common actions",
         return action.id == "inventory.wield" && action.stable_id == second_rock_id && !action.enabled;
     } ) );
 
-    std::vector<item_location> item_locations = avatar.all_items_loc();
+    std::vector<item_location> item_locations;
+    avatar.visit_carried( [&]( const item_location &entry ) {
+        item_locations.push_back( entry );
+        return VisitResponse::NEXT;
+    } );
     auto rock_location = std::find_if( item_locations.begin(), item_locations.end(),
     [&rock_id]( const item_location & location ) {
         return location && std::to_string( location->uid().get_value() ) == rock_id;

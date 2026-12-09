@@ -65,7 +65,8 @@ std::vector<inspected_item> physical_items( npc &actor )
             }
         }
     };
-    actor.visit_items( [&]( item * value, item * ) {
+    actor.visit_items( [&]( const item_location &loc ) {
+        const item *value = loc.get_item();
         if( std::find( pseudo.begin(), pseudo.end(), value ) == pseudo.end() ) {
             const std::string slot = actor.is_wielding( *value ) ? "wielded" :
                                      actor.is_worn( *value ) ? "worn" : "inventory";

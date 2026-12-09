@@ -218,7 +218,9 @@ std::vector<emitter> collect_item_emitters( const Character &carrier, map &here,
     std::vector<emitter> result;
     const tripoint_bub_ms origin = carrier.pos_bub();
     std::map<const item *, bool> visible;
-    carrier.visit_items( [&result, &carrier, &here, &visible]( item * it, item * parent ) {
+    carrier.visit_items( [&result, &carrier, &here, &visible]( const item_location &loc ) {
+        const item *it = loc.get_item();
+        const item *parent = loc.has_parent() ? loc.parent_item().get_item() : nullptr;
         if( it != nullptr ) {
             bool can_escape = parent == nullptr;
             if( parent != nullptr ) {
@@ -249,8 +251,9 @@ std::vector<emitter> collect_item_emitters( const Character &carrier, map &here,
     // Gun mods live in MOD pockets, which are intentionally excluded from the
     // generic container visitor.  Visit them explicitly so a mounted source
     // is retained while its forwarding gun root is not double-counted.
-    carrier.visit_items( [&result, &carrier, &here]( item * it, item * parent ) {
-        if( it != nullptr && parent == nullptr && it->is_gun() ) {
+    carrier.visit_items( [&result, &carrier, &here]( const item_location &loc ) {
+        const item *it = loc.get_item();
+        if( it != nullptr && !loc.has_parent() && it->is_gun() ) {
             for( const item *mod : it->gunmods() ) {
                 if( mod != nullptr ) {
                     append_container_tree( result, *mod, &carrier,

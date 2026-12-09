@@ -759,13 +759,13 @@ bool npc_trading::complete_robbery_to_stash( npc &robber, Character &payer, vehi
         result.items_you.emplace_back( std::move( location ), quantity );
     };
     const auto pseudo_items = payer.get_pseudo_items();
-    payer.visit_items( [&]( item *goods, item *parent ) {
+    payer.visit_items( [&]( item_location loc ) {
+        item *goods = loc.get_item();
         if( std::find( pseudo_items.begin(), pseudo_items.end(), goods ) != pseudo_items.end() ) {
             return VisitResponse::SKIP;
         }
         if( !goods->is_irremovable() && payer.can_drop( *goods ).success() ) {
-            add( parent ? item_location( item_location( payer, parent ), goods ) :
-                 item_location( payer, goods ) );
+            add( std::move( loc ) );
             return VisitResponse::SKIP;
         }
         return VisitResponse::NEXT;

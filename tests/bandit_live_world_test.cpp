@@ -93,7 +93,6 @@
 #include "npctrade.h"
 #include "item.h"
 #include "item_location.h"
-#include "inventory.h"
 #include "omdata.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
@@ -12185,7 +12184,8 @@ void run_split_scout_return_reload( const bool compare_aftermath )
             json.member( "effects", actor->get_effects() );
             json.member( "item_uids" );
             json.start_array();
-            actor->visit_items( [&]( const item * value, const item * ) {
+            actor->visit_items( [&]( const item_location &entry ) {
+                const item *value = entry.get_item();
                 json.write( value->uid().get_value() );
                 return VisitResponse::NEXT;
             } );
@@ -50471,7 +50471,8 @@ class r055_scene
                 // Resolve each imported body's actual faction without changing
                 // the retained ownership of its carried items.
                 std::vector<std::pair<item *, faction_id>> item_owners;
-                actor->visit_items( [&]( item * value, item * ) {
+                actor->visit_items( [&]( item_location entry ) {
+                    item *value = entry.get_item();
                     item_owners.emplace_back( value, value->get_owner() );
                     return VisitResponse::NEXT;
                 } );
@@ -61205,7 +61206,8 @@ TEST_CASE( "activity demand keeps native semantic ownership through Pay trade su
     int sequence = 0;
     int trade_stage = 0;
     std::string payment_uid;
-    get_avatar().visit_items( [&]( item * value, item * ) {
+    get_avatar().visit_items( [&]( item_location entry ) {
+        item *value = entry.get_item();
         if( value->typeId() == itype_id( "knife_combat" ) ) {
             payment_uid = std::to_string( value->uid().get_value() );
         }
@@ -61534,7 +61536,8 @@ TEST_CASE( "delayed demand and Pay trade inputs retain the owning turn phase",
     // executable; safemode admission is independent of this input-timer test.
     g->set_safe_mode( SAFE_MODE_OFF );
     std::string payment_uid;
-    u.visit_items( [&]( item * it, item * ) {
+    u.visit_items( [&]( item_location entry ) {
+        item *it = entry.get_item();
         if( it->typeId() == itype_id( "knife_combat" ) ) {
             payment_uid = std::to_string( it->uid().get_value() );
         }
@@ -61698,7 +61701,8 @@ TEST_CASE( "delayed demand and Pay trade inputs retain the owning turn phase",
     } ) == 1 );
     const auto count_uid = [&]( const Character & actor ) {
         int count = 0;
-        actor.visit_items( [&]( const item * it, const item * ) {
+        actor.visit_items( [&]( const item_location &entry ) {
+            const item *it = entry.get_item();
             count += std::to_string( it->uid().get_value() ) == payment_uid;
             return VisitResponse::NEXT;
         } );
@@ -66513,7 +66517,8 @@ void r067_stateful_return( const std::string &scenario, bool completed_cannibal 
         // charge count and multiplicity, plus the stable marked cargo identity;
         // this oracle makes no claim that arbitrary item UIDs survive loading.
         std::multiset<std::pair<std::string, int>> items;
-        actor.visit_items( [&]( item * value, item * ) {
+        actor.visit_items( [&]( item_location entry ) {
+            item *value = entry.get_item();
             items.emplace( value->typeId().str() + ":" + value->get_var( "r067_sequence_cargo" ),
                            value->charges );
             return VisitResponse::NEXT;
@@ -66616,8 +66621,8 @@ void r067_stateful_return( const std::string &scenario, bool completed_cannibal 
             demand( observations == completed_observations, "knowledge.completed_observations_preserved" );
         }
         std::map<std::string, int> cargo;
-        const auto count = [&]( item * value, item * ) {
-            const std::string token = value->get_var( "r067_sequence_cargo" );
+        const auto count = [&]( const item &entry ) {
+            const std::string token = entry.get_var( "r067_sequence_cargo" );
             if( !token.empty() ) {
                 ++cargo[token];
             }
@@ -66626,7 +66631,9 @@ void r067_stateful_return( const std::string &scenario, bool completed_cannibal 
         std::set<character_id> persistent_ids;
         for( const auto &actor : overmap_buffer.get_overmap_npcs() ) {
             demand( persistent_ids.insert( actor->getID() ).second, "actors.duplicate_persistent_identity" );
-            actor->visit_items( count );
+            actor->visit_carried( [&]( const item_location &entry ) {
+                return count( *entry );
+            } );
         }
         for( character_id id : ids ) {
             if( dead.count( id ) ) {
@@ -66662,7 +66669,9 @@ void r067_stateful_return( const std::string &scenario, bool completed_cannibal 
         }
         for( const auto &tile : get_map().points_on_zlevel( 0 ) ) {
             for( item &value : get_map().i_at( tile ) ) {
-                value.visit_items( count );
+                value.visit_items( [&]( const item *entry, const item * ) {
+                    return count( *entry );
+                } );
             }
         }
         std::set<tripoint_abs_ms> inspected_death_tiles;
@@ -66676,7 +66685,9 @@ void r067_stateful_return( const std::string &scenario, bool completed_cannibal 
             const auto origin = project_to<coords::ms>( coordinate );
             for( item &value : sm->get_items( point_sm_ms( position.x() - origin.x(),
                                               position.y() - origin.y() ) ) ) {
-                value.visit_items( count );
+                value.visit_items( [&]( const item *entry, const item * ) {
+                    return count( *entry );
+                } );
             }
         }
         for( character_id id : ids ) {
@@ -67396,7 +67407,8 @@ TEST_CASE( "complete save generations reject mixed custody and restore explicitl
     REQUIRE( world_generator->active_world->set_compression_enabled( compressed ) );
     const auto count = []( const Character & actor ) {
         int total = 0;
-        actor.visit_items( [&]( const item * value, const item * ) {
+        actor.visit_items( [&]( const item_location &entry ) {
+            const item *value = entry.get_item();
             total += value->get_var( "r067_save_generation_item" ) == "owned-transfer-one";
             return VisitResponse::NEXT;
         } );
@@ -67431,7 +67443,8 @@ TEST_CASE( "complete save generations reject mixed custody and restore explicitl
             injuries.emplace( part.id().str(), actor.get_hp( part ) );
         }
         std::multiset<std::pair<std::string, int>> items;
-        actor.visit_items( [&]( const item * value, const item * ) {
+        actor.visit_items( [&]( const item_location &entry ) {
+            const item *value = entry.get_item();
             items.emplace( value->typeId().str() + ":" + value->get_var( "r067_save_generation_item" ),
                            value->charges );
             return VisitResponse::NEXT;
@@ -67448,7 +67461,8 @@ TEST_CASE( "complete save generations reject mixed custody and restore explicitl
     }
 
     item *owned = nullptr;
-    scene.actor( carrier.get_value() ).visit_items( [&]( item * value, item * ) {
+    scene.actor( carrier.get_value() ).visit_items( [&]( item_location entry ) {
+        item *value = entry.get_item();
         if( value->get_var( "r067_save_generation_item" ) == "owned-transfer-one" ) {
             owned = value;
             return VisitResponse::ABORT;
@@ -69064,7 +69078,8 @@ void r067_native_retirement_control( const std::string &failure, const std::stri
             CHECK_FALSE( world_generator->active_world->save_exists( save_t::from_save_id( dead_name ) ) );
             CHECK_FALSE( world_generator->active_world->save_exists( save_t::from_save_id( living_name ) ) );
             int possessions = 0;
-            get_avatar().visit_items( [&]( const item * value, const item * ) {
+            get_avatar().visit_items( [&]( const item_location &entry ) {
+                const item *value = entry.get_item();
                 possessions += value->get_var( "r067_retirement" ) == "corpse-one";
                 return VisitResponse::NEXT;
             } );
@@ -69343,7 +69358,8 @@ TEST_CASE( "normal New Game admits an existing failed-save world before consumin
     get_avatar().name = "r067-admission-A";
     const auto count = []( const Character & actor ) {
         int result = 0;
-        actor.visit_items( [&]( const item * i, const item * ) {
+        actor.visit_items( [&]( const item_location &entry ) {
+            const item *i = entry.get_item();
             result += i->get_var( "r067_admission" ) == "one";
             return VisitResponse::NEXT;
         } );
@@ -71034,7 +71050,8 @@ static void check_payment_property_knowledge( bool resident, const std::string &
             voluntary_pickup = true;
             REQUIRE( Pickup::do_pickup( other_targets, other_quantities, false, other_stashed, other_info ) );
             voluntary_pickup = false;
-            you.visit_items( [&]( item * part, item * ) {
+            you.visit_items( [&]( item_location entry ) {
+                item *part = entry.get_item();
                 if( part->typeId() == itype_id( "coin_silver" ) ) {
                     unresolved_uid = part->uid().get_value();
                     part->set_var( "r067_unresolved_property", std::to_string( unresolved_uid ) );
@@ -71077,7 +71094,8 @@ static void check_payment_property_knowledge( bool resident, const std::string &
         REQUIRE( thief_prompts == ( unrelated_property ? 2 : 1 ) );
         REQUIRE( witness->known_property_thefts.size() ==
                  ( reload_pickup && !knows_pickup ? 0 : unrelated_property ? 2 : 1 ) );
-        you.visit_items( [&]( item * part, item * ) {
+        you.visit_items( [&]( item_location entry ) {
+            item *part = entry.get_item();
             if( part->typeId() == itype_id( "coin_gold" ) ) {
                 stolen_coin = item_location( you, part );
             }
@@ -71161,7 +71179,8 @@ static void check_payment_property_knowledge( bool resident, const std::string &
             REQUIRE_FALSE( witness->is_blind() );
             REQUIRE( witness->known_property_thefts.size() == 1 );
             std::vector<item *> coins;
-            you.visit_items( [&]( item * it, item * ) {
+            you.visit_items( [&]( item_location entry ) {
+                item *it = entry.get_item();
                 if( it->typeId() == itype_id( "coin_gold" ) ) {
                     coins.push_back( it );
                     pickup_order.push_back( it->uid().get_value() );
@@ -71204,7 +71223,8 @@ static void check_payment_property_knowledge( bool resident, const std::string &
                 // the fail-before control reaches Pay even when loading loses
                 // their UIDs. Production never uses this fixture ordering.
                 std::vector<item *> loaded;
-                you.visit_items( [&]( item * it, item * ) {
+                you.visit_items( [&]( item_location entry ) {
+                    item *it = entry.get_item();
                     if( it->typeId() == itype_id( "coin_gold" ) ) {
                         loaded.push_back( it );
                     }
@@ -71223,7 +71243,8 @@ static void check_payment_property_knowledge( bool resident, const std::string &
                 CHECK( loaded[0]->stacks_with( *loaded[1] ) );
                 CHECK( loaded[0]->uid() != loaded[1]->uid() );
             } else {
-                you.visit_items( [&]( item * part, item * ) {
+                you.visit_items( [&]( item_location entry ) {
+                    item *part = entry.get_item();
                     if( part->get_var( "r067_permission_subject", "" ) == std::to_string( coin_uid ) ) {
                         CHECK( part->typeId() == itype_id( "coin_gold" ) );
                         CHECK( part->get_owner() == you.get_faction_id() );
@@ -71247,7 +71268,8 @@ static void check_payment_property_knowledge( bool resident, const std::string &
             return;
         }
         int present = 0;
-        you.visit_items( [&]( const item * part, const item * ) {
+        you.visit_items( [&]( const item_location &entry ) {
+            const item *part = entry.get_item();
             if( part->get_var( "r067_unresolved_property", "" ) == std::to_string( unresolved_uid ) ) {
                 ++present;
                 CHECK( part->get_old_owner() == faction_id( "free_merchants" ) );
@@ -71679,7 +71701,8 @@ std::vector<std::pair<const item *, std::string>> r067_native_owned_item_paths( 
             }
         }
     };
-    actor.visit_items( [&]( const item * value, const item * ) {
+    actor.visit_items( [&]( const item_location &entry ) {
+        const item *value = entry.get_item();
         collect( *value, value->typeId().str() );
         return VisitResponse::SKIP;
     } );
@@ -74171,7 +74194,8 @@ TEST_CASE( "loaded physical return settles native body death before carrier rece
             continue;
         }
         int markers = 0;
-        actor->visit_items( [&]( const item * value, const item * ) {
+        actor->visit_items( [&]( const item_location &entry ) {
+            const item *value = entry.get_item();
             markers += value->get_var( "r067_handover_cargo" ) == std::to_string( actor->getID().get_value() );
             return VisitResponse::NEXT;
         } );
@@ -76757,7 +76781,8 @@ class r067_fresh_scout_journey
                 };
                 cooked_consumption_at_setup[id] = get_stats().get_events(
                                                       event_type::character_consumes_item ).count( consumed_food_filter );
-                actor->visit_items( [&]( item * value, item * ) {
+                actor->visit_items( [&]( item_location entry ) {
+                    item *value = entry.get_item();
                     if( value->typeId() == itype_id( "bone_human" ) ) {
                         native_bones.emplace( id, native_cargo_asset{ value->typeId(), "r067_native_bone",
                                               value->uid().get_value(), std::nullopt, std::nullopt, 0, true } );
@@ -77005,7 +77030,8 @@ class r067_fresh_scout_journey
                           << " position=" << actor->pos_abs() << " original_uid=" << asset.original_uid
                           << " serialized_tag=" << ( serialized.find( asset.tag ) != std::string::npos );
                 int matches = 0;
-                actor->visit_items( [&]( const item * value, const item * ) {
+                actor->visit_items( [&]( const item_location &entry ) {
+                    const item *value = entry.get_item();
                     if( value->get_var( asset.tag ) == std::to_string( id.get_value() ) ) {
                         item_location location( *actor, const_cast<item *>( value ) );
                         std::cout << " carried_uid=" << value->uid().get_value()
@@ -77524,7 +77550,8 @@ class r067_fresh_scout_journey
                     REQUIRE( current_items == expected_items );
                 }
                 int tokens = 0;
-                actor->visit_items( [&]( const item * value, const item * ) {
+                actor->visit_items( [&]( const item_location &entry ) {
+                    const item *value = entry.get_item();
                     if( value->get_var( "r067_fresh_cargo" ) == std::to_string( id.get_value() ) ) {
                         REQUIRE( value->uid().get_value() == cargo_uids.at( id ) );
                         ++tokens;
@@ -79391,7 +79418,8 @@ TEST_CASE( "admission fungal chest death survives reload and settles once at its
         CHECK( body.get_part_hp_cur( torso ) == 0 );
         CHECK( body.get_effect_dur( bleed, torso ) == 30_minutes - 1_turns );
         int carried = 0;
-        body.visit_items( [&]( const item *value, const item * ) {
+        body.visit_items( [&]( const item_location &entry ) {
+            const item *value = entry.get_item();
             carried += value->get_var( "deferred_home_death" ) == "fungal_chest";
             return VisitResponse::NEXT;
         } );
@@ -79509,7 +79537,8 @@ static void r067_dispatch_home_death_reload( r067_home_death_setup setup, bool p
     };
     const auto carried_tokens = []( const npc &who ) {
         int count = 0;
-        who.visit_items( [&]( const item *value, const item * ) {
+        who.visit_items( [&]( const item_location &entry ) {
+            const item *value = entry.get_item();
             count += value->get_var( "deferred_home_death" ) == "dispatch";
             return VisitResponse::NEXT;
         } );
@@ -83013,8 +83042,8 @@ void r067_check_native_corpse( const character_id id, const npc &body, const int
             continue;
         }
         int stolen_token = 0;
-        copy->visit_items( [&]( const item * content, const item * ) {
-            stolen_token += content->get_var( "r067_fresh_cargo" ) == std::to_string( id.get_value() );
+        copy->visit_items( [&]( const item_location &entry ) {
+            stolen_token += entry->get_var( "r067_fresh_cargo" ) == std::to_string( id.get_value() );
             return VisitResponse::NEXT;
         } );
         REQUIRE( stolen_token == 0 );
@@ -84702,8 +84731,8 @@ TEST_CASE( "later ordinary dispatch does not inherit the previous journey leases
                 REQUIRE( lease.generation > first_generation );
             }
             int tokens = 0;
-            body->visit_items( [&]( const item * value, const item * ) {
-                tokens += value->get_var( "r067_fresh_cargo" ) == std::to_string( id.get_value() );
+            body->visit_items( [&]( const item_location &entry ) {
+                tokens += entry->get_var( "r067_fresh_cargo" ) == std::to_string( id.get_value() );
                 return VisitResponse::NEXT;
             } );
             REQUIRE( tokens == 1 );
@@ -89339,103 +89368,39 @@ TEST_CASE( "maintained mixed metrics bootstrap has current reloadable owners and
     }
 }
 
-TEST_CASE( "inventory ingestion and JSON reload transfer nested identities without cloning",
+TEST_CASE( "nested inventory detachment and JSON reload preserve existing identities",
            "[inventory_move_persistence]" )
 {
-    const int route = GENERATE( 0, 1, 2, 3 );
-    CAPTURE( route );
-    const auto identities = []( const auto & source ) {
-        std::vector<int64_t> result;
-        source.visit_items( [&]( const item * value, const item * ) {
-            result.push_back( value->uid().get_value() );
-            return VisitResponse::NEXT;
-        } );
-        return result;
-    };
-    const auto nested = []( const char letter ) {
-        item inner( itype_id( "bag_plastic_small" ), calendar::turn );
-        REQUIRE( inner.put_in( item( itype_id( "jerky" ), calendar::turn ),
-                               pocket_type::CONTAINER ).success() );
-        item outer( itype_id( "backpack" ), calendar::turn );
-        REQUIRE( outer.put_in( inner, pocket_type::CONTAINER ).success() );
-        outer.invlet = letter;
-        return outer;
-    };
-    std::vector<item> batch;
-    batch.emplace_back( nested( 'q' ) );
-    batch.emplace_back( nested( 'r' ) );
-    auto expected = identities( batch.front() );
-    const auto second = identities( batch.back() );
-    expected.insert( expected.end(), second.begin(), second.end() );
-    REQUIRE( expected.size() == 6 );
-    REQUIRE( std::set<int64_t>( expected.begin(), expected.end() ).size() == expected.size() );
-    inventory target;
-    const bool stack = route != 1;
-    if( route == 0 ) {
-        for( item &value : batch ) {
-            target.add_item( std::move( value ), true, false, stack );
-        }
-    } else {
-        target.add_items_bulk( std::move( batch ), true, route == 3, stack );
-    }
-    CHECK( identities( target ) == expected );
-    REQUIRE( target.size() == ( stack ? 1u : 2u ) );
-    CHECK( target.const_stack( 0 ).front().invlet == 'q' );
-    if( stack ) {
-        REQUIRE( target.const_stack( 0 ).size() == 2 );
-        CHECK( target.const_stack( 0 ).back().invlet == 'q' );
-    } else {
-        CHECK( target.const_stack( 1 ).front().invlet == 'r' );
-    }
-    std::ostringstream output;
-    JsonOut json( output );
-    target.json_save_items( json );
-    inventory restored;
-    restored.json_load_items( json_loader::from_string( output.str() ).get_array() );
-    CHECK( identities( restored ) == expected );
-    CHECK( identities( target ) == expected );
-    std::ostringstream reserialized;
-    JsonOut restored_json( reserialized );
-    restored.json_save_items( restored_json );
-    if( route == 1 ) {
-        // JSON load intentionally uses ordinary stacking even when its source
-        // was built without it. The second matching item inherits the first
-        // letter; its physical identity and every contained UID still survive.
-        REQUIRE( restored.size() == 1 );
-        REQUIRE( restored.const_stack( 0 ).size() == 2 );
-        CHECK( restored.const_stack( 0 ).back().invlet == 'q' );
-        CHECK( target.const_stack( 1 ).front().invlet == 'r' );
-        inventory stable;
-        stable.json_load_items( json_loader::from_string( reserialized.str() ).get_array() );
-        CHECK( identities( stable ) == expected );
-        std::ostringstream stable_output;
-        JsonOut stable_json( stable_output );
-        stable.json_save_items( stable_json );
-        CHECK( stable_output.str() == reserialized.str() );
-    } else {
-        CHECK( reserialized.str() == output.str() );
-    }
+    clear_avatar();
+    avatar &who = get_avatar();
+    item inner( itype_id( "bag_plastic_small" ), calendar::turn );
+    REQUIRE( inner.put_in( item( itype_id( "jerky" ), calendar::turn ),
+                           pocket_type::CONTAINER ).success() );
+    item outer( itype_id( "backpack" ), calendar::turn );
+    REQUIRE( outer.put_in( inner, pocket_type::CONTAINER ).success() );
+    REQUIRE( who.wear_item( outer, false ) );
+    item_location worn = who.worn.worn_locations( who ).front();
+    REQUIRE( worn );
+    item_location nested( worn, &worn->only_item() );
+    const int64_t nested_uid = nested->uid().get_value();
+    const int64_t jerky_uid = nested->only_item().uid().get_value();
+    item detached = nested.detach();
+    CHECK_FALSE( nested );
+    CHECK( worn->all_items_top( pocket_type::CONTAINER ).empty() );
+    REQUIRE_FALSE( detached.is_null() );
+    CHECK( detached.uid().get_value() == nested_uid );
+    CHECK( detached.only_item().uid().get_value() == jerky_uid );
 
-    // An lvalue is a deliberate new instance, including contained items.
-    // Neither single insertion nor bulk by-value input may steal its identity.
-    item original = nested( 's' );
-    const auto original_ids = identities( original );
-    inventory copied;
-    copied.add_item( original, true, false, false );
-    CHECK( identities( original ) == original_ids );
-    for( const int64_t uid : identities( copied ) ) {
-        CHECK( std::find( original_ids.begin(), original_ids.end(), uid ) == original_ids.end() );
-    }
-    std::vector<item> originals;
-    originals.emplace_back( nested( 't' ) );
-    const auto bulk_original_ids = identities( originals.front() );
-    inventory bulk_copy;
-    bulk_copy.add_items_bulk( originals, true, false, false );
-    CHECK( identities( originals.front() ) == bulk_original_ids );
-    for( const int64_t uid : identities( bulk_copy ) ) {
-        CHECK( std::find( bulk_original_ids.begin(), bulk_original_ids.end(), uid ) ==
-               bulk_original_ids.end() );
-    }
+    std::ostringstream saved;
+    JsonOut json( saved );
+    detached.serialize( json );
+    item restored;
+    restored.deserialize( json_loader::from_string( saved.str() ) );
+    CHECK( restored.uid().get_value() == nested_uid );
+    CHECK( restored.only_item().uid().get_value() == jerky_uid );
+    const item independent_copy = detached;
+    CHECK( independent_copy.uid().get_value() != nested_uid );
+    CHECK( independent_copy.only_item().uid().get_value() != jerky_uid );
 }
 
 TEST_CASE( "saved mixed ledger public NPC ownership reads conserve the decision state",
@@ -89534,34 +89499,18 @@ TEST_CASE( "saved mixed ledger public NPC ownership reads conserve the decision 
     CHECK( engine_after.str() == engine_before.str() );
 }
 
-TEST_CASE( "inventory move fix preserves charge merging and the surviving identity",
+TEST_CASE( "native charge merge preserves the receiving identity",
            "[inventory_move_persistence]" )
 {
-    const bool bulk = GENERATE( false, true );
-    const bool keep_letter = GENERATE( false, true );
-    CAPTURE( bulk, keep_letter );
-    std::vector<item> batch;
-    batch.emplace_back( itype_id( "9mm" ), calendar::turn, 10 );
-    batch.emplace_back( itype_id( "9mm" ), calendar::turn, 20 );
-    batch.front().invlet = 'q';
-    batch.back().invlet = 'r';
-    const auto survivor = batch.front().uid().get_value();
-    inventory target;
-    if( bulk ) {
-        target.add_items_bulk( std::move( batch ), keep_letter, false );
-    } else {
-        for( item &value : batch ) {
-            target.add_item( std::move( value ), keep_letter, false );
-        }
-    }
-    REQUIRE( target.size() == 1 );
-    REQUIRE( target.const_stack( 0 ).size() == 1 );
-    const item &merged = target.const_stack( 0 ).front();
-    CHECK( merged.uid().get_value() == survivor );
-    CHECK( merged.charges == 30 );
-    if( keep_letter ) {
-        CHECK( merged.invlet == 'q' );
-    }
+    item first( itype_id( "9mm" ), calendar::turn, 10 );
+    item added( itype_id( "9mm" ), calendar::turn, 20 );
+    first.invlet = 'q';
+    added.invlet = 'r';
+    const auto survivor = first.uid().get_value();
+    REQUIRE( first.merge_charges( added ) );
+    CHECK( first.uid().get_value() == survivor );
+    CHECK( first.charges == 30 );
+    CHECK( first.invlet == 'q' );
 }
 
 TEST_CASE( "typed NPC creation initializes heart rate and legacy loads do not reroll bodies",
@@ -89581,7 +89530,8 @@ TEST_CASE( "typed NPC creation initializes heart rate and legacy loads do not re
     // values, including ones outside that starting interval, are never rerolled.
     actor.avg_nat_bpm = 53;
     std::vector<int64_t> item_ids;
-    actor.visit_items( [&]( const item *value, const item * ) {
+    actor.visit_items( [&]( const item_location &entry ) {
+        const item *value = entry.get_item();
         item_ids.push_back( value->uid().get_value() );
         return VisitResponse::NEXT;
     } );
@@ -89625,7 +89575,8 @@ TEST_CASE( "typed NPC creation initializes heart rate and legacy loads do not re
         CHECK( restored.avg_nat_bpm == ( legacy ? 80 : 53 ) );
         CHECK( restored.getID() == id );
         std::vector<int64_t> loaded_ids;
-        restored.visit_items( [&]( const item *value, const item * ) {
+        restored.visit_items( [&]( const item_location &entry ) {
+            const item *value = entry.get_item();
             loaded_ids.push_back( value->uid().get_value() );
             return VisitResponse::NEXT;
         } );
@@ -89742,7 +89693,8 @@ TEST_CASE( "maintained mixed metrics world earns native travel and survives actu
                     json.member( "last_updated", to_turn<int>( actor->get_last_updated() ) );
                     json.member( "items" );
                     json.start_array();
-                    actor->visit_items( [&]( const item * value, const item * ) {
+                    actor->visit_items( [&]( const item_location &entry ) {
+                        const item *value = entry.get_item();
                         json.start_object();
                         json.member( "uid", value->uid().get_value() );
                         json.member( "type", value->typeId().str() );
@@ -89878,7 +89830,8 @@ TEST_CASE( "maintained mixed metrics world earns native travel and survives actu
         for( int id = 2; id <= last_body_id; ++id ) {
             const auto actor = overmap_buffer.find_npc( character_id( id ) );
             REQUIRE( actor );
-            actor->visit_items( [&]( const item * value, const item * ) {
+            actor->visit_items( [&]( const item_location &entry ) {
+                const item *value = entry.get_item();
                 const int64_t uid = value->uid().get_value();
                 REQUIRE( uid > 0 );
                 const bool inserted = existing_items.insert( uid ).second;
@@ -90023,7 +89976,8 @@ TEST_CASE( "maintained mixed metrics world earns native travel and survives actu
         std::map<character_id, std::vector<int64_t>> item_ids;
         for( const auto &[id, initial] : sampled_item_ids ) {
             const character_id actor_id = id;
-            overmap_buffer.find_npc( actor_id )->visit_items( [&]( const item * value, const item * ) {
+            overmap_buffer.find_npc( actor_id )->visit_items( [&]( const item_location &entry ) {
+                const item *value = entry.get_item();
                 item_ids[actor_id].push_back( value->uid().get_value() );
                 return VisitResponse::NEXT;
             } );
@@ -90040,7 +89994,8 @@ TEST_CASE( "maintained mixed metrics world earns native travel and survives actu
             const auto actor = overmap_buffer.find_npc( id );
             REQUIRE( actor );
             std::vector<int64_t> actual;
-            actor->visit_items( [&]( const item * value, const item * ) {
+            actor->visit_items( [&]( const item_location &entry ) {
+                const item *value = entry.get_item();
                 actual.push_back( value->uid().get_value() );
                 return VisitResponse::NEXT;
             } );
@@ -90315,7 +90270,8 @@ TEST_CASE( "maintained mixed metrics world earns native travel and survives actu
     std::map<character_id, std::vector<int64_t>> before_save_items;
     for( const auto &[id, initial_items] : sampled_item_ids ) {
         const character_id actor_id = id;
-        overmap_buffer.find_npc( id )->visit_items( [&]( const item * value, const item * ) {
+        overmap_buffer.find_npc( id )->visit_items( [&]( const item_location &entry ) {
+            const item *value = entry.get_item();
             before_save_items[actor_id].push_back( value->uid().get_value() );
             return VisitResponse::NEXT;
         } );
@@ -90334,7 +90290,8 @@ TEST_CASE( "maintained mixed metrics world earns native travel and survives actu
             const auto actor = overmap_buffer.find_npc( id );
             REQUIRE( actor );
             std::vector<int64_t> restored_items;
-            actor->visit_items( [&]( const item * value, const item * ) {
+            actor->visit_items( [&]( const item_location &entry ) {
+                const item *value = entry.get_item();
                 restored_items.push_back( value->uid().get_value() );
                 return VisitResponse::NEXT;
             } );

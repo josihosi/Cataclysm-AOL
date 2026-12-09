@@ -677,7 +677,7 @@ EM_ASYNC_JS( void, mount_idbfs, (), {
 
 namespace
 {
-void initialize_runtime()
+bool initialize_runtime()
 {
     cata::init_allocator();
 
@@ -687,7 +687,7 @@ void initialize_runtime()
         prevent_semantic_wake_descriptor_inheritance();
     } catch( const std::exception &err ) {
         std::cerr << "Error adopting native wake descriptors: " << err.what() << std::endl;
-        return 1;
+        return false;
     }
 
     ordered_static_globals();
@@ -696,6 +696,7 @@ void initialize_runtime()
 #if defined(FLATBUFFERS_LOCALE_INDEPENDENT) && (FLATBUFFERS_LOCALE_INDEPENDENT > 0)
     flatbuffers::ClassicLocale::Get();
 #endif
+    return true;
 }
 
 void initialize_platform_output()
@@ -940,19 +941,6 @@ void run_game_loop( cli_opts &cli )
 {
     main_menu::queued_world_to_load = std::move( cli.world );
 
-    if( !cli.harness_world_name.empty() ) {
-        std::string error;
-        const std::optional<harness_world_options> harness = parse_harness_world_options(
-                    cli.harness_world_name, cli.harness_raw_seed, &error, cli.harness_scenario_id );
-        if( !harness || !main_menu::create_harness_world( *harness ) ) {
-            DebugLog( D_ERROR, DC_ALL ) << "harness_new_world failed: "
-                                        << ( error.empty() ? "world creation or save failed" : error )
-                                        << std::endl;
-            return 1;
-        }
-        return 0;
-    }
-
     while( true ) {
         main_menu menu;
         if( !menu.opening_screen() ) {
@@ -981,7 +969,9 @@ int main( int argc, const char *argv[] )
 {
 #endif
 
-    initialize_runtime();
+    if( !initialize_runtime() ) {
+        return 1;
+    }
 
 #if defined(EMSCRIPTEN)
     mount_idbfs();
@@ -1029,6 +1019,19 @@ int main( int argc, const char *argv[] )
 
     select_initial_language();
     replay_buffered_debugmsg_prompts();
+
+    if( !cli.harness_world_name.empty() ) {
+        std::string error;
+        const std::optional<harness_world_options> harness = parse_harness_world_options(
+                    cli.harness_world_name, cli.harness_raw_seed, &error, cli.harness_scenario_id );
+        if( !harness || !main_menu::create_harness_world( *harness ) ) {
+            DebugLog( D_ERROR, DC_ALL ) << "harness_new_world failed: "
+                                        << ( error.empty() ? "world creation or save failed" : error )
+                                        << std::endl;
+            return 1;
+        }
+        return 0;
+    }
 
     run_game_loop( cli );
 

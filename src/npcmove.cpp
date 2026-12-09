@@ -4089,6 +4089,9 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                     }
                 }
             }
+            if( new_goal == "go_to_sleep" && has_active_operation_duty() ) {
+                new_goal = "idle";
+            }
             // adopted on every path, including a completion or interrupt this turn
             adopt_goal( new_goal );
 
@@ -4157,9 +4160,6 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                     }
                 }
             } else if( is_executor_goal( new_goal ) ) {
-                if( new_goal == "go_to_sleep" && has_active_operation_duty() ) {
-                    new_goal = "idle";
-                }
                 if( new_goal == "go_to_sleep" ) {
                     suspend_task_for_rest();
                 }

@@ -286,7 +286,8 @@ TEST_CASE( "native trade Auto Balance uses highlighted physical coin group",
     CHECK( stage == 5 );
     CHECK( you.amount_of( itype_id( "coin_gold" ) ) == ( commit ? 133 : 300 ) );
     int received = 0;
-    trader.visit_items( [&]( const item * it, const item * ) {
+    trader.visit_items( [&]( const item_location &entry ) {
+        const item *it = entry.get_item();
         if( it->typeId() == itype_id( "coin_gold" ) ) {
             ++received;
         }

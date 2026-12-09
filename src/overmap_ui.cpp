@@ -613,7 +613,7 @@ static bool ecology_region_contains( const ecology_debug::query_region &region,
 static tripoint_abs_omt ecology_effective_query_center(
     const overmap_ui::overmap_draw_data_t &data )
 {
-    if( data.fast_traveling ) {
+    if( data.overmap_only_auto_travel ) {
 #if defined(TILES)
         if( use_tiles && use_tiles_overmap ) {
             return get_avatar().pos_abs_omt();
@@ -925,7 +925,7 @@ std::string overmap_ui::ecology_observer_monitor_json()
 static void refresh_ecology_view( overmap_ui::overmap_draw_data_t &data )
 {
     avatar &player_character = get_avatar();
-    const bool enabled = data.ecology_observer_controls && !data.fast_traveling &&
+    const bool enabled = data.ecology_observer_controls && !data.overmap_only_auto_travel &&
                          player_character.has_trait( trait_DEBUG_CLAIRVOYANCE );
     data.ecology_enabled = enabled;
     if( !enabled ) {
@@ -962,7 +962,7 @@ static void refresh_ecology_view( overmap_ui::overmap_draw_data_t &data )
         data.ecology_view = query_live_ecology( request );
         overmap_ui::reconcile_ecology_selection( data );
     }
-    if( data.ecology_selected_id.empty() && !data.fast_traveling ) {
+    if( data.ecology_selected_id.empty() && !data.overmap_only_auto_travel ) {
         const ecology_debug::entity_marker *at_cursor = overmap_ui::ecology_marker_at(
                     data, data.cursor_pos );
         if( at_cursor != nullptr ) {
@@ -1137,10 +1137,9 @@ void overmap_sidebar::draw_tile_info()
 void overmap_sidebar::draw_settings_info()
 {
     print_hint( "TOGGLE_FAST_SCROLL", uistate.overmap_fast_scroll ? c_pink : c_magenta );
-    if( ictxt.is_registered_action( "TOGGLE_FAST_TRAVEL" ) ) {
-        print_hint( "TOGGLE_FAST_TRAVEL", uistate.overmap_fast_travel ? c_pink : c_magenta );
+    if( ictxt.is_registered_action( "TOGGLE_OVERMAP_ONLY_TRAVEL" ) ) {
+        print_hint( "TOGGLE_OVERMAP_ONLY_TRAVEL", uistate.overmap_only_auto_travel ? c_pink : c_magenta );
     }
-    print_hint( "TOGGLE_OVERMAP_ONLY_TRAVEL", uistate.overmap_only_auto_travel ? c_pink : c_magenta );
 }
 
 void overmap_sidebar::draw_quick_reference()
@@ -2122,10 +2121,6 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
 
             const om_vision_level vision = has_debug_vision ? om_vision_level::full :
                                            om_debug::displayed_terrain_vision( player_character, omp );
-            if( vision != om_vision_level::unseen ) {
-                // Only load terrain if we can actually see it
-                cur_ter = overmap_buffer.ter( omp );
-            }
 
             oter_display_args oter_args( vision );
             std::tie( ter_sym, ter_color ) = oter_symbol_and_color( omp, oter_args, oter_opts, &lru_cache );
@@ -3579,7 +3574,7 @@ static tripoint_abs_omt display( bool browse_only = false )
         ictxt.register_action( "SEARCH" );
         ictxt.register_action( "LIST_NOTES" );
         ictxt.register_action( "CREATE_POINT_OF_INTEREST" );
-        ictxt.register_action( "TOGGLE_FAST_TRAVEL" );
+        ictxt.register_action( "TOGGLE_OVERMAP_ONLY_TRAVEL" );
         ictxt.register_action( "MISSIONS" );
     }
     ictxt.register_action( "TOGGLE_MAP_NOTES" );
@@ -4054,7 +4049,7 @@ static tripoint_abs_omt display( bool browse_only = false )
             uistate.overmap_fast_scroll = !uistate.overmap_fast_scroll;
         } else if( action == "TOGGLE_FOREST_TRAILS" ) {
             uistate.overmap_show_forest_trails = !uistate.overmap_show_forest_trails;
-        } else if( action == "TOGGLE_FAST_TRAVEL" ) {
+        } else if( action == "TOGGLE_OVERMAP_ONLY_TRAVEL" ) {
             uistate.overmap_only_auto_travel = !uistate.overmap_only_auto_travel;
         } else if( action == "SEARCH" ) {
             if( !search( *ui, curs, orig ) ) {
@@ -4105,7 +4100,7 @@ static tripoint_abs_omt display( bool browse_only = false )
     } else {
         data.overmap_only_auto_travel = true;
     }
-    if( data.ecology_observer_controls && !data.fast_traveling ) {
+    if( data.ecology_observer_controls && !data.overmap_only_auto_travel ) {
         overmap_ui::remember_ecology_observer_controls( data );
     }
     if( overmap_buffer.distance_limit( g->overmap_data.distance, g->overmap_data.origin_pos, ret ) ) {
