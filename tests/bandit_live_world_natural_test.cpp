@@ -68,6 +68,7 @@
 #include "talker.h"
 #include "vehicle.h"
 #include "vpart_position.h"
+#include "weather.h"
 #include "worldfactory.h"
 
 static const string_id<npc_template> npc_template_test_talker( "test_talker" );
@@ -2960,10 +2961,13 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
     }
     CHECK( found_exact_cargo );
 
-    // Keep hunger from taking precedence over the new travel order.
+    // Prove ordinary paid departure independently of urgent native needs.
+    // NPCs at risk of freezing can legitimately delay to recover warmth.
     speaker->set_hunger( 0 );
     speaker->set_stored_kcal( speaker->get_healthy_kcal() );
     speaker->set_thirst( 0 );
+    speaker->set_all_parts_temp_conv( BODYTEMP_NORM );
+    speaker->set_all_parts_temp_cur( BODYTEMP_NORM );
     const tripoint_abs_ms before_departure = speaker->pos_abs();
     speaker->set_moves( to_moves<int>( 1_seconds ) );
     speaker->move();
