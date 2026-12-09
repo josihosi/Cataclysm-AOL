@@ -40,6 +40,7 @@
 #include "translations.h"
 #include "try_parse_integer.h"
 #include "ui_manager.h"
+#include "uilist.h"
 #include "worldfactory.h"
 
 #if defined(__ANDROID__)
@@ -3071,9 +3072,20 @@ namespace
 {
 bool show_llm_page_on_open = false;
 const std::string llm_test_runner_row = "llm_test_runner";
+const std::string chatgpt_sign_in_row = "llm_chatgpt_sign_in";
+const std::string chatgpt_model_row = "llm_chatgpt_model";
+const std::string chatgpt_sign_out_row = "llm_chatgpt_sign_out";
+
+bool is_chatgpt_setup_row( const std::string &name )
+{
+    return name == chatgpt_sign_in_row || name == chatgpt_model_row || name == chatgpt_sign_out_row;
+}
 
 bool llm_option_visible( const std::string &name, const std::string &backend )
 {
+    if( is_chatgpt_setup_row( name ) ) {
+        return backend == "chatgpt";
+    }
     if( name.rfind( "LLM_INTENT_API_", 0 ) == 0 ) {
         return backend == "api";
     }
@@ -3102,8 +3114,21 @@ void options_manager::add_options_llm()
     to_translation( "Choose where NPC dialogue is generated." ), {
         { "api", to_translation( "API via any-llm" ) },
         { "ollama", to_translation( "Ollama" ) },
-        { "openvino", to_translation( "OpenVINO" ) }
+        { "openvino", to_translation( "OpenVINO" ) },
+        { "chatgpt", to_translation( "Sign in with ChatGPT" ) }
     }, "ollama" );
+
+    add_option_group( "llm", Group( chatgpt_sign_in_row, to_translation( "Sign in" ),
+        to_translation( "Press Enter to open your browser. To use your ChatGPT plan for in-game dialogue, grant permission there." ) ),
+    []( const std::string & ) {} );
+    add_option_group( "llm", Group( chatgpt_model_row, to_translation( "ChatGPT model" ),
+        to_translation( "Press Enter to choose from the models available to your signed-in account." ) ),
+    []( const std::string & ) {} );
+    add_option_group( "llm", Group( chatgpt_sign_out_row, to_translation( "Sign out" ),
+        to_translation( "Press Enter to remove this game's local ChatGPT sign-in." ) ),
+    []( const std::string & ) {} );
+    add( "LLM_INTENT_CHATGPT_MODEL", "llm", translation(), translation(), "", 128,
+         COPT_ALWAYS_HIDE );
 
     add_option_group( "llm", Group( llm_test_runner_row, to_translation( "Test runner" ),
         to_translation( "Press Enter to save these options and send a short test request to the selected backend." ) ),
@@ -3727,6 +3752,10 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
         // Start collapsed
         groups_state.emplace( g.id_, false );
     }
+    const auto group_visible = [&]( const PageItem &it ) {
+        return !is_chatgpt_setup_row( it.data ) ||
+               OPTIONS.at( "LLM_INTENT_BACKEND" ).getValue() == "chatgpt";
+    };
     const auto option_visible = [&]( const PageItem &it ) {
         return groups_state[it.group] && !get_options().get_option( it.data ).is_hidden() &&
                ( iCurrentPage != llm_page || llm_option_visible( it.data,
@@ -3734,6 +3763,12 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
     };
     llm_intent::runner_check_status runner_status;
     bool runner_save_failed = false;
+    bool chatgpt_open_picker = false;
+    std::string chatgpt_detail;
+    std::string chatgpt_account_label;
+    std::string chatgpt_active_row;
+    std::vector<llm_intent::chatgpt_model> chatgpt_models;
+
 
     input_context ctxt( "OPTIONS" );
     ctxt.register_cardinal();
@@ -3845,7 +3880,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
             switch( it.type )
             {
                 case ItemType::GroupHeader:
-                    return true;
+                    return group_visible( it );
                 case ItemType::BlankLine:
                     return groups_state[it.group];
                 case ItemType::Option:
@@ -3874,6 +3909,24 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                     return { string_col( name, c_white ), string_col() };
                 }
                 case ItemType::GroupHeader: {
+                    if( is_chatgpt_setup_row( it.data ) ) {
+                        std::string value = _( "Press Enter" );
+                        if( it.data == chatgpt_active_row && llm_intent::chatgpt_setup_busy() ) {
+                            value = it.data == chatgpt_sign_in_row ?
+                                    _( "Check your browser" ) : _( "Checking…" );
+                        } else if( it.data == chatgpt_sign_in_row && !chatgpt_account_label.empty() ) {
+                            value = chatgpt_account_label;
+                        } else if( it.data == chatgpt_model_row ) {
+                            const std::string slug = OPTIONS.at( "LLM_INTENT_CHATGPT_MODEL" ).getValue();
+                            if( !slug.empty() ) {
+                                const auto model = std::find_if( chatgpt_models.begin(), chatgpt_models.end(),
+                                [&]( const llm_intent::chatgpt_model & entry ) { return entry.slug == slug; } );
+                                value = model == chatgpt_models.end() ? slug : model->display_name;
+                            }
+                        }
+                        return { string_col( find_group( it.group ).name_.translated(), c_white ),
+                                 string_col( value, is_selected ? hilite( c_light_gray ) : c_light_gray ) };
+                    }
                     if( it.data == llm_test_runner_row ) {
                         using llm_intent::runner_check_state;
                         const auto state = runner_status.state;
@@ -4015,6 +4068,9 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 tooltip += "\n" + runner_status.detail;
             }
         }
+        if( curr_item.data == chatgpt_active_row && !chatgpt_detail.empty() ) {
+            tooltip += "\n" + chatgpt_detail;
+        }
         fold_and_print( w_options_tooltip, point::zero, iMinScreenWidth - 2, c_white, tooltip );
 
         if( ingame && iCurrentPage == iWorldOptPage ) {
@@ -4028,6 +4084,55 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
     } );
 
     while( true ) {
+        if( auto result = llm_intent::poll_chatgpt_setup() ) {
+            using llm_intent::chatgpt_setup_action;
+            if( OPTIONS.at( "LLM_INTENT_BACKEND" ).getValue() == "chatgpt" ) {
+                cOpt &model = OPTIONS.at( "LLM_INTENT_CHATGPT_MODEL" );
+                chatgpt_detail = result->detail;
+                if( result->ok ) {
+                    if( result->action == chatgpt_setup_action::sign_out ) {
+                        chatgpt_models.clear();
+                        chatgpt_account_label.clear();
+                        model.setValue( std::string() );
+                        if( chatgpt_detail.empty() ) {
+                            chatgpt_detail = _( "Signed out." );
+                        }
+                    } else {
+                        chatgpt_models = std::move( result->models );
+                        chatgpt_account_label = std::move( result->account_label );
+                        const auto has_model = [&]( const std::string & slug ) {
+                            return std::any_of( chatgpt_models.begin(), chatgpt_models.end(),
+                            [&]( const llm_intent::chatgpt_model & entry ) { return entry.slug == slug; } );
+                        };
+                        if( !has_model( model.getValue() ) ) {
+                            model.setValue( has_model( "gpt-6-luna" ) ? "gpt-6-luna" : "" );
+                        }
+                        chatgpt_detail = chatgpt_models.empty() ?
+                                         _( "Your ChatGPT account returned no selectable models." ) :
+                                         _( "Model list is ready." );
+                        if( chatgpt_open_picker && iCurrentPage == llm_page &&
+                            pages_[iCurrentPage].items_[iCurrentLine].data == chatgpt_model_row &&
+                            !chatgpt_models.empty() ) {
+                            uilist picker;
+                            picker.title = _( "Choose a ChatGPT model" );
+                            for( size_t i = 0; i < chatgpt_models.size(); ++i ) {
+                                picker.addentry( static_cast<int>( i ), true, MENU_AUTOASSIGN,
+                                                 chatgpt_models[i].display_name );
+                                if( chatgpt_models[i].slug == model.getValue() ) {
+                                    picker.selected = static_cast<int>( i );
+                                }
+                            }
+                            picker.query();
+                            if( picker.ret >= 0 && static_cast<size_t>( picker.ret ) < chatgpt_models.size() ) {
+                                model.setValue( chatgpt_models[picker.ret].slug );
+                            }
+                        }
+                    }
+                    llm_intent::invalidate_runner_check();
+                }
+            }
+            chatgpt_open_picker = false;
+        }
         ui_manager::redraw();
 
         recalc_startpos = false;
@@ -4039,7 +4144,8 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 ACTIVE_WORLD_OPTIONS : OPTIONS;
 
         std::string action = iCurrentPage == llm_page &&
-                             runner_status.state == llm_intent::runner_check_state::checking ?
+                             ( runner_status.state == llm_intent::runner_check_state::checking ||
+                               llm_intent::chatgpt_setup_busy() ) ?
                              ctxt.handle_input( 100 ) : ctxt.handle_input();
 
         if( world_options_only && ( action == "NEXT_TAB" || action == "PREV_TAB" || action == "QUIT" ) ) {
@@ -4101,7 +4207,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 case ItemType::BlankLine:
                     return false;
                 case ItemType::GroupHeader:
-                    return true;
+                    return group_visible( curr_item );
                 case ItemType::Option:
                     return option_visible( curr_item );
                 default:
@@ -4231,8 +4337,25 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                     break;
                 }
                 case ItemType::GroupHeader: {
+                    if( is_chatgpt_setup_row( curr_item.data ) ) {
+                        if( action == "CONFIRM" && !llm_intent::chatgpt_setup_busy() &&
+                            runner_status.state != llm_intent::runner_check_state::checking ) {
+                            using llm_intent::chatgpt_setup_action;
+                            const auto setup_action = curr_item.data == chatgpt_sign_in_row ?
+                                                      chatgpt_setup_action::sign_in :
+                                                      curr_item.data == chatgpt_sign_out_row ?
+                                                      chatgpt_setup_action::sign_out : chatgpt_setup_action::list_models;
+                            if( llm_intent::begin_chatgpt_setup( setup_action ) ) {
+                                chatgpt_active_row = curr_item.data;
+                                chatgpt_detail.clear();
+                                chatgpt_open_picker = setup_action == chatgpt_setup_action::list_models;
+                            }
+                        }
+                        break;
+                    }
                     if( curr_item.data == llm_test_runner_row ) {
-                        if( action == "CONFIRM" ) {
+                        if( action == "CONFIRM" && ( OPTIONS.at( "LLM_INTENT_BACKEND" ).getValue() != "chatgpt" ||
+                                                     !llm_intent::chatgpt_setup_busy() ) ) {
                             runner_save_failed = !save();
                             if( !runner_save_failed ) {
                                 options_saved_by_test = OPTIONS;
@@ -4254,6 +4377,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                     cata_fatal( "invalid ItemType" );
             }
         } else if( action == "QUIT" ) {
+            llm_intent::cancel_chatgpt_setup();
             break;
         }
     }
@@ -4428,7 +4552,7 @@ void options_manager::deserialize( const JsonArray &ja )
             continue;
         }
         if( name == "LLM_INTENT_BACKEND" ) {
-            explicit_backend = value == "api" || value == "ollama" || value == "openvino";
+            explicit_backend = value == "api" || value == "ollama" || value == "openvino" || value == "chatgpt";
         }
 
         add_retry( name, value );

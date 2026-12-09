@@ -336,6 +336,8 @@ struct runner_config {
     std::string api_key_env;
     std::string api_provider;
     std::string api_model;
+    std::string chatgpt_profile;
+    std::string chatgpt_model;
     std::string ollama_url;
     std::string ollama_model;
     bool force_npu = false;
@@ -351,6 +353,8 @@ struct runner_config {
                api_key_env == other.api_key_env &&
                api_provider == other.api_provider &&
                api_model == other.api_model &&
+               chatgpt_profile == other.chatgpt_profile &&
+               chatgpt_model == other.chatgpt_model &&
                ollama_url == other.ollama_url &&
                ollama_model == other.ollama_model &&
                force_npu == other.force_npu &&
@@ -3079,6 +3083,12 @@ bool should_attempt_parse( const std::string &line )
         cfg.api_provider = "openai";
     }
     cfg.api_model = get_option<std::string>( "LLM_INTENT_API_MODEL" );
+    if( cfg.backend == "chatgpt" ) {
+        cfg.chatgpt_profile = std::filesystem::absolute(
+                                  std::filesystem::u8path( PATH_INFO::user_dir() ) /
+                                  "chatgpt-sign-in" ).u8string();
+        cfg.chatgpt_model = get_option<std::string>( "LLM_INTENT_CHATGPT_MODEL" );
+    }
     cfg.ollama_url = get_option<std::string>( "LLM_INTENT_OLLAMA_URL" );
     cfg.ollama_model = get_option<std::string>( "LLM_INTENT_OLLAMA_MODEL" );
 
@@ -3142,7 +3152,8 @@ class llm_intent_runner_process
 
         bool send_request( const llm_intent_request &request, std::string &response_line,
                            std::string &error,
-                           std::chrono::milliseconds timeout, bool startup_grace_allowed = true ) {
+                           std::chrono::milliseconds timeout, bool startup_grace_allowed = true,
+                           const std::atomic<bool> *cancelled = nullptr ) {
             std::string payload = request_to_json( request );
             payload.push_back( '\n' );
             if( !write_all( payload, error ) ) {
@@ -3155,7 +3166,8 @@ class llm_intent_runner_process
                     effective_timeout = startup_grace;
                 }
             }
-            const bool ok = read_response_for_request( request, response_line, effective_timeout, error );
+            const bool ok = read_response_for_request( request, response_line, effective_timeout, error,
+                            cancelled );
             if( ok ) {
                 warm = true;
             }
@@ -3188,7 +3200,8 @@ class llm_intent_runner_process
             const std::string backend = lower_copy( config.backend );
             const bool use_api_mode = config.use_api || backend == "api";
             const bool use_ollama_mode = backend == "ollama";
-            const bool needs_model = !use_api_mode && !use_ollama_mode;
+            const bool use_chatgpt_mode = backend == "chatgpt";
+            const bool needs_model = !use_api_mode && !use_ollama_mode && !use_chatgpt_mode;
 
             if( config.python_path.empty() || config.runner_path.empty() ||
                 ( config.model_dir.empty() && needs_model ) ) {
@@ -3204,8 +3217,8 @@ class llm_intent_runner_process
             std::filesystem::create_directories( central_llm_config_dir_path(), mkdir_ec );
 
             std::vector<std::string> args;
-            args.push_back( python_path.string() );
-            args.push_back( runner_path.string() );
+            args.push_back( use_chatgpt_mode ? python_path.u8string() : python_path.string() );
+            args.push_back( use_chatgpt_mode ? runner_path.u8string() : runner_path.string() );
             if( !backend.empty() ) {
                 args.push_back( "--backend" );
                 args.push_back( backend );
@@ -3219,6 +3232,13 @@ class llm_intent_runner_process
                 if( !config.api_key_env.empty() ) {
                     args.push_back( "--api-key-env" );
                     args.push_back( config.api_key_env );
+                }
+            } else if( use_chatgpt_mode ) {
+                args.push_back( "--chatgpt-profile" );
+                args.push_back( config.chatgpt_profile );
+                if( !config.chatgpt_model.empty() ) {
+                    args.push_back( "--chatgpt-model" );
+                    args.push_back( config.chatgpt_model );
                 }
             } else if( use_ollama_mode ) {
                 args.push_back( "--ollama-url" );
@@ -3282,31 +3302,28 @@ class llm_intent_runner_process
                 return false;
             }
 
-            STARTUPINFOA si;
-            ZeroMemory( &si, sizeof( si ) );
-            si.cb = sizeof( si );
-            si.dwFlags = STARTF_USESTDHANDLES;
-            si.hStdOutput = stdout_write;
-            si.hStdError = stdout_write;
-            si.hStdInput = stdin_read;
-
-            PROCESS_INFORMATION pi;
-            ZeroMemory( &pi, sizeof( pi ) );
-
-            std::vector<char> cmdline_buf( cmdline.begin(), cmdline.end() );
-            cmdline_buf.push_back( '\0' );
-
-            BOOL ok = CreateProcessA(
-                          nullptr,
-                          cmdline_buf.data(),
-                          nullptr,
-                          nullptr,
-                          TRUE,
-                          CREATE_NO_WINDOW,
-                          nullptr,
-                          nullptr,
-                          &si,
-                          &pi );
+            const auto connect_pipes = [&]( auto &si ) {
+                si.cb = sizeof( si );
+                si.dwFlags = STARTF_USESTDHANDLES;
+                si.hStdOutput = stdout_write;
+                si.hStdError = stdout_write;
+                si.hStdInput = stdin_read;
+            };
+            PROCESS_INFORMATION pi{};
+            BOOL ok = FALSE;
+            if( use_chatgpt_mode ) {
+                // All ChatGPT runner paths are UTF-8. Preserve non-ASCII Windows profiles.
+                std::wstring wide_cmdline = std::filesystem::u8path( cmdline ).wstring();
+                STARTUPINFOW si{};
+                connect_pipes( si );
+                ok = CreateProcessW( nullptr, wide_cmdline.data(), nullptr, nullptr, TRUE,
+                                     CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi );
+            } else {
+                STARTUPINFOA si{};
+                connect_pipes( si );
+                ok = CreateProcessA( nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                                     CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi );
+            }
 
             CloseHandle( stdout_write );
             CloseHandle( stdin_read );
@@ -3322,7 +3339,8 @@ class llm_intent_runner_process
             child_thread = pi.hThread;
             running = true;
             warm = false;
-            runner_log_path = log_path;
+            runner_log_path = use_chatgpt_mode && !config.debug_logging ?
+                              std::filesystem::path() : log_path;
             active_config = config;
             return true;
         }
@@ -3375,9 +3393,14 @@ class llm_intent_runner_process
         }
 
         bool read_response_for_request( const llm_intent_request &request, std::string &out_line,
-                                        std::chrono::milliseconds timeout, std::string &error ) {
+                                        std::chrono::milliseconds timeout, std::string &error,
+                                        const std::atomic<bool> *cancelled = nullptr ) {
             const auto start = std::chrono::steady_clock::now();
             while( true ) {
+                if( cancelled && cancelled->load() ) {
+                    error = "Runner request cancelled.";
+                    return false;
+                }
                 const auto newline = stdout_buffer.find( '\n' );
                 if( newline != std::string::npos ) {
                     const std::string line = stdout_buffer.substr( 0, newline );
@@ -3463,7 +3486,8 @@ class posix_runner_process
 
         bool send_request( const llm_intent_request &request, std::string &response_line,
                            std::string &error,
-                           std::chrono::milliseconds timeout, bool startup_grace_allowed = true ) {
+                           std::chrono::milliseconds timeout, bool startup_grace_allowed = true,
+                           const std::atomic<bool> *cancelled = nullptr ) {
             std::string payload = request_to_json( request );
             payload.push_back( '\n' );
             if( !write_all( payload, error ) ) {
@@ -3476,7 +3500,8 @@ class posix_runner_process
                     effective_timeout = startup_grace;
                 }
             }
-            const bool ok = read_response_for_request( request, response_line, effective_timeout, error );
+            const bool ok = read_response_for_request( request, response_line, effective_timeout, error,
+                            cancelled );
             if( ok ) {
                 warm = true;
             }
@@ -3508,7 +3533,8 @@ class posix_runner_process
             const std::string backend = lower_copy( config.backend );
             const bool use_api_mode = config.use_api || backend == "api";
             const bool use_ollama_mode = backend == "ollama";
-            const bool needs_model = !use_api_mode && !use_ollama_mode;
+            const bool use_chatgpt_mode = backend == "chatgpt";
+            const bool needs_model = !use_api_mode && !use_ollama_mode && !use_chatgpt_mode;
 
             if( config.python_path.empty() || config.runner_path.empty() ||
                 ( config.model_dir.empty() && needs_model ) ) {
@@ -3539,6 +3565,13 @@ class posix_runner_process
                 if( !config.api_key_env.empty() ) {
                     args.push_back( "--api-key-env" );
                     args.push_back( config.api_key_env );
+                }
+            } else if( use_chatgpt_mode ) {
+                args.push_back( "--chatgpt-profile" );
+                args.push_back( config.chatgpt_profile );
+                if( !config.chatgpt_model.empty() ) {
+                    args.push_back( "--chatgpt-model" );
+                    args.push_back( config.chatgpt_model );
                 }
             } else if( use_ollama_mode ) {
                 args.push_back( "--ollama-url" );
@@ -3618,7 +3651,8 @@ class posix_runner_process
 
             running = true;
             warm = false;
-            runner_log_path = log_path;
+            runner_log_path = use_chatgpt_mode && !config.debug_logging ?
+                              std::filesystem::path() : log_path;
             active_config = config;
             return true;
         }
@@ -3711,9 +3745,14 @@ class posix_runner_process
         }
 
         bool read_response_for_request( const llm_intent_request &request, std::string &out_line,
-                                        std::chrono::milliseconds timeout, std::string &error ) {
+                                        std::chrono::milliseconds timeout, std::string &error,
+                                        const std::atomic<bool> *cancelled = nullptr ) {
             const auto start = std::chrono::steady_clock::now();
             while( true ) {
+                if( cancelled && cancelled->load() ) {
+                    error = "Runner request cancelled.";
+                    return false;
+                }
                 const auto newline = stdout_buffer.find( '\n' );
                 if( newline != std::string::npos ) {
                     const std::string line = stdout_buffer.substr( 0, newline );
@@ -3822,6 +3861,8 @@ runner_check_status probe_backend( runner_config config )
             if( config.api_provider.empty() || config.api_model.empty() ) {
                 return fail( _( "Enter an API provider and model." ) );
             }
+        } else if( config.backend == "chatgpt" && config.chatgpt_model.empty() ) {
+            return fail( _( "Sign in with ChatGPT and choose a model first." ) );
         } else if( config.backend == "ollama" && config.ollama_model.empty() ) {
             return fail( _( "Enter the Ollama model tag." ) );
         } else if( config.backend == "openvino" &&
@@ -3872,6 +3913,10 @@ runner_check_status probe_backend( runner_config config )
             }
             return fail( _( "The API returned no reply. Check the provider, model, key and Python dependencies." ) );
         }
+        if( config.backend == "chatgpt" ) {
+            return fail( !received || error.empty() ?
+                         _( "ChatGPT returned no reply. Sign in, choose a model, and retry." ) : error );
+        }
         if( config.backend == "ollama" ) {
             return fail( _( "Ollama returned no reply. Check that the server is running and the model is installed." ) );
         }
@@ -3879,6 +3924,89 @@ runner_check_status probe_backend( runner_config config )
     } catch( const std::exception & ) {
         return fail( _( "Could not run the setup test. Check the backend and Python settings." ) );
     }
+}
+
+llm_intent::chatgpt_setup_result run_chatgpt_setup( runner_config config,
+        llm_intent::chatgpt_setup_action action, const std::shared_ptr<std::atomic<bool>> &cancelled )
+{
+    using llm_intent::chatgpt_setup_action;
+    llm_intent::chatgpt_setup_result result{ action, false, {}, {}, {}, {} };
+    try {
+#if defined(_WIN32)
+        llm_intent_runner_process runner;
+#else
+        posix_runner_process runner;
+#endif
+        config.debug_logging = false;
+        std::string error;
+        if( !std::filesystem::is_regular_file( config.runner_path ) ||
+            !runner.ensure_running( config, error ) ) {
+            result.detail = _( "Could not start the ChatGPT setup. Check your Python executable." );
+            return result;
+        }
+        llm_intent_request request;
+        switch( action ) {
+            case chatgpt_setup_action::sign_in:
+                request.request_id = "chatgpt_sign_in";
+                break;
+            case chatgpt_setup_action::list_models:
+                request.request_id = "chatgpt_list_models";
+                break;
+            case chatgpt_setup_action::sign_out:
+                request.request_id = "chatgpt_sign_out";
+                break;
+        }
+        request.prompt = "ChatGPT setup";
+        request.snapshot = "{}";
+        std::string line;
+        // The browser flow owns its own cancellation/deadline. Never block the UI thread.
+        const bool received = runner.send_request( request, line, error,
+                              std::chrono::milliseconds( 0 ), false, cancelled.get() );
+        runner.terminate();
+        if( !received ) {
+            result.detail = _( "The ChatGPT setup runner exited without a result." );
+            return result;
+        }
+        std::istringstream in( line );
+        TextJsonIn jsin( in );
+        TextJsonObject obj = jsin.get_object();
+        obj.allow_omitted_members();
+        result.ok = obj.get_bool( "ok", false );
+        // The runner returns user-safe errors only. Failed process diagnostics are not printed.
+        result.detail = obj.get_string( result.ok ? "warning" : "error", "" );
+        result.selected = obj.get_string( "selected", "" );
+        result.account_label = obj.get_string( "account_label", "" );
+        if( result.ok && obj.has_array( "models" ) ) {
+            for( TextJsonValue entry : obj.get_array( "models" ) ) {
+                TextJsonObject model = entry.get_object();
+                model.allow_omitted_members();
+                std::string slug = model.get_string( "slug", "" );
+                std::string name = model.get_string( "display_name", "" );
+                if( !slug.empty() && !name.empty() ) {
+                    result.models.push_back( { std::move( slug ), std::move( name ) } );
+                }
+            }
+        }
+        if( !result.ok && result.detail.empty() ) {
+            result.detail = _( "ChatGPT setup failed." );
+        }
+        return result;
+    } catch( const std::exception & ) {
+        result.ok = false;
+        result.detail = _( "Could not read the ChatGPT setup result." );
+        return result;
+    }
+}
+
+struct chatgpt_setup_task {
+    std::shared_ptr<std::atomic<bool>> cancelled;
+    std::future<llm_intent::chatgpt_setup_result> work;
+};
+
+chatgpt_setup_task &chatgpt_setup_work()
+{
+    static chatgpt_setup_task task;
+    return task;
 }
 
 // The UI thread owns configuration and results. The worker receives one
@@ -5063,6 +5191,54 @@ namespace llm_intent
 bool enabled()
 {
     return !test_mode || get_option<bool>( "LLM_INTENT_ENABLE" );
+}
+
+bool begin_chatgpt_setup( chatgpt_setup_action action )
+{
+    auto &task = chatgpt_setup_work();
+    if( task.work.valid() ) {
+        return false;
+    }
+    const runner_config config = setup_check_config();
+    if( config.backend != "chatgpt" ) {
+        return false;
+    }
+    task.cancelled = std::make_shared<std::atomic<bool>>( false );
+    task.work = std::async( std::launch::async, run_chatgpt_setup, config, action, task.cancelled );
+    return true;
+}
+
+bool chatgpt_setup_busy()
+{
+    return chatgpt_setup_work().work.valid();
+}
+
+void cancel_chatgpt_setup()
+{
+    auto &task = chatgpt_setup_work();
+    if( task.work.valid() ) {
+        task.cancelled->store( true );
+    }
+}
+
+std::optional<chatgpt_setup_result> poll_chatgpt_setup()
+{
+    auto &task = chatgpt_setup_work();
+    if( task.work.valid() &&
+        task.work.wait_for( std::chrono::seconds( 0 ) ) == std::future_status::ready ) {
+        auto result = task.work.get();
+        if( !task.cancelled->load() ) {
+            return result;
+        }
+    }
+    return std::nullopt;
+}
+
+void invalidate_runner_check()
+{
+    runner_check &check = setup_check();
+    check.requested.reset();
+    check.completed.reset();
 }
 
 void check_runner( bool retry )
