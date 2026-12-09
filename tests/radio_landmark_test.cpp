@@ -136,7 +136,9 @@ TEST_CASE( "radio landmark owner overrides keep approach risk separate from city
         { "meadow_core", { "low", "low" } }, { "wind_turbine_ground", { "low", "low" } },
         { "alien_meadow_core", { "high", "high" } }, { "speedway_1_6", { "high", "high" } }
     };
-    for( const auto &[id, grades] : expected ) {
+    for( const auto &entry : expected ) {
+        const auto &id = entry.first;
+        const auto &grades = entry.second;
         CAPTURE( id );
         const auto &terrains = overmap_terrains::get_all();
         const auto variant = std::find_if( terrains.begin(), terrains.end(), [&]( const oter_t & terrain ) {
