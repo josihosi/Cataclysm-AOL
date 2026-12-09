@@ -2675,6 +2675,9 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
                 REQUIRE_FALSE( player.sees_without_clairvoyance( next, *first ) );
                 REQUIRE_FALSE( player.sees_without_clairvoyance( next, *second ) );
 
+                // Isolate NPC-initiated TALK from native urgent cold recovery.
+                speaker->set_all_parts_temp_conv( BODYTEMP_NORM );
+                speaker->set_all_parts_temp_cur( BODYTEMP_NORM );
                 check_demand( [&]() {
                     speaker->set_attitude( NPCATT_TALK );
                     speaker->set_moves( to_moves<int>( 1_seconds ) );

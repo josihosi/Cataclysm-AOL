@@ -32,7 +32,15 @@ TEST_CASE( "radio_landmarks_keep_the_proposed_trailhead_and_describe_rural_risk"
     fixture->place_special_forced( overmap_special_id( "Sewage Treatment Plant" ), plant,
                                    om_direction::type::east );
     fixture->ter_set( town, oter_str_id( "supermarket_x1_y1_z0_north" ).id() );
-    fixture->ter_set( here + tripoint( 0, 6, 0 ), oter_str_id( "river_center" ).id() );
+    // Fill an isolated sketch cell so the water glyph cannot be displaced
+    // by a road, bridge, or landmark combined into the same cell.
+    for( int y = 2; y <= 4; ++y ) {
+        for( int x = 11; x <= 13; ++x ) {
+            const tripoint_om_omt water = here + tripoint( x, y, 0 );
+            fixture->ter_set( water, oter_str_id( "river_center" ).id() );
+            fixture->ter_set( water + tripoint::above, oter_str_id( "open_air" ).id() );
+        }
+    }
     fixture->save();
     overmap *loaded = overmap_buffer.get_existing( region );
     REQUIRE( loaded != nullptr );
@@ -128,7 +136,7 @@ TEST_CASE( "radio landmark owner overrides keep approach risk separate from city
     const std::map<std::string, std::pair<std::string, std::string>> expected = {
         { "billboard_0", { "low", "high" } }, { "billboard_2", { "low", "high" } },
         { "bridge_road", { "medium", "medium" } }, { "bunker", { "medium", "medium" } },
-        { "cabin_isherwood", { "low", "low" } }, { "cabin_lakeside1", { "medium", "medium" } },
+        { "cabin_isherwood", { "low", "low" } }, { "cabin_lakeside", { "medium", "medium" } },
         { "cave", { "medium", "medium" } }, { "hw_road", { "medium", "medium" } },
         { "robofachq_surface_entrance", { "medium", "medium" } },
         { "lodge_ground2", { "low", "low" } }, { "irradiator_1_1", { "medium", "medium" } },
