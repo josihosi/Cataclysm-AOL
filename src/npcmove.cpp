@@ -3910,7 +3910,13 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         cleanup_on_no_danger();
 
         const bool scheduled_off_shift = scheduled_npc_is_off_shift( *this );
-        if( is_walking_with() && player_moving_vehicle_for_follow() != nullptr ) {
+        const vehicle *moving_leader_vehicle = is_walking_with() ? player_moving_vehicle_for_follow() :
+                                               nullptr;
+        const optional_vpart_position my_vehicle = moving_leader_vehicle && in_vehicle ?
+                here.veh_at( pos_bub() ) : optional_vpart_position( std::nullopt );
+        // Don't chase or board a moving leader vehicle. A follower already
+        // aboard can use the native passenger sleep and self-care rules.
+        if( moving_leader_vehicle && ( !my_vehicle || &my_vehicle->vehicle() != moving_leader_vehicle ) ) {
             action = npc_pause;
         } else {
             const npc_attitude saved_att = attitude;

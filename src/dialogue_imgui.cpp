@@ -188,7 +188,7 @@ float dialogue_imgui_impl::sidebar_width() const
     // Portraits are supposed to be 128x128. The extra size is to account for borders and any small padding cases we may have overlooked etc
     float min_width = num_characters_width * ImGui::CalcTextSize( "0" ).x;
 #if defined(TILES)
-    if( portrait_tilecontext && !is_remote && !is_computer && !is_not_conversation &&
+    if( portrait_tilecontext && portrait_tilecontext->is_valid() && !is_remote && !is_computer && !is_not_conversation &&
         !conversation->by_radio ) {
         min_width = std::max( min_width, portrait_tilecontext->get_tile_width() + border_size() * 4 );
     }
@@ -264,9 +264,12 @@ void dialogue_imgui::draw_dialogue_imgui( bool is_computer, bool is_not_conversa
     ctxt.set_timeout( 10 );
 
     // Make sure our conversation partner's portrait is ready!
-    if( !is_computer && !is_not_conversation && remote_name.empty() && !conversation->by_radio ) {
+#if defined(TILES)
+    if( portrait_tilecontext && portrait_tilecontext->is_valid() && !is_computer &&
+        !is_not_conversation && remote_name.empty() && !conversation->by_radio ) {
         conversation->actor( true )->ensure_portrait_valid();
     }
+#endif
 
     while( !conversation->done ) {
         ui_manager::redraw_invalidated();
@@ -309,7 +312,8 @@ void dialogue_imgui_impl::draw_dialogue_sidebar() const
         } else {
 #ifdef TILES
         std::optional<character_portrait_id> portrait = conversation->portrait_or_nullopt();
-        if( portrait_tilecontext && get_option<bool>( "USE_TILES" ) && portrait.has_value() && portrait.value().is_valid() ) {
+        if( portrait_tilecontext && portrait_tilecontext->is_valid() && get_option<bool>( "USE_TILES" ) &&
+            portrait.has_value() && portrait.value().is_valid() ) {
             if( debug_mode ) {
                 cataimgui::draw_colored_text( "Portrait filename: " + portrait.value().str() );
             }

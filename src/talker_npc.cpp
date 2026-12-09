@@ -95,8 +95,14 @@ bool talker_npc::will_talk_to_u( const Character &you, bool force ) const
         me_npc->set_known_to_u( true );
     }
     if( me_npc->get_faction() && me_npc->get_faction()->wont_talk_to_you() ) {
-        add_msg( _( "%s wants nothing to do with you." ), me_npc->get_faction()->get_name() );
-        return false;
+        // A radio rendezvous under active cover is deliberately using a false
+        // faction identity. Refusal by the real faction would cut off the hail
+        // or handoff. Normal faction refusal and the hostility checks still apply.
+        const avatar *player = you.as_avatar();
+        if( !player || !radio_meeting::can_talk_under_cover( *player, *me_npc ) ) {
+            add_msg( _( "%s wants nothing to do with you." ), me_npc->get_faction()->get_name() );
+            return false;
+        }
     }
 
     // This is necessary so that we don't bug the player over and over

@@ -718,7 +718,7 @@ TEST_CASE( "generic_extraction_preserves_nested_identity_and_expires_storage_cac
     Character &who = get_player_character();
     const tripoint_bub_ms pos( 60, 60, 0 );
     const std::string storage = GENERATE( "map_single", "map_bulk", "vehicle_single",
-                                          "vehicle_bulk", "inventory_bulk", "pocket_single",
+                                          "vehicle_bulk", "carried_bulk", "pocket_single",
                                           "worn_bulk", "weapon" );
     CAPTURE( storage );
     item gun( itype_id( "glock_19" ), calendar::turn );
@@ -729,7 +729,6 @@ TEST_CASE( "generic_extraction_preserves_nested_identity_and_expires_storage_cac
     gun.magazine_current()->all_items_top( pocket_type::MAGAZINE ).front()->active = true;
     item pack( itype_backpack, calendar::turn );
     REQUIRE( pack.put_in( gun, pocket_type::CONTAINER ).success() );
-    inventory inv;
     item holder( itype_backpack, calendar::turn );
     item *selected = nullptr;
     std::function<item()> extract;
@@ -782,23 +781,31 @@ TEST_CASE( "generic_extraction_preserves_nested_identity_and_expires_storage_cac
             CHECK( veh->get_items( veh->part( part ) ).empty() );
             return std::move( removed.front() );
         };
-    } else if( storage == "inventory_bulk" ) {
-        selected = &inv.add_item( pack );
-        extract = [&]() {
-            auto removed = inv.remove_items_with( [&]( const item & it ) {
+    } else if( storage == "carried_bulk" ) {
+        REQUIRE( who.wear_item( holder, false ) );
+        item_location carried = who.i_add( pack );
+        REQUIRE( carried );
+        selected = carried.get_item();
+        extract = [&, carried]() {
+            auto removed = who.remove_items_with( [&]( const item &it ) {
                 return &it == selected;
             }, 1 );
             REQUIRE( removed.size() == 1 );
-            CHECK( inv.size() == 0 );
+            CHECK_FALSE( carried );
             return std::move( removed.front() );
         };
     } else if( storage == "pocket_single" ) {
         REQUIRE( holder.put_in( pack, pocket_type::CONTAINER ).success() );
         selected = &holder.only_item();
         extract = [&]() {
-            item result = holder.remove_item( *selected );
+            int count = 1;
+            std::list<item> removed;
+            holder.remove_internal( [&]( item &it ) {
+                return &it == selected;
+            }, count, removed );
+            REQUIRE( removed.size() == 1 );
             CHECK( holder.all_items_top().empty() );
-            return result;
+            return std::move( removed.front() );
         };
     } else if( storage == "worn_bulk" ) {
         const auto worn = who.wear_item( pack, false );

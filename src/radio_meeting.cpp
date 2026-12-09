@@ -1441,6 +1441,12 @@ static const bandit_live_world::radio_camp_outing *split_camp_outing( const avat
     return nullptr;
 }
 
+bool radio_meeting::can_talk_under_cover( const avatar &player, const npc &speaker )
+{
+    const auto *outing = split_camp_outing( player, speaker );
+    return outing && !camp_combat_active( outing->mission_uid );
+}
+
 bool radio_meeting::recruit_bandit_under_cover( const avatar &player, npc &speaker )
 {
     if( speaker.is_player_ally() || !speaker.is_active() || !split_camp_outing( player, speaker ) ) {
