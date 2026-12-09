@@ -21,6 +21,7 @@
 #include "avatar.h"
 #include "bandit_live_world.h"
 #include "calendar.h"
+#include "cata_scope_helpers.h"
 #include "dialogue_chatbin.h"
 #include "effect.h"
 #include "game.h"
@@ -33,6 +34,7 @@
 #include "line.h"
 #include "map.h"
 #include "map_scale_constants.h"
+#include "mapbuffer.h"
 #include "messages.h"
 #include "math_parser_diag_value.h"
 #include "mission.h"
@@ -60,6 +62,7 @@
 #include "veh_type.h"
 #include "vitamin.h"
 #include "vpart_position.h"
+#include "weather_gen.h"
 
 namespace
 {
@@ -97,7 +100,7 @@ constexpr time_duration meeting_wait = 2_hours;
 
 using omt_set = std::unordered_set<tripoint_abs_omt>;
 
-enum class route_policy { ordinary, outbound_camp };
+enum class route_policy { ordinary, outbound_camp, proposal };
 
 bool surface_city_tile( const tripoint_abs_omt &tile )
 {
@@ -186,9 +189,18 @@ mission *owned_traveler_mission( const npc &who )
            quest->get_radio_meeting() ? quest : nullptr;
 }
 
-int traveler_sight_points( const npc &who )
+int traveler_sight_points( const npc &who, route_policy policy = route_policy::ordinary )
 {
-    return who.is_active() ? -1 : scout_observation::overmap_sight_points( who );
+    if( who.is_active() ) {
+        return -1;
+    }
+    if( policy == route_policy::proposal ) {
+        // Sampling remote weather for sight normally advances the wind and game RNG.
+        restore_on_out_of_scope restore_rng( rng_get_engine() );
+        restore_on_out_of_scope restore_wind( weather_generator::current_winddir );
+        return scout_observation::overmap_sight_points( who );
+    }
+    return scout_observation::overmap_sight_points( who );
 }
 
 bool traveler_avoids( const npc &who, const tripoint_abs_omt &tile, int sight_points )
@@ -197,13 +209,26 @@ bool traveler_avoids( const npc &who, const tripoint_abs_omt &tile, int sight_po
            ( sight_points >= 0 && scout_observation::sees_overmap_horde( who, tile, sight_points ) );
 }
 
-std::vector<tripoint_abs_omt> floor_leg( const npc &who, const tripoint_abs_omt &from, int z )
+bool resident_floor( const tripoint_abs_omt &tile )
+{
+    const tripoint_abs_sm corner = project_to<coords::sm>( tile );
+    return MAPBUFFER.lookup_submap_cached( corner ) &&
+           MAPBUFFER.lookup_submap_cached( corner + point::east ) &&
+           MAPBUFFER.lookup_submap_cached( corner + point::south ) &&
+           MAPBUFFER.lookup_submap_cached( corner + point::south_east );
+}
+
+std::vector<tripoint_abs_omt> floor_leg( const npc &who, const tripoint_abs_omt &from, int z,
+        route_policy policy )
 {
     std::vector<tripoint_abs_omt> leg{ from };
     while( leg.back().z() != z ) {
         const tripoint_abs_omt current = leg.back();
         const tripoint_abs_omt next( current.xy(), current.z() + ( z > current.z() ? 1 : -1 ) );
-        if( !physical_navigation::npc_can_change_floor( who, current, next ) ) {
+        // Confirmation can generate missing stairs. Leave that step undecided in the
+        // preview, but still require a viable ground route within the travel budget.
+        if( ( policy != route_policy::proposal || ( resident_floor( current ) && resident_floor( next ) ) ) &&
+            !physical_navigation::npc_can_change_floor( who, current, next ) ) {
             return {};
         }
         leg.push_back( next );
@@ -219,15 +244,17 @@ std::vector<tripoint_abs_omt> safe_radio_route( const npc &who, const tripoint_a
         return tile != source && ( ( local && local->count( tile ) ) ||
                                    traveler_avoids( who, tile, sight_points ) );
     };
+    auto params = overmap_path_params::for_npc();
+    params.loaded_overmaps_only = policy == route_policy::proposal;
     const auto coarse_route = [&]( const tripoint_abs_omt &from, const tripoint_abs_omt &to ) {
         if( policy == route_policy::outbound_camp ) {
-            auto bypass = overmap_buffer.get_travel_path( from, to, overmap_path_params::for_npc(),
+            auto bypass = overmap_buffer.get_travel_path( from, to, params,
                           {}, avoid, radio_city_penalty ).points;
             if( !bypass.empty() && bypass.size() <= radio_contacts::radio_range_omt + 1 ) {
                 return bypass;
             }
         }
-        return overmap_buffer.get_travel_path( from, to, overmap_path_params::for_npc(), {}, avoid ).points;
+        return overmap_buffer.get_travel_path( from, to, params, {}, avoid ).points;
     };
     auto route = coarse_route( source, destination );
     if( !route.empty() || source.is_invalid() || destination.is_invalid() ||
@@ -235,13 +262,13 @@ std::vector<tripoint_abs_omt> safe_radio_route( const npc &who, const tripoint_a
         return route;
     }
     if( source.xy() == destination.xy() ) {
-        const auto direct = floor_leg( who, source, destination.z() );
+        const auto direct = floor_leg( who, source, destination.z(), policy );
         if( !direct.empty() ) {
             return { direct.rbegin(), direct.rend() };
         }
     }
-    const auto departure = floor_leg( who, source, 0 );
-    auto arrival = floor_leg( who, destination, 0 );
+    const auto departure = floor_leg( who, source, 0, policy );
+    auto arrival = floor_leg( who, destination, 0, policy );
     if( departure.empty() || arrival.empty() ) {
         return {};
     }
@@ -254,6 +281,48 @@ std::vector<tripoint_abs_omt> safe_radio_route( const npc &who, const tripoint_a
     arrival.insert( arrival.end(), std::next( ground_route.begin() ), ground_route.end() );
     arrival.insert( arrival.end(), std::next( departure.rbegin() ), departure.rend() );
     return arrival;
+}
+
+struct meeting_route {
+    tripoint_abs_omt waiting_tile = tripoint_abs_omt::invalid;
+    std::vector<tripoint_abs_omt> steps;
+    bool too_far = false;
+};
+
+meeting_route plan_meeting_route( const npc &speaker, const tripoint_abs_omt &source,
+                                  const tripoint_abs_omt &landmark, bool traveler, route_policy policy )
+{
+    meeting_route plan;
+    const int sight_points = traveler ? traveler_sight_points( speaker, policy ) : -1;
+    const auto try_waiting_tile = [&]( const tripoint_abs_omt &point ) {
+        if( ( policy == route_policy::proposal &&
+              !overmap_buffer.find_loaded_overmap( project_to<coords::om>( point ).xy() ) ) ||
+            !overmap_buffer.is_safe( point ) ) {
+            return false;
+        }
+        if( source != point ) {
+            plan.steps = safe_radio_route( speaker, source, point, sight_points, nullptr, policy );
+            if( plan.steps.empty() ) {
+                return false;
+            }
+            // The native path includes its source tile as well as every step.
+            if( plan.steps.size() > radio_contacts::radio_range_omt + 1 ) {
+                plan.too_far = true;
+                plan.steps.clear();
+                return false;
+            }
+        }
+        plan.waiting_tile = point;
+        return true;
+    };
+    if( !try_waiting_tile( landmark ) && !plan.too_far ) {
+        for( const tripoint &offset : eight_horizontal_neighbors ) {
+            if( try_waiting_tile( landmark + offset ) ) {
+                break;
+            }
+        }
+    }
+    return plan;
 }
 
 std::vector<tripoint_abs_omt> safe_traveler_route( const npc &who,
@@ -1155,14 +1224,30 @@ std::optional<std::vector<radio_meeting::term>> radio_meeting::parse_goods( std:
 }
 
 std::string radio_meeting::update_offer( radio_contacts::checked_reply reply,
-                                        std::optional<offer> &pending )
+                                        std::optional<offer> &pending, const npc &speaker,
+                                        const radio_contacts::human_contact &contact, std::size_t &refusals )
 {
     if( reply.attempted_offer ) {
         pending.reset();
     }
     if( reply.meeting_tile ) {
         if( auto goods = parse_goods( reply.goods ) ) {
-            pending = offer{ tripoint_abs_omt( *reply.meeting_tile, 0 ), tripoint_abs_omt::invalid,
+            const tripoint_abs_omt landmark( *reply.meeting_tile, 0 );
+            const bool traveler = contact.role == radio_contacts::human_role::traveler;
+            const auto *camp = traveler ? nullptr :
+                               overmap_buffer.global_state.bandit_live_world.find_site( contact.site_id );
+            const tripoint_abs_omt source = camp && !camp->can_start_radio_dispatch() ?
+                                            camp->anchor : speaker.pos_abs_omt();
+            if( plan_meeting_route( speaker, source, landmark, traveler,
+                                    route_policy::proposal ).waiting_tile.is_invalid() ) {
+                static const translation replies[] = {
+                    to_translation( "I can't get there. Pick another spot?" ),
+                    to_translation( "No way through for me. Where else can we meet?" ),
+                    to_translation( "Can't make it to that spot. Got another place in mind?" )
+                };
+                return replies[refusals++ % std::size( replies )].translated();
+            }
+            pending = offer{ landmark, tripoint_abs_omt::invalid,
                              reply.speech, std::move( reply.caller_reference ), std::move( *goods ), {},
                              std::nullopt };
         } else {
@@ -2718,43 +2803,16 @@ radio_meeting::acceptance radio_meeting::accept( avatar &player,
                                !radio_contacts::find_speaker( contact, player.pos_abs_omt(), channel,
                                        speaker_id ) );
     const tripoint_abs_omt source = queue_meeting ? camp->anchor : speaker->pos_abs_omt();
-    proposal.waiting_tile = tripoint_abs_omt::invalid;
-    std::vector<tripoint_abs_omt> route;
-    bool found_long_route = false;
-    const int sight_points = traveler ? traveler_sight_points( *speaker ) : -1;
-    const auto try_waiting_tile = [&]( const tripoint_abs_omt &point ) {
-        if( !overmap_buffer.is_safe( point ) ) {
-            return false;
-        }
-        if( source != point ) {
-            route = safe_radio_route( *speaker, source, point, sight_points );
-            if( route.empty() ) {
-                return false;
-            }
-            // The native path includes its source tile as well as every step.
-            if( route.size() > radio_contacts::radio_range_omt + 1 ) {
-                found_long_route = true;
-                route.clear();
-                return false;
-            }
-        }
-        proposal.waiting_tile = point;
-        return true;
-    };
-    if( !try_waiting_tile( proposal.landmark ) && !found_long_route ) {
-        for( const tripoint &offset : eight_horizontal_neighbors ) {
-            if( try_waiting_tile( proposal.landmark + offset ) ) {
-                break;
-            }
-        }
+    meeting_route plan = plan_meeting_route( *speaker, source, proposal.landmark, traveler,
+                         route_policy::ordinary );
+    if( plan.waiting_tile.is_invalid() ) {
+        return plan.too_far ? acceptance::too_far : acceptance::unavailable;
     }
-    if( proposal.waiting_tile.is_invalid() ) {
-        return found_long_route ? acceptance::too_far : acceptance::unavailable;
-    }
+    proposal.waiting_tile = plan.waiting_tile;
 
     std::optional<camp_departure> departure;
     if( camp && !queue_meeting ) {
-        if( !( departure = prepare_camp_departure( *camp, *speaker, proposal.waiting_tile, route ) ) ) {
+        if( !( departure = prepare_camp_departure( *camp, *speaker, proposal.waiting_tile, plan.steps ) ) ) {
             return acceptance::unavailable;
         }
     }
@@ -2794,7 +2852,7 @@ radio_meeting::acceptance radio_meeting::accept( avatar &player,
             return acceptance::agreed;
         }
     }
-    route_traveler( *speaker, waiting_tile, std::move( route ) );
+    route_traveler( *speaker, waiting_tile, std::move( plan.steps ) );
     speaker->set_attitude( NPCATT_NULL );
     if( waiting_tile == source ) {
         speaker->reach_omt_destination();

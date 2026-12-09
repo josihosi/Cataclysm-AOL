@@ -61,6 +61,8 @@ struct overmap_path_params {
     bool avoid_danger = true;
     bool only_known_by_player = true;
     bool allow_diagonal = false;
+    // Query the terrain already in memory without loading other regions.
+    bool loaded_overmaps_only = false;
 
     void set_cost( const oter_travel_cost_type &type, int v ) {
         travel_cost_per_type.emplace( type, v );

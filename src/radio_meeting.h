@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_RADIO_MEETING_H
 #define CATA_SRC_RADIO_MEETING_H
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,6 +14,7 @@
 class JsonObject;
 class JsonOut;
 class avatar;
+class npc;
 namespace radio_contacts
 {
 struct checked_reply;
@@ -62,7 +64,8 @@ struct offer {
 
 // An empty string means a meeting without goods. Nonempty input starts with a semicolon.
 std::optional<std::vector<term>> parse_goods( std::string_view fields );
-std::string update_offer( radio_contacts::checked_reply reply, std::optional<offer> &pending );
+std::string update_offer( radio_contacts::checked_reply reply, std::optional<offer> &pending,
+                          const npc &speaker, const radio_contacts::human_contact &contact, std::size_t &refusals );
 enum class acceptance { agreed, too_far, unavailable, queued };
 acceptance accept( avatar &player, const radio_contacts::human_contact &contact,
                    const character_id &speaker_id, int channel, offer proposal );

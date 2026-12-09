@@ -356,7 +356,9 @@ class radio_chat : public cataimgui::window
                 draw_button( footer_button::listen, button_label( _( "Break contact" ), "RADIO_CHAT_LISTEN" ),
                              ImVec2( buttons_width, button_height ) );
             } else {
+                ImGui::BeginDisabled( !can_review_offer() && !has_agreed_meeting() );
                 draw_button( footer_button::agree, agree_label, ImVec2( buttons_width, button_height ) );
+                ImGui::EndDisabled();
             }
             if( storm_is_warned() || ( shared && !storm ) ) {
                 ImGui::SameLine();
@@ -426,6 +428,7 @@ class radio_chat : public cataimgui::window
         character_id human_speaker;
         std::future<radio_dialogue::reply> human_reply;
         std::optional<radio_meeting::offer> pending_offer;
+        std::size_t route_refusals = 0;
         bool human_no_reply = false;
         std::string draft;
         std::size_t draft_revision = 0;
@@ -918,7 +921,8 @@ class radio_chat : public cataimgui::window
                                       previous );
                         return;
                     }
-                    speech = radio_meeting::update_offer( std::move( reply.checked ), offer );
+                    speech = radio_meeting::update_offer( std::move( reply.checked ), offer, *speaker,
+                                                         *human_contact, route_refusals );
                 } else {
                     if( !shared ) {
                         pending_offer.reset();

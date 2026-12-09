@@ -69,6 +69,7 @@
 #include "vehicle.h"
 #include "vpart_position.h"
 #include "weather.h"
+#include "weather_gen.h"
 #include "worldfactory.h"
 
 static const string_id<npc_template> npc_template_test_talker( "test_talker" );
@@ -1852,6 +1853,83 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     CHECK( player.get_active_missions().size() == 1 );
 }
 
+TEST_CASE_METHOD( camp_roster_review_fixture, "radio offers check the route before review and again at agreement",
+                  "[radio_meeting][radio_proposal]" )
+{
+    using namespace bandit_live_world;
+    const tripoint_abs_omt cabin = place( overmap_special_id( "bandit_cabin" ) );
+    REQUIRE( register_abstract_sites_near( state, cabin, 0, existing_special_lookup ).created_sites == 1 );
+    const auto &site = state.sites.front();
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::bandit, {}, site.site_id };
+    overmap_buffer.clear_mongroups();
+    avatar player;
+    player.setID( character_id( 957004 ), true );
+    player.set_pos_abs_only( project_to<coords::ms>( cabin ) );
+    int channel = 1;
+    while( channel <= radio_contacts::channel_count &&
+           !radio_contacts::can_reach_camp( contact, cabin, channel ) ) {
+        ++channel;
+    }
+    REQUIRE( channel <= radio_contacts::channel_count );
+    npc *speaker = radio_contacts::find_speaker( contact, cabin, channel );
+    REQUIRE( speaker );
+    const auto source = speaker->pos_abs_omt();
+    const auto landmark = source + point( 4, 0 );
+    overmap_buffer.ter_set( source, oter_id( "field" ) );
+    for( const tripoint &offset : eight_horizontal_neighbors ) {
+        overmap_buffer.ter_set( source + offset, oter_id( "river_center" ) );
+        overmap_buffer.ter_set( landmark + offset, oter_id( "field" ) );
+    }
+    overmap_buffer.ter_set( landmark, oter_id( "field" ) );
+    overmap_buffer.ter_set( source + point( 2, 0 ), oter_id( "field" ) );
+
+    // The letter resolves to real land, but the speaker is on an island.
+    radio_contacts::overmap_sketch sketch;
+    sketch.origin = source.xy();
+    sketch.landmarks.push_back( { landmark.xy(), "field" } );
+    const std::string promised = "See you there.";
+    const auto reply = radio_contacts::check_meeting_reply( sketch, promised, "A", "Meet at the field?" );
+    REQUIRE( reply.meeting_tile == landmark.xy() );
+    std::optional<radio_meeting::offer> pending = radio_meeting::offer{}; // Superseded offer.
+    std::size_t refusals = 0;
+    const auto update = [&]() {
+        return radio_meeting::update_offer( reply, pending, *speaker, contact, refusals );
+    };
+    const auto rng_before = rng_get_engine();
+    const auto goal = speaker->goal;
+    const auto path = speaker->omt_path;
+    const std::vector<std::string> responses = {
+        "I can't get there. Pick another spot?",
+        "No way through for me. Where else can we meet?",
+        "Can't make it to that spot. Got another place in mind?"
+    };
+    for( std::size_t i = 0; i <= responses.size(); ++i ) {
+        CHECK( update() == responses[i % responses.size()] );
+        REQUIRE_FALSE( pending );
+    }
+
+    // A single dry crossing allows exactly this proposal through to review.
+    overmap_buffer.ter_set( source + point::east, oter_id( "field" ) );
+    CHECK( update() == promised );
+    REQUIRE( pending );
+    CHECK( pending->landmark == landmark );
+    CHECK( pending->waiting_tile.is_invalid() );
+    CHECK( speaker->goal == goal );
+    CHECK( speaker->omt_path == path );
+    CHECK( rng_get_engine() == rng_before );
+    CHECK( speaker->chatbin.missions_assigned.empty() );
+    CHECK( player.get_active_missions().empty() );
+    CHECK( site.members.size() == 1 );
+    CHECK_FALSE( site.radio_outing );
+    CHECK( site.queued_radio_mission_uid < 0 );
+
+    overmap_buffer.ter_set( source + point::east, oter_id( "river_center" ) );
+    CHECK( radio_meeting::accept( player, contact, speaker->getID(), channel, *pending ) ==
+           radio_meeting::acceptance::unavailable );
+    CHECK( player.get_active_missions().empty() );
+    CHECK_FALSE( site.radio_outing );
+}
+
 TEST_CASE_METHOD( camp_roster_review_fixture, "a busy bandit cabin stays quiet and dispatches its queued meeting",
                   "[bandit][live_world][camp_roster][radio_meeting]" )
 {
@@ -1992,10 +2070,24 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "a lone traveler keeps its radio d
         calendar::turn = start;
     } );
     REQUIRE( channel > 0 );
-    radio_meeting::offer offer;
-    offer.landmark = meeting;
     const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, id, {} };
-    REQUIRE( radio_meeting::accept( player, contact, id, channel, offer ) ==
+    REQUIRE_FALSE( traveler->is_active() );
+    radio_contacts::overmap_sketch sketch;
+    sketch.origin = origin.xy();
+    const auto reply = radio_contacts::check_meeting_reply( sketch, "Meet you there.", "3E 0N", "" );
+    const auto rng_before = rng_get_engine();
+    const int wind_before = weather_generator::current_winddir;
+    std::size_t refusals = 0;
+    std::optional<radio_meeting::offer> pending;
+    CHECK( radio_meeting::update_offer( reply, pending, *traveler, contact, refusals ) == reply.speech );
+    REQUIRE( pending );
+    CHECK( pending->landmark == meeting );
+    CHECK_FALSE( radio_meeting::has_traveler_order( *traveler ) );
+    CHECK( player.get_active_missions().empty() );
+    CHECK( rng_get_engine() == rng_before );
+    CHECK( weather_generator::current_winddir == wind_before );
+
+    REQUIRE( radio_meeting::accept( player, contact, id, channel, *pending ) ==
              radio_meeting::acceptance::agreed );
     REQUIRE( player.get_active_missions().size() == 1 );
     quest = player.get_active_missions().front();

@@ -62,7 +62,11 @@ TEST_CASE( "radio agreements convert food to calories without changing water or 
     reply.attempted_offer = true;
     reply.goods = ";4 pemmican;250 ml water";
     std::optional<radio_meeting::offer> pending;
-    radio_meeting::update_offer( reply, pending );
+    standard_npc art( "Art" );
+    art.spawn_at_precise( get_avatar().pos_abs() );
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, art.getID(), {} };
+    std::size_t refusals = 0;
+    radio_meeting::update_offer( reply, pending, art, contact, refusals );
     REQUIRE( pending );
     REQUIRE( pending->goods.size() == 2 );
     CHECK( pending->describe_goods().find( "1760 kcal" ) != std::string::npos );
@@ -79,7 +83,6 @@ TEST_CASE( "radio agreements convert food to calories without changing water or 
 
     avatar &player = get_avatar();
     clear_avatar();
-    standard_npc art( "Art" );
     REQUIRE( player.wear_item( item( itype_id( "backpack" ) ), false ) );
     REQUIRE( art.wear_item( item( itype_id( "backpack" ) ), false ) );
     bool bring_water = true;

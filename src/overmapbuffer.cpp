@@ -2668,6 +2668,10 @@ overmap_path_params overmap_path_params::flatten_pathfinding_costs( overmap_path
 
 static int get_terrain_cost( const tripoint_abs_omt &omt_pos, const overmap_path_params &params )
 {
+    if( params.loaded_overmaps_only &&
+        !overmap_buffer.find_loaded_overmap( project_to<coords::om>( omt_pos ).xy() ) ) {
+        return -1;
+    }
     if( params.only_known_by_player &&
         !overmap_buffer.seen_more_than( omt_pos, om_vision_level::vague ) ) {
         return -1;
@@ -2750,7 +2754,8 @@ pf::simple_path<tripoint_abs_omt> overmapbuffer::get_travel_path(
     }
 
     const pf::omt_scoring_fn estimate = [&]( tripoint_abs_omt pos ) {
-        if( excluded_omts.count( pos ) > 0 || ( additional_avoid && additional_avoid( pos ) ) ) {
+        if( ( params.loaded_overmaps_only && !find_loaded_overmap( project_to<coords::om>( pos ).xy() ) ) ||
+            excluded_omts.count( pos ) > 0 || ( additional_avoid && additional_avoid( pos ) ) ) {
             return pf::omt_score::rejected;
         }
         int cur_cost = get_terrain_cost( pos, params );
@@ -2772,7 +2777,8 @@ pf::simple_path<tripoint_abs_omt> overmapbuffer::get_travel_path(
 
     constexpr int radius = 4 * OMAPX; // radius of search in OMTs = 4 overmaps
     const pf::simple_path<tripoint_abs_omt> &path = pf::find_overmap_path( src, dest, radius, estimate,
-            game::display_om_pathfinding_progress, std::nullopt, params.allow_diagonal,
+            params.loaded_overmaps_only ? +[]( size_t, size_t ) {} : game::display_om_pathfinding_progress,
+            std::nullopt, params.allow_diagonal,
     [&params]( const tripoint_abs_omt & from, const tripoint_abs_omt & to ) {
         return overmap_travel_step_valid( from, to, params );
     } );
