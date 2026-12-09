@@ -33,6 +33,7 @@
 #include "global_vars.h"
 #include "item.h"
 #include "item_group.h"
+#include "item_location.h"
 #include "json.h"
 #include "json_loader.h"
 #include "live_light.h"
@@ -53,6 +54,7 @@
 #include "pathfinding.h"
 #include "point.h"
 #include "player_helpers.h"
+#include "radio_encounter_fixture_helpers.h"
 #include "radio_contacts.h"
 #include "radio_meeting.h"
 #include "radio_meeting_handoff.h"
@@ -62,6 +64,7 @@
 #include "regional_settings.h"
 #include "sdl_renderer_recovery.h"
 #include "semantic_surface.h"
+#include "sounds.h"
 #include "talker.h"
 #include "vehicle.h"
 #include "vpart_position.h"
@@ -4171,3 +4174,285 @@ TEST_CASE( "radio meeting events age out with the chat log",
     radio_memory::apply( { *memory.compact, "Earlier calls discussed a meeting." } );
     CHECK( recent_meeting_events( key ).empty() );
 }
+
+#if defined(TILES)
+// Run alone in a fresh process and user directory. This exercises the
+// production hail service directly; it does not exercise turn-loop dispatch
+// or a speaker-only crossing.
+TEST_CASE_METHOD( camp_roster_review_fixture,
+                  "direct radio hail service reveals a shared crossing",
+                  "[.][isolated_radio_hail_service]" )
+{
+    using namespace bandit_live_world;
+    restore_radio_fixture_memory restore_memory;
+    restore_radio_fixture_zones restore_zones;
+    const tripoint_abs_omt camp = place( overmap_special_id( "cannibal_camp" ) );
+    const auto region = overmap_buffer.get_existing_om_global( camp );
+    REQUIRE( region.om );
+    overmap_buffer.clear_mongroups();
+    for( int x = -4; x <= 10; ++x ) {
+        for( int y = -4; y <= 4; ++y ) {
+            const auto tile = region.local + point( x, y );
+            if( !region.om->overmap_special_at( tile ) ) {
+                region.om->ter_set( tile, oter_id( "field" ) );
+            }
+        }
+    }
+    REQUIRE( register_abstract_sites_near( state, camp, 0, existing_special_lookup ).created_sites == 1 );
+    const std::string site_id = state.sites.front().site_id;
+    const tripoint_abs_omt meeting = camp + point( 6, 0 );
+    avatar &player = get_avatar();
+    const time_point previous_time = calendar::turn;
+    on_out_of_scope restore_time( [&]() { set_time( previous_time ); } );
+    const tripoint_abs_ms previous_player_pos = player.pos_abs();
+    clear_avatar();
+    player.set_dodges_left( 1 );
+    player.set_free_dodges_left( 0 );
+    player.blocks_left = 1;
+    player.set_pos_abs_only( project_to<coords::ms>( meeting ) );
+    mission *quest = nullptr;
+    on_out_of_scope restore( [&]() {
+        player.reset_all_missions();
+        player.set_pos_abs_only( previous_player_pos );
+        if( quest ) {
+            for( const std::string key : { "result", "contact", "separation" } ) {
+                get_globals().remove_global_value( "radio_meeting_robbery_" + key + "_" +
+                                                    std::to_string( quest->get_id() ) );
+            }
+            remove_radio_fixture_mission( quest );
+        }
+    } );
+    const auto scan = radio_contacts::scan_nearby( meeting );
+    int channel = 0;
+    for( std::size_t i = 0; i < scan.humans.size(); ++i ) {
+        for( const auto &contact : scan.humans[i] ) {
+            if( contact.site_id == site_id ) {
+                channel = static_cast<int>( i ) + 1;
+            }
+        }
+    }
+    REQUIRE( channel > 0 );
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::cannibal, {}, site_id };
+    npc *speaker = radio_contacts::find_speaker( contact, meeting, channel );
+    REQUIRE( speaker );
+    radio_meeting::offer offer;
+    offer.landmark = meeting;
+    const radio_meeting::acceptance accepted = radio_meeting::accept( player, contact,
+            speaker->getID(), channel, offer );
+    const auto created_missions = player.get_active_missions();
+    if( !created_missions.empty() ) {
+        quest = created_missions.front();
+    }
+    REQUIRE( accepted == radio_meeting::acceptance::agreed );
+    REQUIRE( created_missions.size() == 1 );
+    REQUIRE( state.sites.front().radio_outing );
+    auto &outing = *state.sites.front().radio_outing;
+    REQUIRE( outing.members.size() == 3 );
+    auto first = overmap_buffer.find_npc( outing.members[1] );
+    auto second = overmap_buffer.find_npc( outing.members[2] );
+    REQUIRE( first );
+    REQUIRE( second );
+    for( npc *who : { speaker, first.get(), second.get() } ) {
+        who->spawn_at_precise( project_to<coords::ms>( outing.split_tile ) );
+    }
+    radio_meeting::service_camp_outings();
+    site_record *const serviced_site = state.find_site( site_id );
+    REQUIRE( serviced_site );
+    REQUIRE( serviced_site->radio_outing );
+    REQUIRE( serviced_site->radio_outing->split );
+    const tripoint_abs_omt origin = serviced_site->radio_outing->split_tile;
+    const auto outing_member_ids = serviced_site->radio_outing->members;
+    const tripoint_abs_omt destination = origin + point::west;
+    map approach;
+    map &here = approach;
+    swap_map active_approach( here );
+    here.load( project_to<coords::sm>( origin ) - point( 6, 5 ), false );
+    site_record *const live_site = state.find_site( site_id );
+    REQUIRE( live_site );
+    REQUIRE( live_site->radio_outing );
+    auto &live_outing = *live_site->radio_outing;
+    for( const tripoint_bub_ms &tile : here.points_in_rectangle(
+             tripoint_bub_ms( 50, 50, 0 ), tripoint_bub_ms( 85, 80, 0 ) ) ) {
+        here.ter_set( tile, ter_id( "t_floor" ) );
+        here.furn_set( tile, furn_str_id::NULL_ID() );
+    }
+    for( int y = 50; y <= 80; ++y ) {
+        here.ter_set( tripoint_bub_ms( 76, y, 0 ), ter_id( "t_wall" ) );
+    }
+    player.set_pos_abs_only( here.get_abs( tripoint_bub_ms( 72, 60, 0 ) ) );
+    speaker->spawn_at_precise( here.get_abs( tripoint_bub_ms( 73, 60, 0 ) ) );
+    first->spawn_at_precise( here.get_abs( tripoint_bub_ms( 79, 58, 0 ) ) );
+    second->spawn_at_precise( here.get_abs( tripoint_bub_ms( 80, 62, 0 ) ) );
+    std::set<character_id> prior_npcs;
+    for( npc &existing : g->all_npcs() ) {
+        prior_npcs.insert( existing.getID() );
+    }
+    g->load_npcs( &here );
+    std::vector<character_id> admitted_npcs;
+    for( npc &loaded : g->all_npcs() ) {
+        if( !prior_npcs.count( loaded.getID() ) ) {
+            admitted_npcs.push_back( loaded.getID() );
+        }
+    }
+    on_out_of_scope unload( [&]() {
+        player.clear_killer();
+        clear_avatar();
+        for( const character_id id : outing_member_ids ) {
+            g->remove_npc_follower( id );
+        }
+        for( const character_id id : admitted_npcs ) {
+            g->remove_npc( id );
+        }
+        sounds::reset_sounds();
+        sounds::reset_markers();
+    } );
+    set_time_to_day();
+    live_outing.arrival_deadline_turn = to_turn<int>( calendar::turn + 6_hours );
+    here.build_map_cache( 0 );
+    REQUIRE( speaker->is_active() );
+    REQUIRE( first->is_active() );
+    REQUIRE( second->is_active() );
+    REQUIRE( player.pos_abs_omt() == origin );
+    REQUIRE( speaker->pos_abs_omt() == origin );
+    REQUIRE_FALSE( player.sees_without_clairvoyance( here, *first ) );
+    REQUIRE_FALSE( player.sees_without_clairvoyance( here, *second ) );
+    const faction_id original_faction = speaker->get_fac_id();
+    REQUIRE( radio_meeting::recruit_bandit_under_cover( player, *speaker ) );
+    radio_meeting::note_bandit_conversation_closed( player, *speaker );
+    REQUIRE( speaker->is_player_ally() );
+    CHECK_FALSE( radio_meeting::bandit_crossed_with_player( player, *speaker ) );
+    CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
+    software_render_fixture renderer;
+    REQUIRE( renderer.available() );
+    renderer_recovery_test_support::setup_software_ui();
+    semantic_surface_manager manager( "cannibal-crossing-follow-through" );
+    semantic_surface_manager_session session( manager );
+    bool reveal_expected = false;
+    int demands = 0;
+    int dialogues = 0;
+    bool fight_accepted = false;
+    manager.set_receipt_observer( [&]( const semantic_action_receipt &receipt ) {
+        INFO( receipt.rejection_reason );
+        REQUIRE( receipt.accepted );
+        if( receipt.request_id == "cannibal-fight" ) {
+            fight_accepted = receipt.action_id == "shakedown.fight";
+        }
+    } );
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor &frame ) {
+        INFO( frame.kind );
+        REQUIRE( reveal_expected );
+        REQUIRE( ( frame.kind == "shakedown_demand" || frame.kind == "dialogue" ) );
+        if( frame.kind == "shakedown_demand" ) {
+            ++demands;
+            CHECK( frame.payload.at( "opening" ) == "radio_cannibal_ambush" );
+            REQUIRE( frame.valid_actions.size() == 1 );
+            REQUIRE( frame.valid_actions[0].id == "shakedown.fight" );
+            REQUIRE( frame.valid_actions[0].enabled );
+            REQUIRE( manager.submit_request( { frame.run_id, frame.surface_id, frame.frame_id,
+                                               "cannibal-fight", "shakedown.fight", std::nullopt, {} } ) );
+        } else if( frame.kind == "dialogue" ) {
+            ++dialogues;
+            const auto cancel = std::find_if( frame.valid_actions.begin(), frame.valid_actions.end(),
+            []( const semantic_action_descriptor &action ) {
+                return action.id == "dialogue.cancel" && action.enabled;
+            } );
+            REQUIRE( cancel != frame.valid_actions.end() );
+            REQUIRE( manager.submit_request( { frame.run_id, frame.surface_id, frame.frame_id,
+                                               "cannibal-cancel", cancel->id, std::nullopt, {} } ) );
+        }
+    } );
+    // Enter the central submap while crossing west, so update_map does not
+    // recenter the real game's creature tracker on this temporary map.
+    const auto map_origin = here.get_abs_sub();
+    const std::vector<tripoint_abs_ms> steps = {
+        here.get_abs( tripoint_bub_ms( 71, 60, 0 ) ), here.get_abs( tripoint_bub_ms( 70, 60, 0 ) ),
+        here.get_abs( tripoint_bub_ms( 69, 60, 0 ) ), here.get_abs( tripoint_bub_ms( 68, 60, 0 ) ),
+        here.get_abs( tripoint_bub_ms( 67, 60, 0 ) )
+    };
+    const itype_id rock( "rock" );
+    const item_location held = player.i_add( item( rock ) );
+    REQUIRE( held );
+    const auto held_uid = held->uid().get_value();
+    REQUIRE( player.has_amount( rock, 1 ) );
+    npc *collector = nullptr;
+    const auto dispatch_crossing = [&]() {
+        REQUIRE( player.pos_abs_omt() == destination );
+        REQUIRE( speaker->pos_abs_omt() == destination );
+        reveal_expected = true;
+        radio_meeting::service_camp_hail( player );
+        REQUIRE( demands == 1 );
+        REQUIRE( fight_accepted );
+        collector = speaker;
+    };
+    speaker->set_moves( 0 );
+    player.set_moves( 0 );
+    bool player_crossed_first = false;
+    for( const tripoint_abs_ms &step : steps ) {
+        calendar::turn += 1_turns;
+        player.process_turn();
+        REQUIRE( player.get_moves() > 0 );
+        REQUIRE( g->walk_move( here.get_bub( step ), false, false ) );
+        REQUIRE( player.pos_abs() == step );
+        REQUIRE( here.get_abs_sub() == map_origin );
+        if( !player_crossed_first && player.pos_abs_omt() == destination ) {
+            REQUIRE( speaker->pos_abs_omt() == origin );
+            player_crossed_first = true;
+        }
+        const bool shared_position = player.pos_abs_omt() == destination &&
+                                     speaker->pos_abs_omt() == destination;
+        if( shared_position ) {
+            REQUIRE( radio_meeting::bandit_crossed_with_player( player, *speaker ) );
+            dispatch_crossing();
+            break;
+        }
+        REQUIRE( radio_meeting::take_camp_hail( player ) == nullptr );
+        radio_meeting::service_camp_hail( player );
+        speaker->process_turn();
+        for( int actions = 0; actions < 10 && speaker->get_moves() > 0; ++actions ) {
+            speaker->move();
+            if( player.pos_abs_omt() == destination && speaker->pos_abs_omt() == destination ) {
+                REQUIRE( radio_meeting::bandit_crossed_with_player( player, *speaker ) );
+                dispatch_crossing();
+                break; // Observe the first qualifying follower action.
+            }
+            REQUIRE( radio_meeting::take_camp_hail( player ) == nullptr );
+            radio_meeting::service_camp_hail( player );
+        }
+        if( collector ) {
+            break;
+        }
+    }
+    for( int turn = 0; !collector && turn < 20; ++turn ) {
+        calendar::turn += 1_turns;
+        player.process_turn();
+        speaker->process_turn();
+        for( int actions = 0; actions < 10 && speaker->get_moves() > 0; ++actions ) {
+            speaker->move();
+            if( player.pos_abs_omt() == destination && speaker->pos_abs_omt() == destination ) {
+                REQUIRE( radio_meeting::bandit_crossed_with_player( player, *speaker ) );
+                dispatch_crossing();
+                break;
+            }
+            REQUIRE( radio_meeting::take_camp_hail( player ) == nullptr );
+            radio_meeting::service_camp_hail( player );
+        }
+    }
+    REQUIRE( collector == speaker );
+    REQUIRE( player_crossed_first );
+    REQUIRE( player.pos_abs_omt() == destination );
+    REQUIRE( speaker->pos_abs_omt() == destination );
+    REQUIRE_FALSE( player.sees_without_clairvoyance( here, *first ) );
+    REQUIRE_FALSE( player.sees_without_clairvoyance( here, *second ) );
+    CHECK_FALSE( speaker->is_player_ally() );
+    CHECK( speaker->get_fac_id() == original_faction );
+    CHECK( radio_meeting::camp_combat_active( quest->get_id() ) );
+    CHECK( demands == 1 );
+    REQUIRE( fight_accepted );
+    CHECK( dialogues == 0 );
+    REQUIRE( held );
+    CHECK( held->uid().get_value() == held_uid );
+    CHECK( player.has_item( *held ) );
+    CHECK( speaker->is_enemy() );
+    CHECK( demands == 1 );
+}
+#endif
