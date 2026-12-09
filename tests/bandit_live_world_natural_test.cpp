@@ -2484,7 +2484,9 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
                 player.set_speed_base( 25 );
                 fighter.personality.aggression = 20;
                 fighter.remove_weapon();
-                fighter.inv->clear();
+                fighter.remove_items_with( [&]( const item &it ) {
+                    return !fighter.is_worn( it );
+                } );
                 item machete( itype_id( "machete" ) );
                 REQUIRE( fighter.wield( machete ) );
                 fighter.setpos( here, tripoint_bub_ms( 20, 14, 0 ), false );

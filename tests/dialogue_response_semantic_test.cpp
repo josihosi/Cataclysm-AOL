@@ -23,6 +23,7 @@
 #include "map_helpers.h"
 #include "npc.h"
 #include "player_helpers.h"
+#include "sdl_renderer_recovery.h"
 #include "semantic_surface.h"
 #include "talker.h"
 #include "type_id.h"
@@ -81,23 +82,33 @@ void prepare_dialogue( dialogue &d )
 class dialogue_renderer
 {
     public:
-        dialogue_renderer() : owns_terminal( !catacurses::stdscr ),
-            locale( std::setlocale( LC_CTYPE, nullptr ) ) {
+        dialogue_renderer() : locale( std::setlocale( LC_CTYPE, nullptr ) ) {
             REQUIRE( std::setlocale( LC_CTYPE, "en_US.UTF-8" ) != nullptr );
+#if defined(TILES)
+            REQUIRE( renderer.available() );
+            renderer_recovery_test_support::setup_software_ui();
+#else
             if( owns_terminal ) {
                 catacurses::init_interface();
                 catacurses::resizeterm();
             }
+#endif
         }
         ~dialogue_renderer() {
+#if !defined(TILES)
             if( owns_terminal ) {
                 catacurses::endwin();
             }
+#endif
             std::setlocale( LC_CTYPE, locale.c_str() );
         }
     private:
-        bool owns_terminal;
         std::string locale;
+#if defined(TILES)
+        software_render_fixture renderer;
+#else
+        bool owns_terminal = !catacurses::stdscr;
+#endif
 };
 } // namespace
 

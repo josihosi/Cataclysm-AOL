@@ -91,8 +91,6 @@ static const zone_type_id zone_type_CAMP_LOCKER( "CAMP_LOCKER" );
 static const zone_type_id zone_type_UNLOAD_ALL( "UNLOAD_ALL" );
 static const zone_type_id zone_type_VEHICLE_REPAIR( "VEHICLE_REPAIR" );
 
-static const activity_id ACT_MOVE_LOOT( "ACT_MOVE_LOOT" );
-
 namespace
 {
 template <class T>
@@ -3779,7 +3777,6 @@ static const zone_type_id zone_type_LOOT_AMMO( "LOOT_AMMO" );
 static const zone_type_id zone_type_LOOT_BOOKS( "LOOT_BOOKS" );
 static const zone_type_id zone_type_LOOT_CLOTHING( "LOOT_CLOTHING" );
 static const zone_type_id zone_type_LOOT_CONTAINERS( "LOOT_CONTAINERS" );
-static const zone_type_id zone_type_LOOT_CUSTOM( "LOOT_CUSTOM" );
 static const zone_type_id zone_type_LOOT_DRUGS( "LOOT_DRUGS" );
 static const zone_type_id zone_type_LOOT_GUNS( "LOOT_GUNS" );
 static const zone_type_id zone_type_LOOT_MAGAZINES( "LOOT_MAGAZINES" );

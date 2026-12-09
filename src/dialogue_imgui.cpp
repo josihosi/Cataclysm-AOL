@@ -228,13 +228,14 @@ void dialogue_imgui_impl::draw_controls()
 
 cataimgui::bounds dialogue_imgui_impl::get_bounds()
 {
-    // This allows us to occupy all space except the sidebar.
-    ImVec2 viewport = ImGui::GetMainViewport()->WorkSize;
-    return { 0,
-             0,
-             window_width,
-             viewport.y
-           };
+    // Measure the font during drawing, not when constructing the dialogue.
+    // Native callers can open the dialogue before the renderer's first frame.
+    const ImVec2 viewport = ImGui::GetMainViewport()->WorkSize;
+    const int sidebar_columns = panel_manager::get_manager().get_width_right() +
+                                panel_manager::get_manager().get_width_left();
+    window_width = viewport.x - str_width_to_pixels( sidebar_columns );
+    window_height = viewport.y;
+    return { 0, 0, window_width, window_height };
 }
 
 void dialogue_imgui::draw_dialogue_imgui( bool is_computer, bool is_not_conversation,

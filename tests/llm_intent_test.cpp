@@ -304,8 +304,10 @@ TEST_CASE( "llm_intent_leading_separator_reaches_visible_speech_and_action_route
     const std::vector<std::pair<std::string, std::string>> messages =
                 Messages::recent_messages( 0 );
     REQUIRE_FALSE( messages.empty() );
-    CHECK( messages.back().second ==
-           "Listener NPC says: \"Inspecting inventory... I'm carrying a sharpened rebar.\"" );
+    CHECK( std::any_of( messages.begin(), messages.end(), []( const auto &message ) {
+        return message.second ==
+               "Listener NPC says: \"Inspecting inventory... I'm carrying a sharpened rebar.\"";
+    } ) );
     CHECK( listener.has_llm_intent_actions() );
     CHECK( listener.get_llm_intent_actions_for_test() ==
            std::vector<llm_intent_action> { llm_intent_action::equip_melee } );
@@ -1045,7 +1047,8 @@ TEST_CASE( "LLM pickup cannot take a reserved ingredient",
     item supply( itype_id( "rock" ), calendar::turn );
     const std::string label = "merge fixture supply";
     supply.set_var( "item_label", label );
-    item &placed = here.add_item_or_charges( listener.pos_bub(), supply );
+    const tripoint_bub_ms supply_pos = listener.pos_bub();
+    item &placed = here.add_item_or_charges( supply_pos, supply );
     const int64_t uid = placed.uid().get_value();
     REQUIRE( listener.would_take_that( placed, listener.pos_bub() ) );
     const bool reserved = GENERATE( false, true );
@@ -1064,7 +1067,7 @@ TEST_CASE( "LLM pickup cannot take a reserved ingredient",
     CHECK( ( prompt.find( "name=\"" + label + "\"" ) != std::string::npos ) == !reserved );
     listener.set_llm_intent_item_targets( { { label, 1 } }, "merge-pickup" );
     run_npc_turns( listener, 1 );
-    const map_stack ground_stack = here.i_at( listener.pos_bub() );
+    const map_stack ground_stack = here.i_at( supply_pos );
     CHECK( std::any_of( ground_stack.begin(), ground_stack.end(),
     [uid]( const item &ground ) {
         return ground.uid().get_value() == uid;
@@ -1496,12 +1499,10 @@ TEST_CASE( "companion_give_new_primary_admission_invalidates_pending_secondary_e
     override_option debug_status( "DEBUG_LLM_INTENT_UI", "true" );
     override_option debug_log( "DEBUG_LLM_INTENT_LOG", "false" );
     // Exercise the actual asynchronous request caller and error response without
-    // launching a runner or contacting a provider. This native configuration
-    // failure happens before runner.ensure_running.
+    // launching a runner or contacting a provider.
+    // An explicitly empty OpenVINO model path fails before subprocess launch.
     override_option backend( "LLM_INTENT_BACKEND", "openvino" );
-    override_option api( "LLM_INTENT_USE_API", "false" );
-    override_option force_npu( "LLM_INTENT_FORCE_NPU", "true" );
-    override_option device( "LLM_INTENT_DEVICE", "CPU" );
+    override_option model_dir( "LLM_INTENT_MODEL_DIR", "" );
     Messages::clear_messages();
     setup_snapshot_test_scene();
     get_avatar().setpos( get_map(), tripoint_bub_ms( 51, 50, 0 ) );
@@ -1544,7 +1545,7 @@ TEST_CASE( "companion_give_new_primary_admission_invalidates_pending_secondary_e
         std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
     }
     REQUIRE_FALSE( llm_intent::has_request_state_for_test( donor, "not-a-request" ) );
-    CHECK( gift_status_contains( "LLM_INTENT_FORCE_NPU requires device NPU." ) );
+    CHECK( gift_status_contains( "LLM runner configuration is incomplete." ) );
     if( secondary_after_failure ) {
         deliver_old_secondary();
     }

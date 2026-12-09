@@ -44,9 +44,8 @@ class dialogue_imgui_impl : public cataimgui::window
         }
 
     private:
-        float window_width = ImGui::GetMainViewport()->WorkSize.x - float( str_width_to_pixels(
-                                 panel_manager::get_manager().get_width_right() + panel_manager::get_manager().get_width_left() ) );
-        float window_height = ImGui::GetMainViewport()->WorkSize.y;
+        float window_width = 0.0f;
+        float window_height = 0.0f;
 
         struct history_message {
             inline history_message( nc_color c, const std::string &t ) : color( c ), text( t ) {}
