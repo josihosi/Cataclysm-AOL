@@ -1316,7 +1316,6 @@ TEST_CASE( "overmap_terrain_coverage", "[overmap][slow]" )
         std::cout << id.str() << ',';
     }
     std::cout << '\n';
-    const auto &default_settings = overmap_buffer.get_default_settings( point_abs_om() );
     const int city_size = region_settings_default->get_settings_city().city_size;
     for( const overmap_special &sp : overmap_specials::get_all() ) {
         if( !sp.can_spawn( city_size ) ) {
