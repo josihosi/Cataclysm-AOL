@@ -821,7 +821,7 @@ class bounded_debug_stream : public std::ostream
         class buffer : public std::streambuf
         {
             public:
-                explicit buffer( std::string path ) : path( std::move( path ) ) {
+                explicit buffer( std::filesystem::path path ) : path( std::move( path ) ) {
                     std::error_code error;
                     const auto size = std::filesystem::file_size( this->path, error );
                     bytes = error ? 0 : size;
@@ -864,7 +864,8 @@ class bounded_debug_stream : public std::ostream
             private:
                 bool replace() {
                     const auto started = std::chrono::steady_clock::now();
-                    const std::string temporary = path + ".next";
+                    std::filesystem::path temporary = path;
+                    temporary += ".next";
                     std::ofstream replacement( temporary, std::ios::binary | std::ios::trunc );
                     const std::string marker = "[Earlier diagnostic log window discarded]\n";
                     replacement << marker;
@@ -889,12 +890,12 @@ class bounded_debug_stream : public std::ostream
                     return bool( output );
                 }
                 static constexpr std::size_t limit = 8 * 1024 * 1024;
-                std::string path;
+                std::filesystem::path path;
                 std::ofstream output;
                 std::size_t bytes = 0;
         } buffer_;
     public:
-        explicit bounded_debug_stream( const std::string &path ) :
+        explicit bounded_debug_stream( const std::filesystem::path &path ) :
             std::ostream( nullptr ), buffer_( path ) {
             rdbuf( &buffer_ );
         }
