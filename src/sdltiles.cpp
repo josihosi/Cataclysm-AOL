@@ -2446,7 +2446,6 @@ void renderer_resource_coordinator::end_atlas_upload()
 // Whether this fixture initialized the video subsystem (so teardown must quit
 // it) and the SDL_VIDEODRIVER value to restore afterwards.
 static bool test_fixture_acquired_video = false;
-static bool test_fixture_acquired_ttf = false;
 static bool test_fixture_ui = false;
 static int test_fixture_termx;
 static int test_fixture_termy;
@@ -7510,10 +7509,27 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
         CheckMessages();
     }
 #else
+    // SDL can block indefinitely for native input, while the semantic
+    // session's wake source is a separate FIFO rather than an SDL event.
+    // Reuse the display cadence only while such a session owns the input.
+    const auto wait_for_input = [&]( const std::optional<uint32_t> &remaining ) {
+        int delay = input_wait_ms( remaining );
+        if( active_semantic_surface_manager() != nullptr ) {
+            const int cadence = static_cast<int>( interval );
+            delay = delay < 0 ? cadence : std::min( delay, cadence );
+        }
+        WaitForEvent( delay );
+    };
+    if( poll_sdl_semantic_surface_request() ) {
+        return input_event();
+    }
     if( inputdelay < 0 ) {
         CheckMessages();
         while( last_input.type == input_event_t::error ) {
-            WaitForEvent( input_wait_ms( std::nullopt ) );
+            wait_for_input( std::nullopt );
+            if( poll_sdl_semantic_surface_request() ) {
+                return input_event();
+            }
             CheckMessages();
         }
     } else if( inputdelay > 0 ) {
@@ -7526,7 +7542,10 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
                 last_input.type = input_event_t::timeout;
                 break;
             }
-            WaitForEvent( input_wait_ms( left ) );
+            wait_for_input( left );
+            if( poll_sdl_semantic_surface_request() ) {
+                return input_event();
+            }
             CheckMessages();
         }
     } else {

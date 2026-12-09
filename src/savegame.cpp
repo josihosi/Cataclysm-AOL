@@ -559,29 +559,6 @@ void overmap::unserialize_monster_owners( const JsonMember &om_member,
         load_legacy_monstergroups( om_member, mode );
     } else if( name == "monster_groups" ) {
         load_monster_groups( om_member, mode );
-    } else if( name == "monster_map" ) {
-        // Migration code for old "monster_map" to new "horde_map"
-        JsonArray monster_map_json = om_member;
-        while( monster_map_json.has_more() ) {
-            tripoint_om_sm monster_location;
-            monster new_monster;
-            monster_location.deserialize( monster_map_json.next_value() );
-            JsonObject saved = monster_map_json.next_object();
-            new_monster.deserialize( saved, project_combine( loc, monster_location ) );
-            if( new_monster.is_caol_predator() && !has_saved_predator_identity( saved ) ) {
-                overmap_buffer.adopt_legacy_predator_identity( new_monster,
-                        "monster_map:" + new_monster.pos_abs().to_string() );
-            }
-            const auto accepted = hordes.spawn_entity( new_monster.pos_abs(), new_monster, true );
-            if( accepted ) {
-                new_monster.transfer_owned_items_to( *( *accepted )->second.monster_data );
-            }
-            if( accepted && overmap_buffer.find_loaded_overmap( pos() ) == this &&
-                ( *accepted )->second.monster_data->is_caol_predator() ) {
-                overmap_buffer.confirm_predator_position( *( *accepted )->second.monster_data,
-                        predator_activation::representation::abstract, ( *accepted )->first );
-            }
-        }
     } else if( name == "horde_map" ) {
         JsonArray monster_map_json = om_member;
         while( monster_map_json.has_more() ) {
@@ -764,16 +741,6 @@ void overmap::unserialize( const JsonObject &jsobj )
         if( name == "region_id" ) {
             std::string new_region_id;
             om_member.read( new_region_id );
-            if( settings->id.str() != new_region_id ) {
-                region_settings_id new_region_set( new_region_id );
-                //migrate old save region settings to new saves (remove in 0.J)
-                if( new_region_id == "default" ) {
-                    new_region_set = overmap_buffer.get_default_settings( pos() ).id;
-                }
-                if( new_region_set.is_valid() ) {
-                    settings = new_region_set;
-                }
-            }
         } else if( name == "mongroups" || name == "monster_groups" ) {
             unserialize_monster_owners( om_member, monster_owner_decode_mode::normal_load );
         } else if( name == "cities" ) {
@@ -873,7 +840,7 @@ void overmap::unserialize( const JsonObject &jsobj )
                 }
                 radios.push_back( new_radio );
             }
-        } else if( name == "monster_map" || name == "horde_map" ) {
+        } else if( name == "horde_map" ) {
             unserialize_monster_owners( om_member, monster_owner_decode_mode::normal_load );
         } else if( name == "map_data" ) {
             JsonArray map_data_json = om_member;

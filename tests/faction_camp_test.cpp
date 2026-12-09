@@ -244,7 +244,8 @@ static void create_rect_zone( const std::string &name,
 static int count_character_items( Character &who, const itype_id &type )
 {
     int count = 0;
-    who.visit_items( [&]( item * node, item * ) {
+    who.visit_items( [&]( item_location loc ) {
+        item *node = loc.get_item();
         if( node != nullptr && node->typeId() == type ) {
             count++;
         }
@@ -7461,7 +7462,8 @@ TEST_CASE(
     bool worker_has_plate = false;
     bool worker_has_ear_muffs = false;
     bool worker_has_helmet = false;
-    worker.visit_items( [&]( item * node, item * ) {
+    worker.visit_items( [&]( item_location loc ) {
+        item *node = loc.get_item();
         if( node == nullptr ) {
             return VisitResponse::NEXT;
         }
@@ -7841,7 +7843,8 @@ TEST_CASE( "camp_locker_service_readies_ranged_loadouts_from_locker_supply",
     int compatible_ammo_total = weapon->magazine_current()->ammo_remaining();
     worker.visit_items( [&weapon, &compatible_magazines,
                                   &loaded_compatible_magazines,
-             &compatible_ammo_total]( item * node, item * ) {
+             &compatible_ammo_total]( item_location loc ) {
+        item *node = loc.get_item();
         if( node != nullptr && node->is_magazine() &&
             weapon->can_reload_with( *node, false ) ) {
             compatible_magazines++;
@@ -8448,7 +8451,7 @@ TEST_CASE( "camp_locker_losing_managed_gear_waits_for_next_morning",
     REQUIRE( worker.is_wearing( itype_duffelbag ) );
     CHECK_FALSE( worker.is_wearing( itype_daypack ) );
 
-    std::list<item> removed = worker.remove_worn_items_with( []( item & it ) {
+    std::list<item> removed = worker.remove_worn_items_with( []( const item & it ) {
         return it.typeId() == itype_duffelbag;
     } );
     REQUIRE( removed.size() == 1 );

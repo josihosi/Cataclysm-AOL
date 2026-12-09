@@ -968,6 +968,7 @@ static const npc_class_id NC_EVAC_SHOPKEEP( "NC_EVAC_SHOPKEEP" );
 static const skill_id skill_firstaid( "firstaid" );
 
 static const trait_id trait_IGNORE_SOUND( "IGNORE_SOUND" );
+static const trait_id trait_NPC_STASIS( "NPC_STASIS" );
 static const trait_id trait_RETURN_TO_START_POS( "RETURN_TO_START_POS" );
 static const trait_id trait_SAPROPHAGE( "SAPROPHAGE" );
 static const trait_id trait_SAPROVORE( "SAPROVORE" );
@@ -1093,36 +1094,6 @@ const char *classify_comparison( decision_category bt, decision_category cascade
         return "unmodeled";
     }
     return bt == cascade ? "converged" : "DIVERGED";
-}
-
-static decision_category cascade_action_to_category( npc_action action )
-{
-    switch( action ) {
-        case npc_melee:
-        case npc_shoot:
-        case npc_do_attack:
-        case npc_reach_attack:
-        case npc_aim:
-        case npc_flee:
-        case npc_avoid_friendly_fire:
-            return decision_category::combat;
-        case npc_investigate_sound:
-            return decision_category::investigate;
-        case npc_sleep:
-            return decision_category::needs;
-        case npc_follow_player:
-        case npc_follow_embarked:
-            return decision_category::follow;
-        case npc_goto_to_this_pos:
-            return decision_category::order;
-        case npc_return_to_guard_pos:
-            return decision_category::duty;
-        case npc_undecided:
-        case npc_pause:
-            return decision_category::idle;
-        default:
-            return decision_category::unmodeled;
-    }
 }
 
 
@@ -1378,6 +1349,9 @@ bool good_for_pickup( const item &it, npc &who, const tripoint_bub_ms &there )
 bool good_for_llm_targeted_pickup( const item &it, npc &who,
                                    const tripoint_bub_ms &there )
 {
+    if( craft_reservation::contains_reserved( it ) || craft_reservation::contains_live_craft( it ) ) {
+        return false;
+    }
     const bool can_carry_wear_or_wield = who.can_take_that( it ) ||
                                          who.can_wear( it ).success() ||
                                          who.can_wield( it ).success();
@@ -1431,21 +1405,6 @@ static bool npc_has_active_camp_patrol_runtime( const npc &who )
         return ( *camp )->get_current_patrol_runtime( who.getID(), calendar::turn ).has_value();
     }
     return false;
-}
-
-static const char *legacy_need_name( const npc::need_goal_id id )
-{
-    switch( id ) {
-        case npc::need_goal_id::eat_food:
-            return "need_food";
-        case npc::need_goal_id::drink_water:
-            return "need_water";
-        case npc::need_goal_id::seek_warmth:
-            return "need_warmth";
-        case npc::need_goal_id::go_to_sleep:
-            return "need_sleep";
-    }
-    return "need_unknown";
 }
 
 bool compare_sound_alert( const dangerous_sound &sound_a,
@@ -3434,7 +3393,7 @@ bool npc::apply_llm_intent_item_targets()
                 continue;
             }
             const std::optional<vpart_reference> cargo = vp.cargo();
-            if( !cargo || cargo->has_feature( "LOCKED" ) ) {
+            if( !cargo || cargo->has_feature( "LOCKED" ) || !would_take_that( cargo->vehicle(), p ) ) {
                 continue;
             }
             for( item &it : cargo->items() ) {
@@ -4028,6 +3987,8 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         if( is_walking_with() && player_moving_vehicle_for_follow() != nullptr ) {
             action = npc_pause;
         } else {
+            const npc_attitude saved_att = attitude;
+            const npc_mission saved_mis = mission;
             behavior::character_oracle_t oracle( this );
             behavior::tree decision_tree;
             decision_tree.add( &behavior_node_t_npc_decision.obj() );
@@ -6335,46 +6296,6 @@ bool npc::wont_hit_friend( const tripoint_bub_ms &tar, const item &it,
     return true;
 }
 
-bool npc::enough_time_to_reload( const item &gun ) const
-{
-    const map &here = get_map();
-
-    const std::optional<ammotype> at = item::ammotype_of( gun.ammo_default() );
-    item temp_ammo( gun.ammo_default() );
-    item_location loc( const_cast<npc &>( *this ), &temp_ammo );
-    int rltime = item_reload_cost( gun, *loc,
-                                   at ? gun.ammo_capacity( *at ) : 0 );
-    const float turns_til_reloaded = static_cast<float>( rltime ) / get_speed();
-
-    const Creature *target = current_target();
-    if( target == nullptr ) {
-        add_msg_debug( debugmode::DF_NPC_ITEMAI, "%s can't see anyone around: great time to reload.",
-                       name );
-        return true;
-    }
-
-    const int distance = rl_dist( pos_bub(), target->pos_bub() );
-    const float target_speed = target->speed_rating();
-    const float turns_til_reached = distance / target_speed;
-    if( target->is_avatar() || target->is_npc() ) {
-        const Character &foe = dynamic_cast<const Character &>( *target );
-        const item_location weapon = foe.get_wielded_item();
-        // TODO: Allow reloading if the player has a low accuracy gun
-        if( sees( here, foe ) && weapon && weapon->is_gun() && rltime > 200 &&
-            weapon->gun_range( true ) > distance + turns_til_reloaded / target_speed ) {
-            // Don't take longer than 2 turns if player has a gun
-            add_msg_debug( debugmode::DF_NPC_ITEMAI, "%s is shy about reloading with &s standing right there.",
-                           name, foe.name );
-            return false;
-        }
-    }
-
-    // TODO: Handle monsters with ranged attacks and players with CBMs
-    add_msg_debug( debugmode::DF_NPC_ITEMAI, "%s turns to reload: %i./nTurns til reached: %i.", name,
-                   static_cast<int>( turns_til_reloaded ), static_cast<int>( turns_til_reached ) );
-    return turns_til_reloaded < turns_til_reached;
-}
-
 void npc::aim( const Target_attributes &target_attributes )
 {
     const item_location weapon = get_wielded_item();
@@ -7459,7 +7380,6 @@ std::list<item>
 npc_pickup_from_stack_llm_targeted( npc &who, T &items, F filter,
                                     const tripoint_bub_ms &where );
 
-template <typename T> std::list<item> npc_pickup_from_stack( npc &who, T &items );
 
 void npc::pick_up_item()
 {
@@ -7520,9 +7440,11 @@ void npc::pick_up_item()
     const bool has_cargo = vp && !vp->has_feature( "LOCKED" );
     const std::optional<npc_reach> reach = pickup_reach( *this );
 
+    const bool zone_forbidden_now =
+        is_player_ally() && g->check_zone( zone_type_NO_NPC_PICKUP, wanted_item_pos );
     if( ( !here.has_items( wanted_item_pos ) && !has_cargo &&
           !here.is_harvestable( wanted_item_pos ) && sees( here, wanted_item_pos ) ) ||
-        ( is_player_ally() && g->check_zone( zone_type_NO_NPC_PICKUP, wanted_item_pos ) ) ||
+        zone_forbidden_now ||
         ( reach && !reach->contains( here.get_abs( wanted_item_pos ) ) ) ) {
         // Items we wanted no longer exist and we can see it
         // Or player who is leading us doesn't want us to pick it up
@@ -7544,10 +7466,12 @@ void npc::pick_up_item()
     // 'I' now standing in front of the shopkeeper/player that I am about to steal
     // from?
     if( wanted_item ) {
-        const bool still_pickup_ok =
+        const bool allowed_cargo = wanted_item.where_recursive() != item_location::type::vehicle ||
+                                   ( has_cargo && would_take_that( vp->vehicle(), wanted_item_pos ) );
+        const bool still_pickup_ok = allowed_cargo && (
             llm_targeted ? ::good_for_llm_targeted_pickup( *wanted_item, *this,
                     wanted_item_pos )
-            : ::good_for_pickup( *wanted_item, *this, wanted_item_pos );
+            : ::good_for_pickup( *wanted_item, *this, wanted_item_pos ) );
         if( !still_pickup_ok ) {
             add_msg_debug( debugmode::DF_NPC_ITEMAI,
                            "%s canceling pickup - situation changed since they "
@@ -7565,7 +7489,14 @@ void npc::pick_up_item()
         }
     }
 
-    if( llm_targeted && wanted_item ) {
+    if( llm_targeted && !wanted_item ) {
+        fetching_item = false;
+        finish_llm_action( llm_action_phase::blocked, "pickup.item_missing" );
+        log_look_around_pickup( "canceled (item missing)" );
+        move_pause();
+        return;
+    }
+    if( llm_targeted ) {
         const bool can_store = can_take_that( *wanted_item );
         const bool can_wear_item = can_wear( *wanted_item ).success();
         const bool can_wield_item = can_wield( *wanted_item ).success();
@@ -7890,14 +7821,7 @@ npc_pickup_from_stack_llm_targeted( npc &who, T &items, F filter,
     return picked_up;
 }
 
-template <typename T>
-std::list<item> npc_pickup_from_stack( npc &who, T &items )
-{
-    return npc_pickup_from_stack_filtered(
-    who, items, []( const item & ) {
-        return true;
-    }, true );
-}
+
 
 bool npc::can_take_that( const item &it )
 {
@@ -8027,9 +7951,9 @@ bool npc::would_take_faction_goods( const faction_id &owner, const take_kind tak
 std::list<item> npc::pick_up_item_map( const tripoint_bub_ms &where )
 {
     map_stack stack = get_map().i_at( where );
-    return npc_pickup_from_stack( *this, stack, [this, &where]( const item & it ) {
+    return npc_pickup_from_stack_filtered( *this, stack, [this, &where]( const item & it ) {
         return would_take_that( it, where );
-    } );
+    }, true );
 }
 
 std::list<item> npc::pick_up_item_vehicle( vehicle &veh, int part_index )
@@ -8037,9 +7961,9 @@ std::list<item> npc::pick_up_item_vehicle( vehicle &veh, int part_index )
     vehicle_stack stack = veh.get_items( veh.part( part_index ) );
     const tripoint_bub_ms where = veh.bub_part_pos( get_map(), part_index );
     const bool may_take_cargo = would_take_that( veh, where );
-    return npc_pickup_from_stack( *this, stack, [this, &where, may_take_cargo]( const item & it ) {
+    return npc_pickup_from_stack_filtered( *this, stack, [this, &where, may_take_cargo]( const item & it ) {
         return may_take_cargo && would_take_that( it, where );
-    } );
+    }, true );
 }
 
 bool npc::find_corpse_to_pulp()
@@ -8266,11 +8190,14 @@ item *npc::evaluate_best_gun() const
     item *best = weapon && weapon->is_gun() ? &*weapon : nullptr;
     double best_value = best ? evaluate_weapon( *best ) : 0.0;
 
-    visit_items( [this, &best_value, &best]( item * node, item * ) {
+    visit_items( [this, &best_value, &best]( item_location node ) {
+        if( craft_reservation::contains_reserved( *node ) ) {
+            return VisitResponse::SKIP;
+        }
         if( node->is_gun() && can_wield( *node ).success() ) {
             const double weapon_value = evaluate_weapon( *node );
             if( weapon_value > best_value ) {
-                best = const_cast<item *>( node );
+                best = node.get_item();
                 best_value = weapon_value;
             }
             return VisitResponse::SKIP;
@@ -8309,12 +8236,15 @@ item *npc::evaluate_best_silent_gun() const
                  : nullptr;
     double best_value = best ? evaluate_weapon( *best ) : 0.0;
 
-    visit_items( [this, &best_value, &best, &has_silent_mode]( item * node, item * ) {
+    visit_items( [this, &best_value, &best, &has_silent_mode]( item_location node ) {
+        if( craft_reservation::contains_reserved( *node ) ) {
+            return VisitResponse::SKIP;
+        }
         if( node->is_gun() && can_wield( *node ).success() &&
             has_silent_mode( *node ) ) {
             const double weapon_value = evaluate_weapon( *node );
             if( weapon_value > best_value ) {
-                best = const_cast<item *>( node );
+                best = node.get_item();
                 best_value = weapon_value;
             }
             return VisitResponse::SKIP;
@@ -8332,11 +8262,14 @@ item *npc::evaluate_best_melee() const
         weapon && weapon->is_melee() && !weapon->is_gun() ? &*weapon : nullptr;
     double best_value = best ? evaluate_weapon( *best ) : 0.0;
 
-    visit_items( [this, &best_value, &best]( item * node, item * ) {
+    visit_items( [this, &best_value, &best]( item_location node ) {
+        if( craft_reservation::contains_reserved( *node ) ) {
+            return VisitResponse::SKIP;
+        }
         if( node->is_melee() && !node->is_gun() && can_wield( *node ).success() ) {
             const double weapon_value = evaluate_weapon( *node );
             if( weapon_value > best_value ) {
-                best = const_cast<item *>( node );
+                best = node.get_item();
                 best_value = weapon_value;
             }
             return VisitResponse::SKIP;

@@ -1,5 +1,7 @@
 #include "map.h" // IWYU pragma: associated
 
+#include "migo_population_native.h"
+
 #include <algorithm>
 #include <bitset>
 #include <cstdint>

@@ -968,8 +968,9 @@ ret_val<item *> Character::receive_gift( Character &donor, item &gift )
         last_item = received->typeId();
         recoil = MAX_RECOIL;
         received->on_wield( *this );
-        inv->update_invlet( *received );
-        inv->update_cache_with_item( *received );
+        if( avatar *player = as_avatar() ) {
+            player->update_invlet( *received );
+        }
         wielded = true;
         item_location loc( *this, received );
         get_event_bus().send_with_talker( this, &loc,
@@ -986,7 +987,7 @@ ret_val<item *> Character::receive_gift( Character &donor, item &gift )
         // A handoff does not tilt or empty the selected container. on_pickup()
         // can spill open pockets, so notify the new carrier without that action.
         flag_encumbrance();
-        on_item_acquire( *received );
+        on_item_acquire( item_location( *this, received ) );
     }
     return ret_val<item *>::make_success( received );
 }

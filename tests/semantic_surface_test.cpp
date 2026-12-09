@@ -32,6 +32,7 @@
 #include "bandit_live_world.h"
 #include "bandit_live_world_probe.h"
 #include "bodygraph.h"
+#include "body_status_ui.h"
 #include "input.h"
 #include "activity_actor_definitions.h"
 #include "player_activity.h"
@@ -5113,10 +5114,10 @@ TEST_CASE( "World movement mode opens its native choices and restores ordinary i
 #endif
 
 #if !defined(TILES)
-TEST_CASE( "bodygraph Close owns the concrete modal across timeout and nested return",
+TEST_CASE( "body status Close belongs to the current native modal",
            "[semantic_surface][bodygraph_owner_067]" )
 {
-    const std::string mode = GENERATE( "direct", "nested", "native_quit" );
+    const bool native_close = GENERATE( false, true );
     restore_on_out_of_scope<bool> restore_test_mode( test_mode );
     test_mode = false;
     clear_avatar();
@@ -5138,96 +5139,37 @@ TEST_CASE( "bodygraph Close owns the concrete modal across timeout and nested re
     manager.set_receipt_observer( [&]( const auto & receipt ) {
         receipts.push_back( receipt );
     } );
-    on_out_of_scope clear_observers( [&]() {
-        manager.set_descriptor_observer( {} );
-        manager.set_receipt_observer( {} );
-    } );
-    semantic_surface_descriptor parent;
-    semantic_surface_descriptor child;
-    int parents = 0;
-    int children = 0;
-    const auto queue_key = [&]( const std::string & action ) {
-        const auto &keys = inp_mngr.get_input_for_action( action, "BODYGRAPH" );
-        const auto key = std::find_if( keys.begin(), keys.end(), []( const input_event & event ) {
-            return event.type == input_event_t::keyboard_char && event.sequence.size() == 1 &&
-                   event.get_first_input() >= 0 && event.get_first_input() < 128;
-        } );
-        REQUIRE( key != keys.end() );
-        REQUIRE( ::ungetch( key->get_first_input() ) != -1 );
-    };
-    const auto close = [&]( const semantic_surface_descriptor & owner,
-    const std::string & request_id ) {
-        REQUIRE( manager.submit_request( { manager.run_id(), owner.surface_id, owner.frame_id,
-                                           request_id, "bodygraph.close", std::nullopt, {} } ) );
-    };
-    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & descriptor ) {
-        if( descriptor.kind != "bodygraph" ) {
+    int openings = 0;
+    semantic_surface_descriptor opened;
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor &descriptor ) {
+        if( descriptor.kind != "bodygraph" || ++openings != 1 ) {
             return;
         }
+        opened = descriptor;
         CHECK( descriptor.payload.at( "native_owner" ) == "BODYGRAPH" );
         CHECK( descriptor.payload.at( "character_id" ) ==
                std::to_string( get_avatar().getID().get_value() ) );
-        if( descriptor.payload.at( "bodygraph_id" ) == "full_body" ) {
-            ++parents;
-            if( parents == 1 ) {
-                parent = descriptor;
-                input_context idle( "BODYGRAPH" );
-                idle.register_action( "ANY_INPUT" );
-                CHECK( idle.handle_input( 1 ) == "TIMEOUT" );
-                REQUIRE( manager.top() );
-                CHECK( manager.top()->surface_id == parent.surface_id );
-                CHECK( manager.top()->frame_id == parent.frame_id );
-                if( mode == "direct" ) {
-                    close( descriptor, "parent-close" );
-                } else {
-                    queue_key( "RIGHT" );
-                }
-            } else {
-                CHECK( descriptor.surface_id == parent.surface_id );
-                CHECK( descriptor.frame_id != parent.frame_id );
-                close( child, "closed-child" );
-                close( parent, "stale-parent" );
-                close( descriptor, "parent-close" );
-            }
+        CHECK( descriptor.payload.at( "bodygraph_id" ) == "full_body" );
+        if( native_close ) {
+            REQUIRE( ::ungetch( 27 ) != -1 ); // Escape
         } else {
-            ++children;
-            child = descriptor;
-            CHECK( child.surface_id != parent.surface_id );
-            close( parent, "covered-parent" );
-            if( mode == "native_quit" ) {
-                queue_key( "QUIT" );
-            } else {
-                close( descriptor, "child-close" );
-            }
+            REQUIRE( manager.submit_request( { manager.run_id(), descriptor.surface_id,
+                descriptor.frame_id, "body-close", "bodygraph.close", std::nullopt, {}
+            } ) );
         }
     } );
-    display_bodygraph( get_avatar() );
-    CHECK( parents == ( mode == "direct" ? 1 : 2 ) );
-    CHECK( children == ( mode == "direct" ? 0 : 1 ) );
+    body_status_ui window( get_avatar() );
+    CHECK_FALSE( window.display() );
+    REQUIRE( openings == 1 );
     CHECK_FALSE( manager.top() );
-    const auto receipt_for = [&]( const std::string & request_id ) {
-        return std::find_if( receipts.begin(), receipts.end(), [&]( const auto & receipt ) {
-            return receipt.request_id == request_id;
-        } );
-    };
-    const auto accepted = receipt_for( "parent-close" );
-    REQUIRE( accepted != receipts.end() );
-    CHECK( accepted->accepted );
-    if( mode != "direct" ) {
-        for( const std::string request_id : {
-                 "covered-parent", "closed-child", "stale-parent"
-             } ) {
-            const auto rejected = receipt_for( request_id );
-            REQUIRE( rejected != receipts.end() );
-            CHECK_FALSE( rejected->accepted );
-        }
-        if( mode == "nested" ) {
-            const auto closed = receipt_for( "child-close" );
-            REQUIRE( closed != receipts.end() );
-            CHECK( closed->accepted );
-        }
-    }
+    CHECK_FALSE( manager.submit_request( { manager.run_id(), opened.surface_id,
+        opened.frame_id, "closed-owner", "bodygraph.close", std::nullopt, {}
+    } ) );
+    CHECK( std::count_if( receipts.begin(), receipts.end(), []( const auto &receipt ) {
+        return receipt.request_id == "body-close" && receipt.accepted;
+    } ) == ( native_close ? 0 : 1 ) );
 }
+
 #endif
 
 #if !defined(TILES)

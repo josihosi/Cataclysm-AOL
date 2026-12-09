@@ -10249,7 +10249,7 @@ TEST_CASE( "on_load_migrates_legacy_camp_npcs", "[npc][camp]" )
         guy.goal = project_to<coords::omt>( guy.pos_abs() + tripoint( 10 * SEEX, 0, 0 ) );
         guy.omt_path.push_back( guy.goal );
         guy.path.push_back( here.get_bub( tripoint_abs_ms( 55, 50, 0 ) ) );
-        guy.set_committed_goal( "return_to_guard_pos" );
+        guy.set_committed_goal_for_test( "return_to_guard_pos" );
         guy.on_load( &here );
         CHECK( guy.mission == NPC_MISSION_CAMP_RESIDENT );
         CHECK( guy.goal == npc::no_goal_point );
@@ -11584,7 +11584,7 @@ TEST_CASE( "npc_temperature_executor_contract", "[npc][needs][temperature]" )
         CHECK( result == npc::need_result::progressed );
         CHECK( guy.is_wearing( itype_sweater ) );
         CHECK( guy.get_moves() == 100 - wear_cost );
-        const auto worn = guy.worn.all_items_loc( guy );
+        const auto worn = guy.worn.worn_locations( guy );
         CHECK( std::count_if( worn.begin(), worn.end(), [&]( const item_location &loc ) {
             return loc->uid().get_value() == sweater_uid;
         } ) == 1 );
@@ -11605,7 +11605,7 @@ TEST_CASE( "npc_temperature_executor_contract", "[npc][needs][temperature]" )
         CHECK( result == npc::need_result::progressed );
         CHECK( guy.is_wearing( itype_sweater ) );
         CHECK( guy.get_moves() == 100 - wear_cost );
-        const auto worn = guy.worn.all_items_loc( guy );
+        const auto worn = guy.worn.worn_locations( guy );
         CHECK( std::count_if( worn.begin(), worn.end(), [&]( const item_location &loc ) {
             return loc->uid().get_value() == sweater_uid;
         } ) == 1 );
@@ -13802,7 +13802,7 @@ TEST_CASE( "critical need and threat cross the real sleep scheduler gate",
     guy.set_thirst( 1100 );
     guy.i_add( item_group::items_from( Item_spawn_data_test_bottle_water ).front() );
     if( mechanism <= 2 ) {
-        guy.set_committed_goal( "go_to_sleep" );
+        guy.set_committed_goal_for_test( "go_to_sleep" );
         auto &plan = guy.plan_for( npc::need_goal_id::go_to_sleep );
         plan.goal = "go_to_sleep";
         plan.last_result = npc::need_result::holding;
@@ -13940,7 +13940,7 @@ TEST_CASE( "perceived player attack crosses ordinary bandit rest and scheduler",
     bandit.set_sleepiness( condition == 1 ? 800 : condition == 5 ? 1100 : 400 );
     REQUIRE( bandit.guaranteed_hostile() );
     if( condition == 2 ) {
-        bandit.set_committed_goal( "go_to_sleep" );
+        bandit.set_committed_goal_for_test( "go_to_sleep" );
         bandit.add_effect( effect_lying_down, 30_minutes, false, 1, false, true );
     } else if( condition == 3 || condition == 4 ) {
         // Establish a voluntary safe rest using the real executor before the
@@ -15079,7 +15079,7 @@ TEST_CASE( "current operation owns voluntary sleep without owning survival or st
         actor.set_moves( 100 );
         actor.execute_action( actor.address_needs( 0 ) );
         CHECK_FALSE( actor.in_sleep_state() );
-        actor.set_committed_goal( "go_to_sleep" );
+        actor.set_committed_goal_for_test( "go_to_sleep" );
         actor.activity = player_activity( activity_id( "ACT_TRY_SLEEP" ) );
         actor.add_effect( effect_lying_down, 1_hours );
         CHECK( actor.execute_need_goal( "go_to_sleep" ) == npc::need_result::impossible );

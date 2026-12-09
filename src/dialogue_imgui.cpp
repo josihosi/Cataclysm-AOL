@@ -186,11 +186,12 @@ float dialogue_imgui_impl::sidebar_width() const
     const int num_characters_line_in_ASCII_portrait = 28; // Known fact
     const int num_characters_width = num_characters_line_in_ASCII_portrait + 4; // Add some padding
     // Portraits are supposed to be 128x128. The extra size is to account for borders and any small padding cases we may have overlooked etc
-#ifdef TILES
-    const float min_width = std::max( portrait_tilecontext->get_tile_width() + border_size() * 4,
-                                      num_characters_width * ImGui::CalcTextSize( "0" ).x );
-#else
-    const float min_width = num_characters_width * ImGui::CalcTextSize( "0" ).x;
+    float min_width = num_characters_width * ImGui::CalcTextSize( "0" ).x;
+#if defined(TILES)
+    if( portrait_tilecontext && !is_remote && !is_computer && !is_not_conversation &&
+        !conversation->by_radio ) {
+        min_width = std::max( min_width, portrait_tilecontext->get_tile_width() + border_size() * 4 );
+    }
 #endif
     const float desired_width = window_width * 0.3;
     const float actual_width = std::max( min_width, desired_width );
@@ -307,7 +308,7 @@ void dialogue_imgui_impl::draw_dialogue_sidebar() const
         } else {
 #ifdef TILES
         std::optional<character_portrait_id> portrait = conversation->portrait_or_nullopt();
-        if( get_option<bool>( "USE_TILES" ) && portrait.has_value() && portrait.value().is_valid() ) {
+        if( portrait_tilecontext && get_option<bool>( "USE_TILES" ) && portrait.has_value() && portrait.value().is_valid() ) {
             if( debug_mode ) {
                 cataimgui::draw_colored_text( "Portrait filename: " + portrait.value().str() );
             }
@@ -355,7 +356,7 @@ void dialogue_imgui_impl::draw_dialogue_sidebar() const
         ImGui::NewLine();
         // Color for contrast
         cataimgui::TextColoredParagraph( c_yellow, conversation->actor( true )->opinion_text() );
-
+        }
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();

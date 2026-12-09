@@ -1365,7 +1365,7 @@ class radio_dial : public cataimgui::window
 };
 } // namespace
 
-std::optional<int> radio_ui::scan_channels( Character *p, item *, const tripoint_bub_ms & )
+std::optional<int> radio_ui::scan_channels( Character *p, item_location &, const tripoint_bub_ms & )
 {
     if( p ) {
         scan_channels( *p );

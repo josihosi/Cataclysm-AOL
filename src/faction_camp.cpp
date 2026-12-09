@@ -2301,7 +2301,7 @@ std::vector<std::string> basecamp::release_crafting_tools( const recipe &making,
         for( const std::vector<tool_comp> &alternatives : req->get_tools() ) {
             const bool satisfied = std::any_of( alternatives.begin(), alternatives.end(),
             [&]( const tool_comp & tool ) {
-                return tool.has( _inv, filter, batch_size );
+                return tool.has( &player_character, _inv, filter, batch_size );
             } );
             if( satisfied ) {
                 continue;
@@ -2317,7 +2317,7 @@ std::vector<std::string> basecamp::release_crafting_tools( const recipe &making,
         for( const std::vector<quality_requirement> &alternatives : req->get_qualities() ) {
             const bool satisfied = std::any_of( alternatives.begin(), alternatives.end(),
             [&]( const quality_requirement & quality ) {
-                return quality.has( _inv, filter, batch_size );
+                return quality.has( &player_character, _inv, filter, batch_size );
             } );
             if( !satisfied ) {
                 missing_qualities.insert( missing_qualities.end(), alternatives.begin(), alternatives.end() );
@@ -4525,10 +4525,10 @@ bool basecamp::approve_crafting_request( int request_id )
     components->consume_components();
     item_components used = components->consumed_components();
     for( const item &results : making.create_results( batch_size, &used ) ) {
-        comp->companion_mission_inv.add_item( results );
+        comp->companion_mission_inv.insert( results );
     }
     for( const item &byproducts : making.create_byproducts( batch_size ) ) {
-        comp->companion_mission_inv.add_item( byproducts );
+        comp->companion_mission_inv.insert( byproducts );
     }
 
     request->status = "in_progress";

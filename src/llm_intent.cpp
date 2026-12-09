@@ -1,3 +1,4 @@
+#include "craft_reservation.h"
 #include "llm_intent.h"
 #include "llm_runner_status.h"
 #include "llm_prompt_templates.h"
@@ -1510,7 +1511,7 @@ void for_each_visible_look_around_item( npc &listener, int radius, const F &cb )
             if( node == nullptr ) {
                 return VisitResponse::NEXT;
             }
-            if( node->is_corpse() ) {
+            if( node->is_corpse() || craft_reservation::contains_reserved_or_live_craft( *node ) ) {
                 return VisitResponse::NEXT;
             }
             item_location loc = node == &top ? base_loc : item_location( base_loc, node );
@@ -1532,7 +1533,7 @@ void for_each_visible_look_around_item( npc &listener, int radius, const F &cb )
             continue;
         }
         const std::optional<vpart_reference> cargo = vp.cargo();
-        if( !cargo || cargo->has_feature( "LOCKED" ) ) {
+        if( !cargo || cargo->has_feature( "LOCKED" ) || !listener.would_take_that( cargo->vehicle(), p ) ) {
             continue;
         }
         for( item &it : cargo->items() ) {
@@ -1586,7 +1587,8 @@ std::vector<inventory_item_entry> collect_inventory_entries( npc &listener, size
     std::vector<inventory_item_entry> entries;
     entries.reserve( max_entries );
     int counter = 0;
-    listener.visit_items( [&]( item * it, item * ) {
+    listener.visit_items( [&]( const item_location &loc ) {
+        const item *it = loc.get_item();
         if( it == nullptr ) {
             return VisitResponse::NEXT;
         }
@@ -1597,7 +1599,7 @@ std::vector<inventory_item_entry> collect_inventory_entries( npc &listener, size
         inventory_item_entry entry;
         entry.id = string_format( "item_%d", ++counter );
         entry.name = name;
-        entry.location = item_location( listener, it );
+        entry.location = loc;
         entry.tree = llm_intent::gift_tree_identity( *it );
         entry.quantity = it->count_by_charges() ? it->charges : 1;
         entries.push_back( std::move( entry ) );
@@ -1910,7 +1912,8 @@ void apply_look_inventory_actions( npc &listener,
             return nullptr;
         }
         item *found = nullptr;
-        listener.visit_items( [&]( item * candidate, item * ) {
+        listener.visit_items( [&]( item_location loc ) {
+            item *candidate = loc.get_item();
             if( candidate->uid().get_value() == uid->second ) {
                 found = candidate;
                 return VisitResponse::ABORT;
@@ -2501,7 +2504,8 @@ npc_dialogue_context describe_npc_dialogue( npc &listener )
     };
     std::vector<std::string> guns;
     std::vector<std::string> melee;
-    listener.visit_items( [&]( const item *it, const item * ) {
+    listener.visit_items( [&]( const item_location &loc ) {
+        const item *it = loc.get_item();
         if( !it ) {
             return VisitResponse::NEXT;
         }
@@ -2529,7 +2533,8 @@ npc_dialogue_context describe_npc_dialogue( npc &listener )
 std::string radio_inventory( npc &listener )
 {
     std::map<std::pair<std::string, std::string>, int64_t> grouped;
-    listener.visit_items( [&]( const item *it, const item * ) {
+    listener.visit_items( [&]( const item_location &loc ) {
+        const item *it = loc.get_item();
         if( !it ) {
             return VisitResponse::NEXT;
         }

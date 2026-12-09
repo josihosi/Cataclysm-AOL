@@ -882,9 +882,11 @@ class item_location::impl::item_in_container : public item_location::impl
         }
 
         item detach() override {
-            item result = container->remove_item( *target() );
-            container->on_contents_changed();
-            return result;
+            const item *selected = target();
+            std::list<item> removed = container.remove_items_with( [selected]( const item &candidate ) {
+                return &candidate == selected;
+            }, 1 );
+            return removed.empty() ? item() : std::move( removed.front() );
         }
 
         void on_contents_changed() override {
@@ -1014,6 +1016,12 @@ class item_location::impl::item_in_crafting_inventory : public item_location::im
 
         void remove_item() override {
             inv->remove_item( *what );
+        }
+
+        item detach() override {
+            // A temporary crafting inventory exposes providers, not another
+            // transferable copy of the owner's item.
+            return item();
         }
 
         item_location obtain( Character &, int ) override {

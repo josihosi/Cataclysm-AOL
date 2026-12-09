@@ -120,6 +120,8 @@ static std::string openclaw_harness_item_location_type_name( const item_location
             return "vehicle";
         case item_location::type::container:
             return "container";
+        case item_location::type::crafting_inventory:
+            return "crafting_inventory";
     }
 
     return "unknown";
@@ -167,6 +169,7 @@ static item_locator_hint inventory_selector_hint_from_location( const item_locat
             break;
         }
         case item_location::type::container:
+        case item_location::type::crafting_inventory:
         case item_location::type::invalid:
             break;
     }

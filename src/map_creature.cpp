@@ -686,7 +686,9 @@ void map::spawn_monsters_submap_group( const tripoint_rel_sm &gp, mongroup &grou
                 placed = nullptr;
             }
             if( placed ) {
-                tmp.transfer_owned_items_to( *placed );
+                if( real_snapshot ) {
+                    tmp.transfer_owned_items_to( *placed );
+                }
                 placed->on_load();
                 accepted = true;
                 break;
@@ -696,8 +698,12 @@ void map::spawn_monsters_submap_group( const tripoint_rel_sm &gp, mongroup &grou
             refused.push_back( std::move( tmp ) );
         }
     }
-    group.clear();
-    group.monsters = std::move( refused );
+    if( refused.empty() ) {
+        group.clear();
+    } else {
+        group.monsters = std::move( refused );
+        group.population = 0;
+    }
 }
 
 void map::spawn_monsters_submap( const tripoint_rel_sm &gp, bool ignore_sight, bool spawn_nonlocal )

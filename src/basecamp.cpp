@@ -2256,7 +2256,8 @@ static std::unordered_set<const item *> collect_camp_locker_orphan_supply_items(
     const npc &worker )
 {
     std::vector<const item *> retained_firearms;
-    worker.visit_items( [&worker, &retained_firearms]( item * node, item * ) {
+    worker.visit_items( [&worker, &retained_firearms]( const item_location &loc ) {
+        const item *node = loc.get_item();
         if( node != nullptr && node->is_gun() &&
             !is_camp_locker_dumpable_carried_item( worker, *node ) ) {
             retained_firearms.push_back( node );
@@ -2265,8 +2266,9 @@ static std::unordered_set<const item *> collect_camp_locker_orphan_supply_items(
     } );
 
     std::vector<const item *> retained_magazines;
-    worker.visit_items( [&retained_firearms, &retained_magazines]( item * node,
-    item * parent ) {
+    worker.visit_items( [&retained_firearms, &retained_magazines]( const item_location &loc ) {
+        const item *node = loc.get_item();
+        const item *parent = loc.has_parent() ? loc.parent_item().get_item() : nullptr;
         if( node != nullptr && node->is_magazine() &&
             !camp_locker_supply_is_embedded_in_weapon_or_magazine( parent ) &&
             camp_locker_magazine_matches_retained_firearm( *node,
@@ -2278,7 +2280,9 @@ static std::unordered_set<const item *> collect_camp_locker_orphan_supply_items(
 
     std::unordered_set<const item *> orphan_supplies;
     worker.visit_items( [&orphan_supplies, &retained_firearms,
-                      &retained_magazines]( item * node, item * parent ) {
+                      &retained_magazines]( const item_location &loc ) {
+        const item *node = loc.get_item();
+        const item *parent = loc.has_parent() ? loc.parent_item().get_item() : nullptr;
         const bool is_standalone_supply =
             node != nullptr && !node->is_gun() && !node->is_tool() &&
             ( node->is_magazine() || node->is_ammo() );
@@ -2302,7 +2306,8 @@ collect_camp_locker_orphan_supply_cleanup_state( const npc &worker )
     const std::unordered_set<const item *> orphan_supplies =
         collect_camp_locker_orphan_supply_items( worker );
     cleanup.items_to_dump = static_cast<int>( orphan_supplies.size() );
-    worker.visit_items( [&cleanup, &orphan_supplies]( item * node, item * ) {
+    worker.visit_items( [&cleanup, &orphan_supplies]( const item_location &loc ) {
+        const item *node = loc.get_item();
         if( node != nullptr && orphan_supplies.count( node ) > 0 ) {
             cleanup.dump_items.push_back( camp_locker_item_debug_label( *node ) );
         }
@@ -2353,16 +2358,17 @@ static camp_locker_extracted_contents extract_camp_locker_item_contents(
     item &source, bool extract_dumped_items )
 {
     camp_locker_extracted_contents extracted;
-    extracted.kept_items = source.remove_items_with(
-    []( const item & it ) {
+    int keep_count = INT_MAX;
+    source.remove_internal( []( const item &it ) {
         return is_camp_locker_kept_carried_item( it );
-    } );
+    }, keep_count, extracted.kept_items );
     if( extract_dumped_items ) {
-        extracted.dumped_items = source.remove_items_with(
-        []( const item & it ) {
+        int dump_count = INT_MAX;
+        source.remove_internal( []( const item &it ) {
             return !is_camp_locker_kept_carried_item( it );
-        } );
+        }, dump_count, extracted.dumped_items );
     }
+    source.update_modified_pockets();
     return extracted;
 }
 
@@ -3014,7 +3020,7 @@ static item remove_worker_equipped_item( npc &worker, const item *target )
     }
 
     std::list<item> removed = worker.remove_worn_items_with(
-    [target]( item & it ) {
+    [target]( const item & it ) {
         return &it == target;
     } );
     if( removed.empty() ) {

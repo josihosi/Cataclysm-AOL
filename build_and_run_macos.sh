@@ -45,11 +45,6 @@ fi
 
 echo "Runtime executable: auto-detect from built artifact"
 
-if [[ "$INSTALL_DEPS" == "1" ]]; then
-  echo "Installing/updating macOS build dependencies via Homebrew..."
-  HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install gettext ccache dylibbundler sdl2 sdl2_image sdl2_ttf sdl2_mixer pkg-config
-fi
-
 if [[ -f "config/options.macos.json" ]]; then
   echo "Applying macOS LLM options snapshot..."
   cp "config/options.macos.json" "config/options.json"

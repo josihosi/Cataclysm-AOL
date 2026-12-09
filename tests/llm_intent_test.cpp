@@ -11,6 +11,8 @@
 #include "activity_actor_definitions.h"
 #include "avatar.h"
 #include "cata_catch.h"
+#include "cata_scope_helpers.h"
+#include "craft_reservation.h"
 #include "catacharset.h"
 #include "item.h"
 #include "item_location.h"
@@ -817,7 +819,8 @@ TEST_CASE( "native_wear_refusal_keeps_owned_item_identity_and_contents",
         const int64_t rock_uid = selected->only_item().uid().get_value();
         CHECK_FALSE( who.wear( selected, false ) );
         int boxes = 0;
-        who.visit_items( [&]( item * it, item * ) {
+        who.visit_items( [&]( item_location loc ) {
+        item *it = loc.get_item();
             if( it->uid().get_value() == box_uid ) {
                 ++boxes;
                 CHECK( it->only_item().uid().get_value() == rock_uid );
@@ -866,7 +869,8 @@ TEST_CASE( "llm_inventory_wear_consumes_original_once_and_resolves_later_section
     CHECK_FALSE( listener.get_wielded_item() );
     CHECK( listener.amount_worn( itype_id( "jacket_leather" ) ) == 1 );
     int coats = 0;
-    listener.visit_items( [&]( item * it, item * ) {
+    listener.visit_items( [&]( item_location loc ) {
+        item *it = loc.get_item();
         if( it->typeId() == itype_id( "jacket_leather" ) ) {
             ++coats;
             CHECK( it->uid().get_value() == coat_uid );
@@ -1012,7 +1016,8 @@ TEST_CASE( "look_around_item_labels_match_through_native_pickup",
     CHECK( get_map().i_at( listener.pos_bub() ).empty() );
     int boxes = 0;
     int rations = 0;
-    listener.visit_items( [&]( item * node, item * ) {
+    listener.visit_items( [&]( item_location loc ) {
+        item *node = loc.get_item();
         if( node->typeId() == itype_id( "box_small" ) ) {
             ++boxes;
             CHECK( node->get_var( "item_label" ) == label );
@@ -1027,6 +1032,43 @@ TEST_CASE( "look_around_item_labels_match_through_native_pickup",
         CHECK( utf32_to_utf8( utf8_to_utf32( message.second ) ) == message.second );
         CHECK( message.second.find( "pickup.item_missing" ) == std::string::npos );
     }
+}
+
+TEST_CASE( "LLM pickup cannot take a reserved ingredient",
+           "[llm_intent][craft_reservation][upstream_merge]" )
+{
+    override_option opt_llm( "LLM_INTENT_ENABLE", "true" );
+    setup_snapshot_test_scene();
+    npc &listener = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Listener NPC" );
+    listener.set_fac( faction_your_followers );
+    map &here = get_map();
+    item supply( itype_id( "rock" ), calendar::turn );
+    const std::string label = "merge fixture supply";
+    supply.set_var( "item_label", label );
+    item &placed = here.add_item_or_charges( listener.pos_bub(), supply );
+    const int64_t uid = placed.uid().get_value();
+    REQUIRE( listener.would_take_that( placed, listener.pos_bub() ) );
+    const bool reserved = GENERATE( false, true );
+    craft_reservation_index::record lease;
+    lease.craft_uid = 4242067;
+    lease.provider_item_uids = { uid };
+    lease.expires_at = calendar::turn + 1_hours;
+    on_out_of_scope cleanup_claim( [&]() {
+        get_craft_reservations().erase( lease.craft_uid );
+    } );
+    if( reserved ) {
+        get_craft_reservations().set( lease );
+        REQUIRE( craft_reservation::contains_reserved( placed ) );
+    }
+    const std::string prompt = llm_intent::build_look_around_prompt_for_test( listener, "Pick up the supply" );
+    CHECK( ( prompt.find( "name=\"" + label + "\"" ) != std::string::npos ) == !reserved );
+    listener.set_llm_intent_item_targets( { { label, 1 } }, "merge-pickup" );
+    run_npc_turns( listener, 1 );
+    const map_stack ground_stack = here.i_at( listener.pos_bub() );
+    CHECK( std::any_of( ground_stack.begin(), ground_stack.end(),
+    [uid]( const item &ground ) {
+        return ground.uid().get_value() == uid;
+    } ) == reserved );
 }
 
 TEST_CASE( "native_wear_does_not_leave_nested_items_in_the_old_map_cache",
@@ -1175,7 +1217,8 @@ bool gift_status_contains( const std::string &expected )
 item *gift_with_uid( Character &who, int64_t uid )
 {
     item *found = nullptr;
-    who.visit_items( [&]( item * candidate, item * ) {
+    who.visit_items( [&]( item_location loc ) {
+        item *candidate = loc.get_item();
         if( candidate->uid().get_value() == uid ) {
             found = candidate;
             return VisitResponse::ABORT;
@@ -1230,7 +1273,8 @@ TEST_CASE( "companion_give_native_pockets_preserve_a_full_stack_without_merging"
     CHECK( gift_with_uid( receiver, selected_uid )->charges == 61 );
     int stacks = 0;
     int quantity = 0;
-    receiver.visit_items( [&]( item * candidate, item * ) {
+    receiver.visit_items( [&]( item_location loc ) {
+        item *candidate = loc.get_item();
         if( candidate->typeId() == itype_id( "9mm" ) ) {
             ++stacks;
             quantity += candidate->charges;
@@ -1776,7 +1820,7 @@ TEST_CASE( "companion_give_binds_loaded_magazine_and_mod_as_one_native_tree",
         CHECK_FALSE( original );
     }
     SECTION( "changed attached mod refuses without substituting its identical name" ) {
-        original->remove_item( *mod );
+        item_location( original, mod ).remove_item();
         REQUIRE( original->put_in( item( itype_id( "red_dot_sight" ), calendar::turn ),
                                    pocket_type::MOD ).success() );
         const int64_t replacement_uid = original->all_items_top( pocket_type::MOD ).front()->uid().get_value();
