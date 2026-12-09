@@ -1853,6 +1853,54 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     CHECK( player.get_active_missions().size() == 1 );
 }
 
+TEST_CASE_METHOD( camp_roster_review_fixture, "radio backup prefers forest and falls back to a building",
+                  "[radio_meeting][radio_cover]" )
+{
+    using namespace bandit_live_world;
+    const bool has_forest = GENERATE( true, false );
+    const auto cabin = place( overmap_special_id( "bandit_cabin" ) );
+    REQUIRE( register_abstract_sites_near( state, cabin, 0, existing_special_lookup ).created_sites == 1 );
+    auto &site = state.sites.front();
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::bandit, {}, site.site_id };
+    const auto meeting = cabin + point( 5, 0 );
+    overmap_buffer.clear_mongroups();
+    for( int x = 1; x <= 8; ++x ) {
+        for( int y = -3; y <= 3; ++y ) {
+            overmap_buffer.ter_set( cabin + point( x, y ), oter_id( "field" ) );
+        }
+    }
+    const auto forest = meeting + point( 0, 2 );
+    const auto building = meeting + point( 0, -2 );
+    const oter_id woods( "forest" );
+    const oter_id house( "house_09_north" );
+    REQUIRE( woods->get_see_cost() == 4 );
+    REQUIRE( house->get_see_cost() == 5 );
+    overmap_buffer.ter_set( building, house );
+    if( has_forest ) {
+        overmap_buffer.ter_set( forest, woods );
+    }
+
+    avatar player;
+    player.setID( character_id( 957005 ), true );
+    player.set_pos_abs_only( project_to<coords::ms>( meeting ) );
+    int channel = 1;
+    while( channel <= radio_contacts::channel_count &&
+           !radio_contacts::can_reach_camp( contact, meeting, channel ) ) {
+        ++channel;
+    }
+    REQUIRE( channel <= radio_contacts::channel_count );
+    npc *speaker = radio_contacts::find_speaker( contact, meeting, channel );
+    REQUIRE( speaker );
+    radio_meeting::offer offer;
+    offer.landmark = meeting;
+    REQUIRE( radio_meeting::accept( player, contact, speaker->getID(), channel, offer ) ==
+             radio_meeting::acceptance::agreed );
+    mission *quest = player.get_active_missions().front();
+    on_out_of_scope cleanup( [&]() { quest->remove_active_world_mission( *quest ); } );
+    REQUIRE( site.radio_outing );
+    CHECK( site.radio_outing->hiding_tile == ( has_forest ? forest : building ) );
+}
+
 TEST_CASE_METHOD( camp_roster_review_fixture, "radio offers check the route before review and again at agreement",
                   "[radio_meeting][radio_proposal]" )
 {

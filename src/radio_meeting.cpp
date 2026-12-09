@@ -524,7 +524,14 @@ std::optional<hiding_plan> choose_hiding_spot( const camp_members &crew,
                 continue;
             }
             const int distance = square_dist( meeting.xy(), tile.xy() );
-            candidates.push_back( { tile, static_cast<int>( terrain->get_see_cost() ),
+            int concealment = static_cast<int>( terrain->get_see_cost() );
+            const auto terrain_type = terrain->get_travel_cost_type();
+            if( terrain_type == oter_travel_cost_type::forest && concealment == 4 ) {
+                concealment = 5;
+            } else if( terrain_type == oter_travel_cost_type::structure && concealment == 5 ) {
+                concealment = 4;
+            }
+            candidates.push_back( { tile, concealment,
                                     std::abs( distance - preferred_hiding_distance ),
                                     rng( 0, std::numeric_limits<int>::max() - 1 ) } );
         }
