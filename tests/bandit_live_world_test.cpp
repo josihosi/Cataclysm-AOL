@@ -75931,6 +75931,7 @@ class r067_fresh_scout_journey
         global_variables::impl_t previous_global_values = get_globals().get_global_values();
         std::vector<std::pair<tripoint_abs_omt, oter_id>> terrain;
         std::set<character_id> owned_ids;
+        std::set<character_id> seeded_cannibal_ids;
         std::string site_id;
         std::vector<character_id> ids;
         std::string activity;
@@ -76125,7 +76126,8 @@ class r067_fresh_scout_journey
                     const bool conceal_avatar = false, const bool unarmed_encounter = false,
                     const bool with_peer = false, const int admission_case = 0,
                     const bool diagonal_watch_approach = false,
-                    detailed_map_entry_counts *admission_counts = nullptr ) {
+                    detailed_map_entry_counts *admission_counts = nullptr,
+                    const bool setup_cannibal_survivors = false ) {
             using namespace bandit_live_world;
             clear_avatar();
             clear_npcs();
@@ -76172,13 +76174,32 @@ class r067_fresh_scout_journey
                 // while leaving the selected watch and its path passable.
                 overmap_buffer.ter_set( legal_watch + point( -1, 0 ), oter_id( "river_center" ) );
             }
+            if( setup_cannibal_survivors && cannibal ) {
+                // The cleared home is already generated, so registration can
+                // adopt survivors but cannot claim ungenerated mapgen slots.
+                REQUIRE_FALSE( with_peer );
+                for( int i = 0; i < 4; ++i ) {
+                    shared_ptr_fast<npc> resident = make_shared_fast<npc>();
+                    resident->normalize();
+                    resident->load_npc_template( npc_template_id( "cannibal_hunter" ) );
+                    resident->set_fac( faction_id( "cannibal_camp" ) );
+                    seeded_cannibal_ids.insert( resident->getID() );
+                    resident->spawn_at_omt( home );
+                    overmap_buffer.insert_npc( resident );
+                }
+            }
             const std::string kind = cannibal ? "cannibal_camp" : "bandit_camp";
             REQUIRE( register_abstract_site( world(), anchor_source_kind::overmap_special,
             kind, home, [&]( const auto & cell ) -> std::optional<std::string> {
                 return cell == home ? std::optional<std::string>( kind ) : std::nullopt;
             }, 4 ) );
             site_id = world().sites.front().site_id;
-            REQUIRE( site().members.empty() );
+            if( setup_cannibal_survivors && cannibal ) {
+                REQUIRE( site().members.size() == 4 );
+                REQUIRE( site().living_total == 4 );
+            } else {
+                REQUIRE( site().members.empty() );
+            }
             REQUIRE_FALSE( site().active_outing.is_active() );
             if( with_peer ) {
                 const std::string peer_kind = cannibal ? "bandit_camp" : "cannibal_camp";
@@ -76807,6 +76828,12 @@ class r067_fresh_scout_journey
                 }
             }
             world().clear();
+            if( faction *cannibals = g->faction_manager_ptr->get( faction_id( "cannibal_camp" ) ) ) {
+                for( const auto id : seeded_cannibal_ids ) {
+                    cannibals->remove_member( id );
+                }
+            }
+            owned_ids.insert( seeded_cannibal_ids.begin(), seeded_cannibal_ids.end() );
             for( const auto id : owned_ids ) {
                 g->remove_npc( id );
                 if( overmap_buffer.find_npc( id ) ) {
@@ -81629,7 +81656,7 @@ TEST_CASE( "seed campaign connected scout journey", "[.][seed_campaign][scout_jo
     override_option llm( "LLM_INTENT_ENABLE", "false" );
     scoped_weather_override weather( weather_type_id( "clear" ) );
     r067_fresh_scout_journey journey;
-    journey.start( faction == "1", acquire );
+    journey.start( faction == "1", acquire, false, false, false, 0, false, nullptr, true );
     journey.reach_watch();
     const int watch_minute = journey.minute();
     bool fired = false;
