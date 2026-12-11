@@ -25856,7 +25856,18 @@ void overmap_npc_move()
             overmap_buffer.find_npc( request.id ).get() != body.get() || body->goal != request.goal ) {
             continue;
         }
-        auto &refusals = current_outing.travel_routes[request.id].local_boundary_refusals;
+        auto &travel = current_outing.travel_routes[request.id];
+        if( current_outing.kind == bandit_live_world::outing_kind::hostile_operation &&
+            moved.entered && moved.moved && project_to<coords::omt>( request.origin ) != request.next_omt &&
+            body->pos_abs_omt() == request.next_omt && !travel.path.empty() &&
+            travel.path.front() == request.goal && travel.path.back() == request.next_omt &&
+            body->omt_path != travel.path ) {
+            // Publish the admitted route before the loaded motor interprets its tail.
+            // The old tail can still point back across the boundary just crossed.
+            body->omt_path = travel.path;
+            body->path.clear();
+        }
+        auto &refusals = travel.local_boundary_refusals;
         refusals.clear();
         if( !moved.moved && !moved.acted && !moved.interrupted ) {
             const int delay = 2 * to_turns<int>( time_between_npc_OM_moves );
