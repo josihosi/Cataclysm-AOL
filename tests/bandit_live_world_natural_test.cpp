@@ -2057,7 +2057,13 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     REQUIRE( update() == promised );
     REQUIRE( pending );
     const radio_meeting::offer previous = *pending;
-    monster &body = spawn_test_monster( kind, approach.get_bub( body_pos ) );
+    // The local map was generated before the overmap corridor was set to fields.
+    // Keep a tree or other obstacle from blocking the test monster's spawn.
+    const tripoint_bub_ms spawn_pos = approach.get_bub( body_pos );
+    approach.ter_set( spawn_pos, ter_id( "t_grass" ) );
+    approach.furn_set( spawn_pos, furn_id( "f_null" ) );
+    approach.trap_set( spawn_pos, trap_id( "tr_null" ) );
+    monster &body = spawn_test_monster( kind, spawn_pos );
     REQUIRE( body.pos_abs_omt() == crossing );
     if( kind == "mon_spider_web" ) {
         // This ambusher normally ignores characters who are not ensnared yet.
