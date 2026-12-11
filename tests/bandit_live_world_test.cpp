@@ -86252,9 +86252,10 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
            "[bandit_live_world][retained_arrival_067][retained_arrival_motor_067]" )
 {
     using namespace bandit_live_world;
-    const bool incapacitated = GENERATE( false, true );
-    const bool staged_pair = GENERATE( false, true );
-    const bool bridge_route = GENERATE( false, true );
+    const bool finite_campaign = std::getenv( "CAOL_CANNIBAL_FINITE_CAMPAIGN" ) != nullptr;
+    const bool incapacitated = finite_campaign ? false : GENERATE( false, true );
+    const bool staged_pair = finite_campaign ? false : GENERATE( false, true );
+    const bool bridge_route = finite_campaign ? false : GENERATE( false, true );
     CAPTURE( incapacitated, staged_pair, bridge_route );
     override_option food( "NO_NPC_FOOD", "true" );
     override_option llm( "LLM_INTENT_ENABLE", "false" );
@@ -86283,7 +86284,33 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
     clear_creatures();
     calendar::start_of_cataclysm = time_point::from_turn( 4752000 );
     calendar::turn = calendar::start_of_cataclysm + 11375_minutes;
-    g->place_player_overmap( tripoint_abs_omt( 140, 145, 0 ) );
+    const tripoint_abs_omt observer_omt( finite_campaign ? 141 : 140, 145, 0 );
+    const auto require_observer_placement = [&]() {
+        if( finite_campaign ) {
+            REQUIRE( get_avatar().pos_abs_omt() == observer_omt );
+        }
+    };
+    if( finite_campaign ) {
+        const auto previous_messages = Messages::recent_messages( 200 );
+        REQUIRE( g->place_player_overmap( observer_omt ) );
+        require_observer_placement();
+        for( const auto &message : Messages::recent_messages( 200 ) ) {
+            if( std::find( previous_messages.begin(), previous_messages.end(), message ) ==
+                previous_messages.end() ) {
+                REQUIRE( message.second.find( "displace" ) == std::string::npos );
+            }
+        }
+        const tripoint_bub_ms landing = get_avatar().pos_bub();
+        REQUIRE( get_creature_tracker().creature_at<monster>( landing ) == nullptr );
+        REQUIRE( get_creature_tracker().creature_at<npc>( landing ) == nullptr );
+    } else {
+        g->place_player_overmap( observer_omt );
+    }
+    const auto service_motor = [&]() {
+        require_observer_placement();
+        process_overmap_npc_move_for_test();
+        require_observer_placement();
+    };
     // Controlled traversable native corridor, not a claim about the original
     // save's complete terrain or original survivor physiology/equipment.
     for( int x = 134; x <= 136; ++x ) {
@@ -86296,6 +86323,26 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
     auto &world = overmap_buffer.global_state.bandit_live_world;
     world = retained_survivor_11371();
     auto &site = retained_survivor_site( world );
+    const tripoint_abs_omt source( 135, 141, 0 );
+    const std::string resource_key = finite_resource_claim_application_key(
+                                         site.active_outing.activity_id, site.active_outing.generation, source );
+    if( finite_campaign ) {
+        REQUIRE( site.active_outing.target_omt == source );
+        REQUIRE( site.active_outing.generation == 2 );
+        REQUIRE( world.find_finite_resource( source ) == nullptr );
+    }
+    const auto check_finite_claim = [&]() {
+        if( finite_campaign ) {
+            const auto &current = retained_survivor_site( world );
+            const auto *resource = world.find_finite_resource( source );
+            REQUIRE( resource );
+            CHECK( resource->remaining_units == 0 );
+            CHECK( resource->revision == 1 );
+            CHECK( current.applied_resource_generation == 2 );
+            CHECK( current.last_resource_claimed_units == 1 );
+            CHECK( current.last_resource_application_key == resource_key );
+        }
+    };
     if( staged_pair ) {
         // A declared two-living-member countercontrol, not revival of the
         // historical casualty. Both actually reach their native staging cells
@@ -86350,11 +86397,14 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
     // body interval before applying a current finite incapacity.
     body->catch_up_body();
     REQUIRE( body->get_last_updated() == calendar::turn );
+    if( finite_campaign ) {
+        REQUIRE_FALSE( get_map().inbounds( body->pos_abs() ) );
+    }
     if( incapacitated ) {
         body->add_effect( efftype_id( "narcosis" ), 1_hours );
         REQUIRE( body->has_effect( efftype_id( "narcosis" ) ) );
         calendar::turn += 5_minutes;
-        process_overmap_npc_move_for_test();
+        service_motor();
         REQUIRE( body->has_effect( efftype_id( "narcosis" ) ) );
         CHECK( body->pos_abs() == tripoint_abs_ms( 3241, start_y, 0 ) );
         if( partner ) {
@@ -86369,9 +86419,14 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
     for( int cadence = 0; cadence < 4 &&
          body->pos_abs_omt() != tripoint_abs_omt( 135, 141, 0 ); ++cadence ) {
         calendar::turn += 5_minutes;
-        process_overmap_npc_move_for_test();
+        service_motor();
     }
-    REQUIRE( body->pos_abs_omt() == tripoint_abs_omt( 135, 141, 0 ) );
+    REQUIRE( body->pos_abs_omt() == source );
+    if( finite_campaign ) {
+        std::cout << "CANNIBAL_FINITE_111 arrival minute="
+                  << to_minutes<int>( calendar::turn - calendar::start_of_cataclysm )
+                  << " actor=" << body->getID().get_value() << " position=" << body->pos_abs() << std::endl;
+    }
     if( partner ) {
         REQUIRE( partner->pos_abs_omt() == body->pos_abs_omt() );
         CHECK( partner->pos_abs() != body->pos_abs() );
@@ -86381,12 +86436,55 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
     REQUIRE( retained_survivor_site( world ).active_outing.cargo.supply_units == 0 );
     REQUIRE( g->save() );
     const auto moved = body->pos_abs();
-    process_overmap_npc_move_for_test();
+    service_motor();
     CHECK( body->pos_abs() == moved ); // A second callback cannot spend the same interval.
-    calendar::turn = std::max( calendar::turn, calendar::start_of_cataclysm + 11400_minutes );
-    advance_structural_bounty_outings( world, 11400, {} );
+    const time_point claim_due = calendar::start_of_cataclysm + 11400_minutes;
+    std::optional<site_record> before_claim;
+    const auto check_supply_clock = []( const site_record &actual, const site_record &expected ) {
+        CHECK( actual.supply_last_update_minutes == expected.supply_last_update_minutes );
+        CHECK( actual.supply_accounted_living_total == expected.supply_accounted_living_total );
+        CHECK( actual.supply_member_minute_remainder == expected.supply_member_minute_remainder );
+    };
+    const auto check_cargo_uncredited = [&]() {
+        if( finite_campaign ) {
+            const auto &current = retained_survivor_site( world );
+            auto expected = *before_claim;
+            // The physical receipt does not advance the camp's hourly supply clock.
+            advance_camp_supply( expected, current.supply_last_update_minutes );
+            CHECK( current.supply_units == expected.supply_units );
+            check_supply_clock( current, expected );
+            CHECK( current.returned_cargo_stock.supply_units == expected.returned_cargo_stock.supply_units );
+            CHECK( current.applied_cargo_generation == expected.applied_cargo_generation );
+            CHECK( current.last_cargo_application_key == expected.last_cargo_application_key );
+        }
+    };
+    if( finite_campaign ) {
+        REQUIRE( calendar::turn < claim_due );
+        while( calendar::turn + 5_minutes < claim_due ) {
+            REQUIRE( world.find_finite_resource( source ) == nullptr );
+            REQUIRE( retained_survivor_site( world ).active_outing.cargo.supply_units == 0 );
+            calendar::turn += 5_minutes;
+            service_motor();
+        }
+        REQUIRE( world.find_finite_resource( source ) == nullptr );
+        REQUIRE( retained_survivor_site( world ).active_outing.cargo.supply_units == 0 );
+        before_claim = retained_survivor_site( world );
+        calendar::turn = claim_due;
+        service_motor();
+        check_cargo_uncredited();
+    } else {
+        calendar::turn = std::max( calendar::turn, claim_due );
+        advance_structural_bounty_outings( world, 11400, {} );
+    }
     REQUIRE( retained_survivor_site( world ).active_outing.cargo.supply_units == 2 );
-    REQUIRE( current_external_simulation_cursor( site ) );
+    REQUIRE( current_external_simulation_cursor( retained_survivor_site( world ) ) );
+    check_finite_claim();
+    if( finite_campaign ) {
+        const auto &claimed = retained_survivor_site( world );
+        std::cout << "CANNIBAL_FINITE_111 claim minute=11400 key=" << resource_key
+                  << " units=" << claimed.last_resource_claimed_units
+                  << " cargo=" << claimed.active_outing.cargo.supply_units << std::endl;
+    }
     REQUIRE( g->save() );
     const auto world_name = world_generator->active_world->world_name;
     const auto arrived_position = body->pos_abs();
@@ -86399,6 +86497,9 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
         REQUIRE( partner->pos_abs_omt() == body->pos_abs_omt() );
     }
     REQUIRE( body->pos_abs() == arrived_position );
+    require_observer_placement();
+    check_finite_claim();
+    check_cargo_uncredited();
     REQUIRE( retained_survivor_site( world ).active_outing.cargo.supply_units == 2 );
     REQUIRE( current_external_simulation_cursor( retained_survivor_site( world ) ) );
     if( bridge_route ) {
@@ -86429,7 +86530,7 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
     bool saved_on_bridge = false;
     while( body->pos_abs_omt() != tripoint_abs_omt( 135, 137, 0 ) && steps < 48 ) {
         calendar::turn += 5_minutes;
-        process_overmap_npc_move_for_test();
+        service_motor();
         ++steps;
         REQUIRE_FALSE( body->is_dead() );
         if( bridge_route && !saved_on_bridge && body->pos_abs_omt().z() == 1 ) {
@@ -86454,6 +86555,14 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
            ( staged_pair ? member_state::at_home : member_state::dead ) );
     const auto &returns = retained_survivor_site( world ).active_outing.member_return_receipts;
     REQUIRE( returns.size() == ( staged_pair ? 2 : 1 ) );
+    if( finite_campaign ) {
+        REQUIRE( body->pos_abs_omt() == tripoint_abs_omt( 135, 137, 0 ) );
+        REQUIRE( structural_return_receipt_is_authenticated( retained_survivor_site( world ),
+                 returns.front(), to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) ) );
+        std::cout << "CANNIBAL_FINITE_111 return minute=" << returns.front().returned_minutes
+                  << " actor=" << returns.front().member_id.get_value() << " position=" << body->pos_abs()
+                  << " key=" << returns.front().application_key << std::endl;
+    }
     CHECK( std::count_if( returns.begin(), returns.end(), []( const auto &receipt ) {
         return receipt.member_id == character_id( 6 );
     } ) == 1 );
@@ -86462,24 +86571,90 @@ TEST_CASE( "retained physical party uses the native motor before cargo and after
             return receipt.member_id == character_id( 5 );
         } ) == 1 );
     }
+    check_cargo_uncredited();
+    const auto &returning = retained_survivor_site( world );
+    const auto expected_cargo_key = returning.active_outing.cargo_application_key;
+    const auto expected_report_key = returning.active_outing.report_application_key;
+    const auto expected_report_generation = returning.active_outing.generation;
+    const auto check_pending_report = [&]() {
+        const auto &settled = retained_survivor_site( world );
+        REQUIRE( settled.current_scout_report.is_present() );
+        REQUIRE_FALSE( expected_report_key.empty() );
+        CHECK( settled.applied_report_generation == expected_report_generation );
+        CHECK( settled.current_scout_report.source_generation == expected_report_generation );
+        CHECK( settled.current_scout_report.application_key == expected_report_key );
+        CHECK( settled.current_scout_report.carrier_ids == std::vector<character_id>{ character_id( 6 ) } );
+        CHECK( settled.camp_decision.state == camp_decision_state::report_awaiting_assessment );
+        CHECK( settled.camp_decision.source_report_generation == expected_report_generation );
+        CHECK( settled.camp_decision.source_report_application_key == expected_report_key );
+    };
     for( int cadence = 0; cadence < 24 &&
          retained_survivor_site( world ).active_outing.is_active(); ++cadence ) {
         calendar::turn += 5_minutes;
-        process_overmap_npc_move_for_test();
+        service_motor();
     }
     CHECK_FALSE( retained_survivor_site( world ).active_outing.is_active() );
     CHECK( retained_survivor_site( world ).applied_return_generation == 2 );
     CHECK( retained_survivor_site( world ).applied_cargo_generation == 2 );
     const auto returned_supply = retained_survivor_site( world ).supply_units;
     const auto cargo_key = retained_survivor_site( world ).last_cargo_application_key;
+    const auto returned_stock = retained_survivor_site( world ).returned_cargo_stock.supply_units;
+    if( finite_campaign ) {
+        check_finite_claim();
+        REQUIRE_FALSE( expected_cargo_key.empty() );
+        CHECK( cargo_key == expected_cargo_key );
+        advance_camp_supply( *before_claim,
+                             to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) );
+        CHECK( returned_supply == std::min( camp_supply_cap( *before_claim ),
+                                            before_claim->supply_units + 2 ) );
+        CHECK( returned_stock == before_claim->returned_cargo_stock.supply_units );
+        check_supply_clock( retained_survivor_site( world ), *before_claim );
+        check_pending_report();
+        std::cout << "CANNIBAL_FINITE_111 settlement minute="
+                  << to_minutes<int>( calendar::turn - calendar::start_of_cataclysm )
+                  << " key=" << cargo_key << " supply=" << returned_supply
+                  << " stock=" << returned_stock << std::endl;
+    }
+    std::optional<site_record> expected_after_cadence;
+    if( finite_campaign ) {
+        expected_after_cadence = retained_survivor_site( world );
+    }
     REQUIRE( g->save() );
     r067_handover_reload( world_name );
-    calendar::turn += 5_minutes;
-    process_overmap_npc_move_for_test();
+    require_observer_placement();
+    if( finite_campaign ) {
+        const auto &loaded = retained_survivor_site( world );
+        CHECK( loaded.supply_units == returned_supply );
+        CHECK( loaded.returned_cargo_stock.supply_units == returned_stock );
+        CHECK( loaded.last_cargo_application_key == expected_cargo_key );
+        check_supply_clock( loaded, *expected_after_cadence );
+        check_finite_claim();
+        check_pending_report();
+        calendar::turn += 60_minutes;
+        REQUIRE( calendar::once_every( 60_minutes ) );
+        advance_camp_supply( *expected_after_cadence,
+                             to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) );
+    } else {
+        calendar::turn += 5_minutes;
+    }
+    service_motor();
     CHECK( retained_survivor_site( world ).applied_return_generation == 2 );
     CHECK( retained_survivor_site( world ).applied_cargo_generation == 2 );
     CHECK( retained_survivor_site( world ).supply_units <= returned_supply );
     CHECK( retained_survivor_site( world ).last_cargo_application_key == cargo_key );
+    if( finite_campaign ) {
+        check_finite_claim();
+        const auto &settled = retained_survivor_site( world );
+        CHECK( settled.supply_units == expected_after_cadence->supply_units );
+        check_supply_clock( settled, *expected_after_cadence );
+        CHECK( settled.returned_cargo_stock.supply_units == returned_stock );
+        check_pending_report();
+        std::cout << "CANNIBAL_FINITE_111 reload minute="
+                  << to_minutes<int>( calendar::turn - calendar::start_of_cataclysm )
+                  << " avatar=" << observer_omt << " settlement=" << cargo_key
+                  << " supply=" << settled.supply_units << " stock=" << settled.returned_cargo_stock.supply_units
+                  << " decision=" << to_string( settled.camp_decision.state ) << std::endl;
+    }
 }
 
 TEST_CASE( "staffed signal refusal capture is change-only without hiding causal changes",
