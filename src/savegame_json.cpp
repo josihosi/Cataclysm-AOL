@@ -5594,7 +5594,8 @@ submap_sunlight_input submap::sunlight_input( float outside_sight_penalty ) cons
 }
 
 std::optional<submap_sunlight_input> submap::read_sunlight_input(
-    const JsonObject &entry, const tripoint_abs_sm &expected, float outside_sight_penalty )
+    const JsonObject &entry, const tripoint_abs_sm &expected, float outside_sight_penalty,
+    bool include_serialized_landing_mask )
 {
     try {
         entry.allow_omitted_members(); // Unrelated payload stays raw JSON.
@@ -5644,7 +5645,13 @@ std::optional<submap_sunlight_input> submap::read_sunlight_input(
                 return std::nullopt;
             }
             for( int stop = cell + count; cell < stop; ++cell ) {
-                summary.terrain( cell, terrain.obj() );
+                const ter_t &ter = terrain.obj();
+                summary.terrain( cell, ter );
+                if( include_serialized_landing_mask ) {
+                    summary.value.distant_landings[cell] = ter.movecost > 0 && !ter.trap &&
+                                                           !ter.has_flag( ter_furn_flag::TFLAG_DEEP_WATER ) &&
+                                                           !ter.has_flag( ter_furn_flag::TFLAG_NO_FLOOR );
+                }
             }
         }
         if( cell != SEEX * SEEY ) {
@@ -5664,17 +5671,25 @@ std::optional<submap_sunlight_input> submap::read_sunlight_input(
                     !sunlight_integer( item[1] ) || !item.has_string( 2 ) ) {
                     return std::nullopt;
                 }
-                const int x = *sunlight_integer( item[0] );
-                const int y = *sunlight_integer( item[1] );
-                if( x < 0 || x >= SEEX || y < 0 || y >= SEEY || furniture_positions[y * SEEX + x] ) {
+                const point_sm_ms local( *sunlight_integer( item[0] ), *sunlight_integer( item[1] ) );
+                if( local.x() < 0 || local.x() >= SEEX || local.y() < 0 || local.y() >= SEEY ) {
                     return std::nullopt;
                 }
-                furniture_positions.set( y * SEEX + x );
+                const int index = local.y() * SEEX + local.x();
+                if( furniture_positions.test( index ) ) {
+                    return std::nullopt;
+                }
+                furniture_positions.set( index );
                 const furn_str_id furniture( item.get_string( 2 ) );
                 if( !furniture.is_valid() || furn_migrations.count( furniture ) ) {
                     return std::nullopt;
                 }
-                summary.furniture( y * SEEX + x, furniture.obj() );
+                const furn_t &furn = furniture.obj();
+                summary.furniture( index, furn );
+                if( include_serialized_landing_mask && ( ( furn.id && furn.movecost < 0 ) ||
+                        furn.has_flag( ter_furn_flag::TFLAG_DEEP_WATER ) ) ) {
+                    summary.value.distant_landings.reset( index );
+                }
             }
         }
         std::bitset<SEEX * SEEY> field_positions;
@@ -5691,13 +5706,20 @@ std::optional<submap_sunlight_input> submap::read_sunlight_input(
                     !entries.has_array( index + 2 ) ) {
                     return std::nullopt;
                 }
-                const int x = *sunlight_integer( entries[index] );
-                const int y = *sunlight_integer( entries[index + 1] );
-                if( x < 0 || x >= SEEX || y < 0 || y >= SEEY || field_positions[y * SEEX + x] ) {
+                const point_sm_ms local( *sunlight_integer( entries[index] ),
+                                         *sunlight_integer( entries[index + 1] ) );
+                if( local.x() < 0 || local.x() >= SEEX || local.y() < 0 || local.y() >= SEEY ) {
                     return std::nullopt;
                 }
-                field_positions.set( y * SEEX + x );
+                const int cell_index = local.y() * SEEX + local.x();
+                if( field_positions.test( cell_index ) ) {
+                    return std::nullopt;
+                }
+                field_positions.set( cell_index );
                 const JsonArray fields = entries.get_array( index + 2 );
+                if( include_serialized_landing_mask && !fields.empty() ) {
+                    summary.value.distant_landings.reset( cell_index );
+                }
                 const int width = version >= 39 ? 4 : 3;
                 if( fields.size() % width != 0 ) {
                     return std::nullopt;
@@ -5717,9 +5739,37 @@ std::optional<submap_sunlight_input> submap::read_sunlight_input(
                         provenance.allow_omitted_members(); // No actor lookup/decode.
                     }
                     if( !type.is_valid() || type == fd_null || field_migrations.count( type ) ||
-                        !summary.field( y * SEEX + x, type.id(), intensity ) ) {
+                        !summary.field( cell_index, type.id(), intensity ) ) {
                         return std::nullopt;
                     }
+                }
+            }
+        }
+        // A per-tile trap only needs validation for the landing view.
+        if( include_serialized_landing_mask && entry.has_member( "traps" ) ) {
+            if( !entry.has_array( "traps" ) ) {
+                return std::nullopt;
+            }
+            for( const JsonValue saved : entry.get_array( "traps" ) ) {
+                if( !saved.test_array() ) {
+                    return std::nullopt;
+                }
+                const JsonArray trap = saved.get_array();
+                if( trap.size() < 3 || trap.size() > 4 || !trap.has_string( 2 ) ||
+                    ( trap.size() == 4 && !trap[3].test_null() && !trap.has_string( 3 ) ) ) {
+                    return std::nullopt;
+                }
+                const auto x = sunlight_integer( trap[0] );
+                const auto y = sunlight_integer( trap[1] );
+                if( !x || !y || *x < 0 || *x >= SEEX || *y < 0 || *y >= SEEY ) {
+                    return std::nullopt;
+                }
+                const trap_str_id id( trap.get_string( 2 ) );
+                if( !id.is_valid() || tr_migrations.count( id ) ) {
+                    return std::nullopt;
+                }
+                if( id.id() != tr_null ) {
+                    summary.value.distant_landings.reset( *y * SEEX + *x );
                 }
             }
         }

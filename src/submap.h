@@ -43,7 +43,7 @@ class JsonObject;
 class JsonValue;
 class map;
 
-// Synchronous physical-light inputs only. No terrain grid, entities, item
+// Synchronous physical inputs only. No terrain grid, entities, item
 // ownership or serialized cache; each bit retains its native submap position.
 struct submap_sunlight_input {
     bool uniform = false;
@@ -55,7 +55,8 @@ struct submap_sunlight_input {
     std::bitset<SEEX * SEEY> nonclear;
     // Positive transparency with no attenuation beyond native weather. Used
     // only as a conservative solar-path witness, never as actual brightness.
-    std::bitset<SEEX * SEEY> air;
+    std::bitset<SEEX *SEEY> air;
+    std::bitset<SEEX *SEEY> distant_landings;
 };
 
 struct spawn_point {
@@ -311,7 +312,7 @@ class submap
         // Migration-required IDs and unsupported/malformed inputs refuse.
         static std::optional<submap_sunlight_input> read_sunlight_input(
             const JsonObject &entry, const tripoint_abs_sm &expected,
-            float outside_sight_penalty );
+            float outside_sight_penalty, bool include_serialized_landing_mask = false );
         void load( const JsonValue &jv, const std::string &member_name, int version );
 
         // If is_uniform is true, this submap is a solid block of terrain

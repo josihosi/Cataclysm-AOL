@@ -25118,8 +25118,29 @@ void overmap_npc_move()
         int funded_moves = 0;
         bool scout = false;
         std::optional<bandit_live_world::coarse_party_travel_work> previous_work = std::nullopt;
+        bool watch_arrival = false;
     };
     std::map<character_id, std::optional<shared_party_step>> shared_party_steps;
+    struct watch_arrival_batch {
+        bandit_live_world::simulation_advance_cursor owner;
+        std::optional<bandit_live_world::coarse_party_travel_work> previous_party_work;
+        std::vector<character_id> planned;
+        std::vector<npc *> eligible;
+        std::vector<point_rel_ms> offsets;
+    };
+    std::map<std::string, watch_arrival_batch> watch_arrivals;
+    const auto plan_watch_arrival = [&]( const bandit_live_world::site_record & site, character_id id,
+    const std::optional<bandit_live_world::coarse_party_travel_work> &previous_party_work ) {
+        const bandit_live_world::active_outing_state &outing = site.active_outing;
+        const bandit_live_world::simulation_advance_cursor owner{
+            outing.activity_id, outing.generation, outing.owner, outing.handoff_epoch,
+            outing.last_advanced_minutes, outing.covert_egress_revision
+        };
+        auto result = watch_arrivals.try_emplace( site.site_id, watch_arrival_batch{
+            owner, previous_party_work, {}, {}, {}
+        } );
+        result.first->second.planned.push_back( id );
+    };
     for( const auto &site : bandit_state.sites ) {
         const auto &scout = site.active_outing;
         if( scout.is_active() &&
@@ -25142,6 +25163,173 @@ void overmap_npc_move()
             }
         }
     }
+    const auto select_watch_landings = [&]( const tripoint_abs_omt & destination,
+                                            const std::vector<point_rel_ms> &preferred, const std::vector<tripoint_abs_ms> &anchors,
+    bool retained, bool pending_peer ) {
+        std::vector<tripoint_abs_ms> selected;
+        std::set<tripoint_abs_ms> occupied;
+        point_abs_om om_position;
+        tripoint_om_omt local_omt;
+        std::tie( om_position, local_omt ) = project_remain<coords::om>( destination );
+        if( overmap *const om = overmap_buffer.find_loaded_overmap( om_position ) ) {
+            for( const auto &other : om->get_npcs() ) {
+                if( other && !other->is_dead() && other->pos_abs_omt() == destination ) {
+                    occupied.insert( other->pos_abs() );
+                }
+            }
+            constexpr int all_hordes = horde_map_flavors::active | horde_map_flavors::idle |
+                                       horde_map_flavors::dormant | horde_map_flavors::immobile;
+            for( const auto *bucket : om->hordes_at( local_omt, all_hordes ) ) {
+                for( const auto &[position, unused] : *bucket ) {
+                    ( void )unused;
+                    occupied.insert( position );
+                }
+            }
+        } else {
+            return selected;
+        }
+
+        struct watch_geometry {
+            const submap *resident = nullptr;
+            std::unique_ptr<submap> uniform;
+            std::unique_ptr<submap_sunlight_input> saved;
+        };
+        std::map<tripoint_abs_sm, watch_geometry> geometry;
+        mapbuffer::existing_submap_reader reader( MAPBUFFER );
+        const tripoint_abs_sm first_sub = project_to<coords::sm>( destination );
+        for( int x = 0; x < 2; ++x ) {
+            for( int y = 0; y < 2; ++y ) {
+                const tripoint_abs_sm pos = first_sub + point_rel_sm( x, y );
+                watch_geometry &cell = geometry[pos];
+                cell.resident = MAPBUFFER.lookup_submap_cached( pos );
+                if( cell.resident ) {
+                    continue;
+                }
+                bool error = false;
+                bool saved = false;
+                cell.uniform = reader.read_omitted_uniform( pos, &error, &saved );
+                if( error ) {
+                    return selected;
+                }
+                if( saved ) {
+                    // A checked physical projection must never populate the
+                    // live map or read entity payloads. Cold vehicle owners
+                    // do not supply a trustworthy part footprint.
+                    cell.saved = reader.read_sunlight_input( pos, 1.0f, true );
+                    if( !cell.saved || cell.saved->vehicles ) {
+                        return selected;
+                    }
+                }
+            }
+        }
+        const auto eligible = [&]( const tripoint_abs_ms & square ) {
+            if( occupied.count( square ) || get_map().inbounds( square ) ||
+                get_creature_tracker().find( square ) ) {
+                return false;
+            }
+            const auto location = project_remain<coords::sm>( square );
+            const auto &parts = MAPBUFFER.vehicle_parts_at( location.quotient_tripoint );
+            if( std::any_of( parts.begin(), parts.end(), [&]( const auto & part ) {
+            return part.second == square;
+        } ) ) {
+                return false;
+            }
+            const watch_geometry &cell = geometry.at( location.quotient_tripoint );
+            const point_sm_ms local = location.remainder;
+            if( cell.saved ) {
+                return cell.saved->distant_landings.test( local.y() * SEEX + local.x() );
+            }
+            const submap *sm = cell.resident ? cell.resident : cell.uniform.get();
+            if( !sm ) {
+                return true; // Confirmed absent: retain coarse OMT travel.
+            }
+            const ter_t &ter = sm->get_ter( local ).obj();
+            const furn_t &furn = sm->get_furn( local ).obj();
+            return ter.movecost > 0 && ( !furn.id || furn.movecost >= 0 ) &&
+                   !ter.has_flag( ter_furn_flag::TFLAG_DEEP_WATER ) &&
+                   !furn.has_flag( ter_furn_flag::TFLAG_DEEP_WATER ) &&
+                   sm->get_field( local ).field_count() == 0 && ter.trap == tr_null &&
+                   sm->get_trap( local ) == tr_null && !sm->is_open_air( local );
+        };
+        const int width = coords::map_squares_per( coords::omt );
+        const tripoint_abs_ms origin = project_to<coords::ms>( destination );
+        const int radius = bandit_live_world::local_pair_cohesion_radius();
+        const auto fits_anchor = [&]( const tripoint_abs_ms & square ) {
+            return !retained || std::all_of( anchors.begin(), anchors.end(),
+            [&]( const tripoint_abs_ms & anchor ) {
+                return rl_dist( square, anchor ) <= radius;
+            } );
+        };
+        std::vector<tripoint_abs_ms> choices;
+        for( int y = 0; y < width; ++y ) {
+            for( int x = 0; x < width; ++x ) {
+                const tripoint_abs_ms square = origin + point_rel_ms( x, y );
+                if( eligible( square ) && fits_anchor( square ) ) {
+                    choices.push_back( square );
+                }
+            }
+        }
+        const auto ordered_choices = [&]( const point_rel_ms & offset ) {
+            const int first = offset.y() * width + offset.x();
+            auto ordered = choices;
+            std::rotate( ordered.begin(), std::find_if( ordered.begin(), ordered.end(),
+            [&]( const tripoint_abs_ms & square ) {
+                const point_rel_ms relative = ( square - origin ).xy();
+                return relative.y() * width + relative.x() >= first;
+            } ), ordered.end() );
+            return ordered;
+        };
+        const auto compatible = [&]( const tripoint_abs_ms & first, const tripoint_abs_ms & second ) {
+            return first != second && ( !retained || rl_dist( first, second ) <= radius );
+        };
+        const auto first_choices = ordered_choices( preferred.front() );
+        if( preferred.size() == 1 ) {
+            const auto first = std::find_if( first_choices.begin(), first_choices.end(),
+            [&]( const tripoint_abs_ms & square ) {
+                return !pending_peer || std::any_of( choices.begin(), choices.end(),
+                [&]( const tripoint_abs_ms & other ) {
+                    return compatible( square, other );
+                } );
+            } );
+            return first == first_choices.end() ? selected : std::vector<tripoint_abs_ms> { *first };
+        }
+        const auto second_choices = ordered_choices( preferred.back() );
+        const auto partner_for = [&]( const tripoint_abs_ms & square,
+        const std::vector<tripoint_abs_ms> &peer_choices ) {
+            return std::find_if( peer_choices.begin(), peer_choices.end(),
+            [&]( const tripoint_abs_ms & peer ) {
+                return compatible( square, peer );
+            } );
+        };
+        const tripoint_abs_ms preferred_first = origin + preferred.front();
+        if( !first_choices.empty() && first_choices.front() == preferred_first ) {
+            const auto peer = partner_for( preferred_first, second_choices );
+            if( peer != second_choices.end() ) {
+                return std::vector<tripoint_abs_ms> { preferred_first, *peer };
+            }
+        }
+        const tripoint_abs_ms preferred_second = origin + preferred.back();
+        if( !second_choices.empty() && second_choices.front() == preferred_second ) {
+            const auto peer = partner_for( preferred_second, first_choices );
+            if( peer != first_choices.end() ) {
+                return std::vector<tripoint_abs_ms> { *peer, preferred_second };
+            }
+        }
+        for( const tripoint_abs_ms &square : first_choices ) {
+            const auto peer = partner_for( square, second_choices );
+            if( peer != second_choices.end() ) {
+                return std::vector<tripoint_abs_ms> { square, *peer };
+            }
+        }
+        return selected;
+    };
+    const auto is_horizontal_watch_edge = []( const bandit_live_world::active_outing_state & outing,
+    const npc & member, const tripoint_abs_omt & next ) {
+        return outing.member_ids.size() == 2 &&
+               outing.phase == bandit_live_world::scout_phase::observing &&
+               !bandit_live_world::structural_outing_travels_to_target( outing ) &&
+               next == outing.selected_watch_omt && member.pos_abs().z() == next.z();
+    };
     for( bandit_live_world::site_record &site : bandit_state.sites ) {
         if( !live_bandit_site_party_active( site ) ||
             !live_bandit_initial_abstract_body_owner_is_bound( site.active_outing ) ||
@@ -25251,6 +25439,16 @@ void overmap_npc_move()
             discard_unavailable_service();
             continue;
         }
+        // A paid common edge can include both an early watch arrival and a
+        // peer still in transit. Defer the whole edge when either needs a square.
+        bool watch_arrival = false;
+        if( transit.status == overmap_party_travel::transit_status::step ) {
+            for( std::size_t i = 0; i < moving.size(); ++i ) {
+                watch_arrival |= transit.next[i] &&
+                                 is_horizontal_watch_edge( outing, *moving[i], *transit.next[i] );
+            }
+        }
+        const bandit_live_world::coarse_party_travel_work previous_work = outing.coarse_work;
         outing.coarse_work = work;
         for( std::size_t i = 0; i < moving.size(); ++i ) {
             npc &member = *moving[i];
@@ -25258,6 +25456,10 @@ void overmap_npc_move()
                 shared_party_steps[member.getID()] = shared_party_step{
                     *transit.next[i], transit.routes[i], funded[i], true
                 };
+                if( watch_arrival ) {
+                    plan_watch_arrival( site, member.getID(), previous_work );
+                    shared_party_steps[member.getID()]->watch_arrival = true;
+                }
             } else {
                 member.set_moves( live_bandit_scout_unbanked_moves( member.get_moves(), funded[i] ) );
             }
@@ -25714,12 +25916,19 @@ void overmap_npc_move()
                     saved.serviced_active_turns = work.serviced_active_turns;
                     continue;
                 }
+                const bool watch_arrival = is_structural &&
+                                           transit.status == overmap_party_travel::transit_status::step &&
+                                           transit.next.front() &&
+                                           is_horizontal_watch_edge( outing, *body, *transit.next.front() );
+                if( watch_arrival ) {
+                    plan_watch_arrival( site, id, std::nullopt );
+                }
                 saved = std::move( work );
                 if( transit.status == overmap_party_travel::transit_status::step && transit.next.front() ) {
                     shared_party_steps[id] = shared_party_step{
                         *transit.next.front(), transit.routes.front(),
                         is_generic_scout ? body->get_moves() : funded, is_generic_scout || is_structural,
-                        is_structural ? std::optional( previous_work ) : std::nullopt
+                        is_structural ? std::optional( previous_work ) : std::nullopt, watch_arrival
                     };
                 } else if( policy.active_millis && !is_generic_scout ) {
                     body->set_moves( live_bandit_scout_unbanked_moves( body->get_moves(), funded ) );
@@ -26331,6 +26540,12 @@ void overmap_npc_move()
         }
         return claim;
     };
+    const auto set_shared_edge_path = []( npc & body, const shared_party_step & step ) {
+        body.omt_path = step.route;
+        if( !body.omt_path.empty() && body.omt_path.back() == body.pos_abs_omt() ) {
+            body.omt_path.pop_back();
+        }
+    };
     std::set<character_id> actually_moved_scout_members;
     for( npc *&elem : travelling_npcs ) {
         if( elem->is_dead() ) {
@@ -26413,6 +26628,20 @@ void overmap_npc_move()
             // The common owner already selected and paid this exact edge.
             // This is only the canonical NPC adapter, with no route fallback.
             const shared_party_step &step = *shared->second;
+            if( step.watch_arrival ) {
+                if( assigned ) {
+                    const auto batch = watch_arrivals.find( assigned->site_id );
+                    if( batch != watch_arrivals.end() ) {
+                        const int max_coord = coords::map_squares_per( coords::omt ) - 1;
+                        const point_rel_ms offset = assigned->active_outing.local_handoff.is_abstract_resume() ?
+                                                    ( elem->pos_abs() - project_to<coords::ms>( elem->pos_abs_omt() ) ).xy() :
+                                                    point_rel_ms( rng( 0, max_coord ), rng( 0, max_coord ) );
+                        batch->second.eligible.push_back( elem );
+                        batch->second.offsets.push_back( offset );
+                    }
+                }
+                continue;
+            }
             const auto before = elem->pos_abs();
             const int previous_moves = elem->get_moves();
             bandit_live_world::site_record *retained_site = nullptr;
@@ -26461,10 +26690,7 @@ void overmap_npc_move()
                 }
                 retained_candidate = std::move( candidate );
             }
-            elem->omt_path = step.route;
-            if( !elem->omt_path.empty() && elem->omt_path.back() == elem->pos_abs_omt() ) {
-                elem->omt_path.pop_back();
-            }
+            set_shared_edge_path( *elem, step );
             if( retained_destination ) {
                 elem->travel_overmap( *retained_destination );
                 *retained_site = std::move( *retained_candidate );
@@ -26690,6 +26916,170 @@ void overmap_npc_move()
             // travelling destination is reached/not set, try different one
             elem->set_omt_destination();
         }
+    }
+    // Commit the paid watch batches after ordinary travel. Each batch sees
+    // earlier moves from this service, including every successful watch batch.
+    // The party remains in its source squares if an entire arrival cannot fit.
+    std::set<tripoint_abs_ms> committed_watch_squares;
+    for( const auto &entry : watch_arrivals ) {
+        const watch_arrival_batch &batch = entry.second;
+        auto *site = bandit_state.find_site( entry.first );
+        if( !site ) {
+            continue;
+        }
+        bandit_live_world::active_outing_state &outing = site->active_outing;
+        if( outing.activity_id != batch.owner.activity_id ||
+            outing.generation != batch.owner.generation ||
+            outing.owner != batch.owner.owner || outing.handoff_epoch != batch.owner.handoff_epoch ||
+            outing.last_advanced_minutes != batch.owner.last_advanced_minutes ||
+            outing.covert_egress_revision != batch.owner.covert_egress_revision ) {
+            continue;
+        }
+        const auto refund = [&]() {
+            if( batch.previous_party_work ) {
+                const std::int64_t serviced = outing.coarse_work.serviced_active_turns;
+                outing.coarse_work = *batch.previous_party_work;
+                outing.coarse_work.serviced_active_turns = serviced;
+                return;
+            }
+            for( const character_id id : batch.planned ) {
+                const auto &previous = shared_party_steps.at( id )->previous_work;
+                const auto paid = outing.coarse_member_work.find( id );
+                if( previous && paid != outing.coarse_member_work.end() ) {
+                    const std::int64_t serviced = paid->second.serviced_active_turns;
+                    paid->second = *previous;
+                    paid->second.serviced_active_turns = serviced;
+                }
+            }
+        };
+        const auto members = read_live_bandit_abstract_bodies( *site );
+        if( !members || batch.eligible.size() != batch.planned.size() ) {
+            refund();
+            continue;
+        }
+        const bool retained = outing.local_handoff.is_abstract_resume();
+        const tripoint_abs_omt destination = outing.selected_watch_omt;
+        std::vector<tripoint_abs_ms> anchors;
+        for( const auto &body : *members ) {
+            if( body->pos_abs_omt() == destination &&
+                std::find( batch.eligible.begin(), batch.eligible.end(), body.get() ) == batch.eligible.end() ) {
+                anchors.push_back( body->pos_abs() );
+            }
+        }
+        const overmap *target = overmap_buffer.find_loaded_overmap(
+                                    project_to<coords::om>( destination.xy() ) );
+        const bool bodies_still_eligible = target && std::all_of( batch.eligible.begin(),
+        batch.eligible.end(), [&]( const npc * body ) {
+            const auto &step = *shared_party_steps.at( body->getID() );
+            const auto *source = overmap_buffer.find_loaded_overmap(
+                                     project_to<coords::om>( body->pos_abs_omt().xy() ) );
+            const overmap *const next = overmap_buffer.find_loaded_overmap(
+                                            project_to<coords::om>( step.next.xy() ) );
+            const bool authenticated = std::any_of( members->begin(), members->end(),
+            [body]( const auto & member ) {
+                return member.get() == body;
+            } );
+            return authenticated && !body->is_active() && !body->is_dead() && body->is_travelling() &&
+                   body->goal == destination && body->pos_abs_omt() != destination &&
+                   step.next.z() == body->pos_abs().z() &&
+                   source && source->find_npc( body->getID() ).get() == body &&
+                   next && ( next == source || !next->find_npc( body->getID() ) );
+        } );
+        if( !bodies_still_eligible ) {
+            refund();
+            continue;
+        }
+        std::vector<std::size_t> arrivals;
+        for( std::size_t i = 0; i < batch.eligible.size(); ++i ) {
+            const npc &body = *batch.eligible[i];
+            const shared_party_step &step = *shared_party_steps.at( body.getID() );
+            if( is_horizontal_watch_edge( outing, body, step.next ) ) {
+                arrivals.push_back( i );
+            }
+        }
+        if( arrivals.empty() || ( retained && arrivals.size() != batch.eligible.size() ) ) {
+            refund();
+            continue;
+        }
+        std::vector<point_rel_ms> preferred;
+        preferred.reserve( arrivals.size() );
+        for( const std::size_t i : arrivals ) {
+            preferred.push_back( batch.offsets[i] );
+        }
+        const bool pending_peer = retained && anchors.empty() && arrivals.size() < members->size();
+        const auto watch_landings = select_watch_landings( destination, preferred, anchors,
+                                    retained, pending_peer );
+        if( watch_landings.empty() ) {
+            refund();
+            continue;
+        }
+        std::vector<std::optional<tripoint_abs_ms>> landings( batch.eligible.size() );
+        for( std::size_t i = 0; i < arrivals.size(); ++i ) {
+            landings[arrivals[i]] = watch_landings[i];
+        }
+        const int width = coords::map_squares_per( coords::omt );
+        for( std::size_t i = 0; i < landings.size(); ++i ) {
+            if( landings[i] ) {
+                continue;
+            }
+            const shared_party_step &step = *shared_party_steps.at( batch.eligible[i]->getID() );
+            const tripoint_abs_ms origin = project_to<coords::ms>( step.next );
+            const point_rel_ms &offset = batch.offsets[i];
+            const int first = offset.y() * width + offset.x();
+            for( int n = 0; n < width * width; ++n ) {
+                const int index = ( first + n ) % ( width * width );
+                const tripoint_abs_ms square = origin + point_rel_ms( index % width, index / width );
+                if( committed_watch_squares.count( square ) == 0 ) {
+                    landings[i] = square;
+                    break;
+                }
+            }
+        }
+        if( std::any_of( landings.begin(), landings.end(), []( const auto & square ) {
+        return !square;
+    } ) ) {
+            refund();
+            continue;
+        }
+        std::optional<bandit_live_world::site_record> retained_candidate;
+        if( retained ) {
+            retained_candidate = *site;
+            bandit_live_world::local_handoff_snapshot &snapshot =
+                retained_candidate->active_outing.local_handoff;
+            for( std::size_t i = 0; i < landings.size(); ++i ) {
+                const auto *body = batch.eligible[i];
+                const auto member = std::find_if( snapshot.members.begin(), snapshot.members.end(),
+                [&]( const auto & entry ) {
+                    return entry.npc_id == body->getID();
+                } );
+                // The exact body reader authenticated every retained snapshot.
+                member->exit_position = *landings[i];
+                member->hp_percent = body->hp_percentage();
+            }
+            if( !bandit_live_world::current_external_simulation_cursor( *retained_candidate ) ) {
+                refund();
+                continue;
+            }
+        }
+        std::vector<tripoint_abs_ms> origins;
+        for( std::size_t i = 0; i < landings.size(); ++i ) {
+            npc &body = *batch.eligible[i];
+            const auto &step = *shared_party_steps.at( body.getID() );
+            origins.push_back( body.pos_abs() );
+            set_shared_edge_path( body, step );
+            body.travel_overmap( *landings[i] );
+            body.set_moves( live_bandit_scout_unbanked_moves( body.get_moves(), step.funded_moves ) );
+        }
+        if( retained_candidate ) {
+            *site = std::move( *retained_candidate );
+        }
+        for( std::size_t i = 0; i < origins.size(); ++i ) {
+            const npc &body = *batch.eligible[i];
+            record_live_bandit_scout_motor_service( body, "shared_travel_committed", origins[i] );
+            actually_moved_scout_members.insert( body.getID() );
+        }
+        committed_watch_squares.insert( watch_landings.begin(), watch_landings.end() );
+        npcs_need_reload = true;
     }
     if( npcs_need_reload || local_pair_needs_reload ) {
         g->reload_npcs();

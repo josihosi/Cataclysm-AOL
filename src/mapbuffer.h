@@ -59,14 +59,19 @@ class mapbuffer
                  * and read failures refuse. Caller owns the temporary value;
                  * this never inserts, saves, generates or simulates a submap.
                  * read_error distinguishes refusal from an existing override;
-                 * callers must not attempt ordinary archive lookup after error. */
+                 * callers must not attempt ordinary archive lookup after error.
+                 * saved_quad reports a known serialized override. */
                 std::unique_ptr<submap> read_omitted_uniform( const tripoint_abs_sm &p,
-                        bool *read_error = nullptr );
+                        bool *read_error = nullptr, bool *saved_quad = nullptr );
                 // Checked per-entry native physical metadata. No cold entity
                 // decode/install or writable archive recovery. One decision
                 // only; cache entries also bind the supplied native weather.
+                // The optional landing mask covers serialized entries and
+                // uniform siblings omitted from a validated serialized quad.
+                // Read resident and independently generated uniform terrain directly.
                 std::unique_ptr<submap_sunlight_input> read_sunlight_input(
-                    const tripoint_abs_sm &p, float outside_sight_penalty );
+                    const tripoint_abs_sm &p, float outside_sight_penalty,
+                    bool include_serialized_landing_mask = false );
             private:
                 mapbuffer &source;
                 std::unique_ptr<existing_read_context> context;

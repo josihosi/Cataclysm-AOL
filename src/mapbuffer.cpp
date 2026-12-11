@@ -89,6 +89,7 @@ struct mapbuffer::existing_read_context {
     bool checked_attempted = false;
     overmapbuffer::existing_terrain_reader terrain{ overmap_buffer };
     std::optional<float> sunlight_penalty;
+    bool sunlight_distant_landings = false;
     std::map<tripoint_abs_sm, std::optional<submap_sunlight_input>> sunlight_inputs;
 };
 
@@ -105,13 +106,16 @@ submap *mapbuffer::existing_submap_reader::lookup( const tripoint_abs_sm &p )
 }
 
 std::unique_ptr<submap> mapbuffer::existing_submap_reader::read_omitted_uniform(
-    const tripoint_abs_sm &p, bool *read_error )
+    const tripoint_abs_sm &p, bool *read_error, bool *saved_quad )
 {
     if( current_submap_load_counts ) {
         ++current_submap_load_counts->lookup_calls;
     }
     if( read_error ) {
         *read_error = false;
+    }
+    if( saved_quad ) {
+        *saved_quad = false;
     }
     // A resident override wins even when its coarse overmap tile is uniform.
     if( source.lookup_submap_cached( p ) ) {
@@ -134,6 +138,9 @@ std::unique_ptr<submap> mapbuffer::existing_submap_reader::read_omitted_uniform(
                 throw std::runtime_error( "existing submap data is not a regular file" );
             }
             if( !compressed ) {
+                if( saved_quad ) {
+                    *saved_quad = true;
+                }
                 return nullptr; // Any existing plain quad overrides uniform metadata.
             }
             // This must precede ordinary lookup: zzip::load can repair a damaged
@@ -152,6 +159,9 @@ std::unique_ptr<submap> mapbuffer::existing_submap_reader::read_omitted_uniform(
             }
             if( std::get<zzip::checked_reader>( *context->archive ).has_file(
                     std::filesystem::u8path( quad_file_name( omt ) ) ) ) {
+                if( saved_quad ) {
+                    *saved_quad = true;
+                }
                 return nullptr; // Existing quads override, including omitted siblings.
             }
         }
@@ -176,7 +186,7 @@ std::unique_ptr<submap> mapbuffer::existing_submap_reader::read_omitted_uniform(
 }
 
 std::unique_ptr<submap_sunlight_input> mapbuffer::existing_submap_reader::read_sunlight_input(
-    const tripoint_abs_sm &p, float outside_sight_penalty )
+    const tripoint_abs_sm &p, float outside_sight_penalty, bool include_serialized_landing_mask )
 {
     if( !std::isfinite( outside_sight_penalty ) || outside_sight_penalty <= 0.0f ) {
         return nullptr;
@@ -184,9 +194,11 @@ std::unique_ptr<submap_sunlight_input> mapbuffer::existing_submap_reader::read_s
     if( const submap *resident = source.lookup_submap_cached( p ) ) {
         return std::make_unique<submap_sunlight_input>( resident->sunlight_input( outside_sight_penalty ) );
     }
-    if( context->sunlight_penalty != outside_sight_penalty ) {
+    if( context->sunlight_penalty != outside_sight_penalty ||
+        context->sunlight_distant_landings != include_serialized_landing_mask ) {
         context->sunlight_inputs.clear();
         context->sunlight_penalty = outside_sight_penalty;
+        context->sunlight_distant_landings = include_serialized_landing_mask;
     }
     const auto found = context->sunlight_inputs.find( p );
     if( found != context->sunlight_inputs.end() ) {
@@ -269,11 +281,34 @@ std::unique_ptr<submap_sunlight_input> mapbuffer::existing_submap_reader::read_s
             if( project_to<coords::omt>( position ) != omt || !positions.insert( position ).second ) {
                 throw std::runtime_error( "foreign or duplicate sunlight coordinates" );
             }
-            auto summary = submap::read_sunlight_input( entry, position, outside_sight_penalty );
+            auto summary = submap::read_sunlight_input( entry, position, outside_sight_penalty,
+                           include_serialized_landing_mask );
             if( !summary ) {
                 throw std::runtime_error( "unsupported sunlight physical input" );
             }
             staged[position] = std::move( summary );
+        }
+        // A validated quad may omit uniform siblings. Derive their landing
+        // mask from the same existing terrain owner as native map loading.
+        if( include_serialized_landing_mask ) {
+            const auto terrain = context->terrain.read( omt );
+            const auto uniform = terrain ? ( *terrain )->get_uniform_terrain() : std::nullopt;
+            if( uniform ) {
+                const ter_t &ter = uniform->obj();
+                submap cell;
+                cell.set_all_ter( uniform->id(), true );
+                const submap_sunlight_input uniform_input = cell.sunlight_input( outside_sight_penalty );
+                for( auto &[position, summary] : staged ) {
+                    if( !summary ) {
+                        summary = uniform_input;
+                        if( ter.movecost > 0 && !ter.trap &&
+                            !ter.has_flag( ter_furn_flag::TFLAG_DEEP_WATER ) &&
+                            !ter.has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) ) {
+                            summary->distant_landings.set();
+                        }
+                    }
+                }
+            }
         }
     } catch( const std::exception & ) {
         for( auto &[position, value] : staged ) {
