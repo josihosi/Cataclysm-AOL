@@ -1659,7 +1659,7 @@ TEST_CASE( "sufficient native target light settles optics without an unrelated c
     // Native rigid eyeglasses cannot share the eye layer with the doctor's
     // generated sunglasses. Retain only that displaced item in this scoped
     // fixture owner rather than deleting it or clearing unrelated clothing.
-    auto displaced_sunglasses = observer.remove_worn_items_with( []( item &it ) {
+    auto displaced_sunglasses = observer.remove_worn_items_with( []( const item &it ) {
         return it.typeId() == itype_id( "sunglasses" );
     } );
     for( const item &it : displaced_sunglasses ) {

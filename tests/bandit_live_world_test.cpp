@@ -69124,9 +69124,12 @@ void r067_native_retirement_control( const std::string &failure, const std::stri
             count += value->get_var( "r067_retirement" ) == "corpse-one";
             return VisitResponse::NEXT;
         };
-        get_avatar().visit_items( visitor );
+        const auto character_visitor = [&]( const item_location &entry ) {
+            return visitor( entry.get_item(), nullptr );
+        };
+        get_avatar().visit_items( character_visitor );
         for( const auto id : ids ) {
-            scene.actor( id.get_value() ).visit_items( visitor );
+            scene.actor( id.get_value() ).visit_items( character_visitor );
         }
         const auto local = get_map().get_bub( death_position );
         for( const item &value : get_map().i_at( local ) ) {
