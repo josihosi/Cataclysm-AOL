@@ -31,6 +31,7 @@
 #include "faction.h"
 #include "game.h"
 #include "global_vars.h"
+#include "horde_entity.h"
 #include "item.h"
 #include "item_group.h"
 #include "item_location.h"
@@ -1976,6 +1977,142 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "radio offers check the route befo
            radio_meeting::acceptance::unavailable );
     CHECK( player.get_active_missions().empty() );
     CHECK_FALSE( site.radio_outing );
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture,
+                  "radio meetings distinguish nearby monster warnings from severe danger",
+                  "[radio_meeting][radio_proposal][radio_single_danger]" )
+{
+    using namespace bandit_live_world;
+    const bool web_spider = GENERATE( false, true );
+    const tripoint_abs_omt cabin = place( overmap_special_id( "bandit_cabin" ) );
+    REQUIRE( register_abstract_sites_near( state, cabin, 0, existing_special_lookup ).created_sites == 1 );
+    const auto &site = state.sites.front();
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::bandit, {}, site.site_id };
+    overmap_buffer.clear_mongroups();
+    avatar player;
+    player.setID( character_id( 957006 ), true );
+    player.set_pos_abs_only( project_to<coords::ms>( cabin ) );
+    int channel = 1;
+    while( channel <= radio_contacts::channel_count &&
+           !radio_contacts::can_reach_camp( contact, cabin, channel ) ) {
+        ++channel;
+    }
+    REQUIRE( channel <= radio_contacts::channel_count );
+    npc *speaker = radio_contacts::find_speaker( contact, cabin, channel );
+    REQUIRE( speaker );
+    const tripoint_abs_omt source = speaker->pos_abs_omt();
+    REQUIRE( source.z() == 0 );
+    const tripoint_abs_omt crossing = source + point::east;
+    const tripoint_abs_omt landmark = source + point( 4, 0 );
+    map approach;
+    swap_map active_approach( approach );
+    approach.load( project_to<coords::sm>( source - point( 2, 2 ) ), false );
+    REQUIRE_FALSE( speaker->is_active() );
+    for( const tripoint &offset : eight_horizontal_neighbors ) {
+        overmap_buffer.ter_set( source + offset, oter_id( "river_center" ) );
+        overmap_buffer.ter_set( landmark + offset, oter_id( "field" ) );
+    }
+    for( int x = 0; x <= 4; ++x ) {
+        overmap_buffer.ter_set( source + point( x, 0 ), oter_id( "field" ) );
+    }
+    const tripoint_abs_ms body_pos = project_to<coords::ms>( crossing ) + point( 4, 4 );
+    const tripoint_abs_ms next_pos = body_pos + point::east;
+    const tripoint_abs_ms distant_pos = project_to<coords::ms>( source + point( 2, 0 ) ) + point( 4, 4 );
+    const tripoint_abs_ms above_pos( body_pos.xy(), body_pos.z() + 1 );
+    const auto local_monster_position = []( const tripoint_abs_ms & position ) {
+        return tripoint_om_ms( project_remain<coords::om>( position ).remainder, position.z() );
+    };
+    overmap *owner = overmap_buffer.find_loaded_overmap( project_to<coords::om>( body_pos ).xy() );
+    REQUIRE( owner );
+    REQUIRE( owner == overmap_buffer.find_loaded_overmap( project_to<coords::om>( distant_pos ).xy() ) );
+    const tripoint_om_ms body_local = local_monster_position( body_pos );
+    clear_creatures();
+    on_out_of_scope cleanup( [&]() {
+        clear_creatures();
+        for( const tripoint_abs_ms &position : { body_pos, next_pos, distant_pos, above_pos } ) {
+            const tripoint_om_ms local = local_monster_position( position );
+            for( const horde_entity *entry : owner->entities_at( local ) ) {
+                owner->hordes.erase( owner->hordes.find( local, entry ) );
+            }
+        }
+    } );
+
+    radio_contacts::overmap_sketch sketch;
+    sketch.origin = source.xy();
+    sketch.landmarks.push_back( { landmark.xy(), "field" } );
+    const std::string promised = "See you there.";
+    const auto reply = radio_contacts::check_meeting_reply( sketch, promised, "A", "Meet at the field?" );
+    REQUIRE( reply.meeting_tile == landmark.xy() );
+    std::optional<radio_meeting::offer> pending;
+    std::size_t refusals = 0;
+    const auto update = [&]() {
+        return radio_meeting::update_offer( reply, pending, *speaker, contact, refusals );
+    };
+
+    REQUIRE( update() == promised );
+    REQUIRE( pending );
+    const radio_meeting::offer previous = *pending;
+    monster &body = spawn_test_monster( web_spider ? "mon_spider_web" : "mon_zombie",
+                                       approach.get_bub( body_pos ) );
+    REQUIRE( body.pos_abs_omt() == crossing );
+    if( web_spider ) {
+        // This ambusher normally ignores characters who are not ensnared yet.
+        REQUIRE( body.attitude_to( *speaker ) != Creature::Attitude::HOSTILE );
+    } else {
+        REQUIRE( body.attitude_to( *speaker ) == Creature::Attitude::HOSTILE );
+    }
+    REQUIRE( overmap_buffer.is_safe( crossing ) ); // No traditional monster group here.
+    const auto rng_before = rng_get_engine();
+    CHECK( ( update() != promised ) == web_spider );
+    CHECK( pending.has_value() != web_spider );
+    CHECK( rng_get_engine() == rng_before );
+    if( web_spider ) {
+        CHECK( radio_meeting::accept( player, contact, speaker->getID(), channel, previous ) ==
+               radio_meeting::acceptance::unavailable );
+        CHECK( player.get_active_missions().empty() );
+        CHECK_FALSE( site.radio_outing );
+    }
+
+    // The very same body becomes an individual native overmap record.
+    REQUIRE( g->despawn_monster( body ) );
+    auto stored = owner->entities_at( body_local );
+    REQUIRE( stored.size() == 1 );
+    REQUIRE( stored.front()->monster_data );
+    CHECK( ( update() != promised ) == web_spider );
+    CHECK( pending.has_value() != web_spider );
+
+    // The same type as a friendly body must not make the route unsafe.
+    stored.front()->monster_data->friendly = -1;
+    CHECK( update() == promised );
+    CHECK( pending.has_value() );
+
+    const mtype_id monster_id( web_spider ? "mon_spider_web" : "mon_zombie" );
+    // The same monster on a different level or beyond the immediate area
+    // must not veto an otherwise valid proposal from here.
+    REQUIRE( owner->hordes.spawn_entity( above_pos, monster_id ) );
+    REQUIRE( owner->hordes.spawn_entity( distant_pos, monster_id ) );
+    CHECK( update() == promised );
+    CHECK( pending.has_value() );
+
+    REQUIRE( owner->hordes.spawn_entity( next_pos, monster_id ) );
+    CHECK( ( update() != promised ) == web_spider );
+    CHECK( pending.has_value() != web_spider );
+
+    if( !web_spider ) {
+        // The camp may still agree, but its actual waiting tile should move
+        // from the occupied landmark to a viable, cleaner neighbor.
+        radio_meeting::offer at_crossing = previous;
+        at_crossing.landmark = crossing;
+        REQUIRE( radio_meeting::accept( player, contact, speaker->getID(), channel, at_crossing ) ==
+                 radio_meeting::acceptance::agreed );
+        REQUIRE( player.get_active_missions().size() == 1 );
+        mission *quest = player.get_active_missions().front();
+        on_out_of_scope remove_mission( [&]() { quest->remove_active_world_mission( *quest ); } );
+        REQUIRE( quest->get_radio_meeting() );
+        CHECK( quest->get_radio_meeting()->waiting_tile != crossing );
+        CHECK( square_dist( quest->get_radio_meeting()->waiting_tile.xy(), crossing.xy() ) == 1 );
+    }
 }
 
 TEST_CASE_METHOD( camp_roster_review_fixture, "a busy bandit cabin stays quiet and dispatches its queued meeting",

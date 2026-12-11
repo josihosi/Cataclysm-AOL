@@ -27,6 +27,7 @@
 #include "game.h"
 #include "game_constants.h"
 #include "global_vars.h"
+#include "horde_entity.h"
 #include "item.h"
 #include "item_factory.h"
 #include "item_location.h"
@@ -39,6 +40,7 @@
 #include "math_parser_diag_value.h"
 #include "mission.h"
 #include "monster.h"
+#include "mtype.h"
 #include "npc.h"
 #include "npctalk.h"
 #include "npctrade.h"
@@ -92,6 +94,9 @@ constexpr int hiding_radius = 3;
 constexpr int preferred_hiding_distance = 2;
 // Zombies just across the edge of an overmap tile can reach the same approach.
 constexpr int crowd_edge_distance = 6;
+// A nearby monster can leave obvious signs even when not in direct sight.
+constexpr int meetup_sign_radius = 1;
+const species_id meetup_spider_species( "SPIDER" );
 // Four road tiles' worth of travel cost per city tile. City destinations and
 // necessary crossings are still reachable.
 constexpr int radio_city_penalty = 96;
@@ -152,6 +157,99 @@ local_camp_threats read_local_camp_threats( const npc &who )
         }
     }
     return result;
+}
+
+bool likely_web_ambusher( const mtype &type )
+{
+    // An adult giant web spider waits for ensnared prey, so it need not show
+    // HOSTILE attitude to an untrapped human to make its territory dangerous.
+    return type.in_species( meetup_spider_species ) && type.has_flag( mon_flag_WEBWALK ) &&
+           type.agro >= 10 && type.morale >= 0;
+}
+
+enum class meetup_monster_danger {
+    none,
+    advisory,
+    severe
+};
+
+meetup_monster_danger classify_meetup_monster( const monster &body, const npc &who )
+{
+    if( body.is_dead_state() || body.is_hallucination() || body.friendly != 0 ) {
+        return meetup_monster_danger::none;
+    }
+    if( likely_web_ambusher( *body.type ) ) {
+        return meetup_monster_danger::severe;
+    }
+    return body.attitude_to( who ) == Creature::Attitude::HOSTILE ? meetup_monster_danger::advisory :
+           meetup_monster_danger::none;
+}
+
+meetup_monster_danger classify_meetup_monster( const horde_entity &entity, const npc &who )
+{
+    if( entity.monster_data ) {
+        return classify_meetup_monster( *entity.monster_data, who );
+    }
+    // Lightweight records only know the type. Don't materialize them to learn more.
+    const mtype *type = entity.get_type();
+    if( type && likely_web_ambusher( *type ) ) {
+        return meetup_monster_danger::severe;
+    }
+    return type && type->aggro_character && type->agro >= 10 && type->morale >= 0 ?
+           meetup_monster_danger::advisory : meetup_monster_danger::none;
+}
+
+struct meetup_monster_signs {
+    omt_set severe;
+    std::unordered_map<tripoint_abs_omt, std::size_t> advisory;
+
+    void add( const tripoint_abs_omt &where, meetup_monster_danger danger ) {
+        if( danger == meetup_monster_danger::severe ) {
+            severe.insert( where );
+        } else if( danger == meetup_monster_danger::advisory ) {
+            ++advisory[where];
+        }
+    }
+
+    std::size_t danger_at( const tripoint_abs_omt &where ) const {
+        const auto it = advisory.find( where );
+        return it == advisory.end() ? 0 : it->second;
+    }
+};
+
+meetup_monster_signs nearby_meetup_monsters( const npc &who )
+{
+    meetup_monster_signs signs;
+    const tripoint_abs_omt origin = who.pos_abs_omt();
+    if( origin.is_invalid() ) {
+        return signs;
+    }
+    for( const monster &body : g->all_monsters() ) {
+        const tripoint_abs_omt where = body.pos_abs_omt();
+        if( where.z() == origin.z() && square_dist( where.xy(), origin.xy() ) <= meetup_sign_radius ) {
+            signs.add( where, classify_meetup_monster( body, who ) );
+        }
+    }
+    // Read resident native buckets only: no disk load, generation, or LOS.
+    for( int y = -meetup_sign_radius; y <= meetup_sign_radius; ++y ) {
+        for( int x = -meetup_sign_radius; x <= meetup_sign_radius; ++x ) {
+            const tripoint_abs_omt where = origin + point( x, y );
+            const auto location = project_remain<coords::om>( where );
+            overmap *owner = overmap_buffer.find_loaded_overmap( location.quotient_tripoint.xy() );
+            if( !owner ) {
+                continue;
+            }
+            constexpr int all_buckets = horde_map_flavors::active | horde_map_flavors::idle |
+                                        horde_map_flavors::dormant | horde_map_flavors::immobile;
+            const tripoint_om_omt local( location.remainder, where.z() );
+            for( const auto *bucket : owner->hordes_at( local, all_buckets ) ) {
+                for( const auto &entry : *bucket ) {
+                    signs.add( where, classify_meetup_monster( entry.second, who ) );
+                }
+            }
+        }
+    }
+    return signs;
 }
 
 void remember_meeting_event( const mission &quest, const std::string &text )
@@ -294,14 +392,16 @@ meeting_route plan_meeting_route( const npc &speaker, const tripoint_abs_omt &so
 {
     meeting_route plan;
     const int sight_points = traveler ? traveler_sight_points( speaker, policy ) : -1;
+    const meetup_monster_signs signs = nearby_meetup_monsters( speaker );
+    const omt_set &danger = signs.severe;
     const auto try_waiting_tile = [&]( const tripoint_abs_omt &point ) {
         if( ( policy == route_policy::proposal &&
               !overmap_buffer.find_loaded_overmap( project_to<coords::om>( point ).xy() ) ) ||
-            !overmap_buffer.is_safe( point ) ) {
+            !overmap_buffer.is_safe( point ) || danger.count( point ) != 0 ) {
             return false;
         }
         if( source != point ) {
-            plan.steps = safe_radio_route( speaker, source, point, sight_points, nullptr, policy );
+            plan.steps = safe_radio_route( speaker, source, point, sight_points, &danger, policy );
             if( plan.steps.empty() ) {
                 return false;
             }
@@ -315,14 +415,35 @@ meeting_route plan_meeting_route( const npc &speaker, const tripoint_abs_omt &so
         plan.waiting_tile = point;
         return true;
     };
-    if( !try_waiting_tile( landmark ) && !plan.too_far ) {
-        for( const tripoint &offset : eight_horizontal_neighbors ) {
-            if( try_waiting_tile( landmark + offset ) ) {
-                break;
-            }
+    const bool landmark_usable = try_waiting_tile( landmark );
+    const std::size_t landmark_danger = signs.danger_at( landmark );
+    if( ( landmark_usable && landmark_danger == 0 ) || plan.too_far ) {
+        return plan;
+    }
+
+    std::vector<tripoint_abs_omt> alternatives;
+    for( const tripoint &offset : eight_horizontal_neighbors ) {
+        const tripoint_abs_omt point = landmark + offset;
+        if( !landmark_usable || signs.danger_at( point ) < landmark_danger ) {
+            alternatives.push_back( point );
         }
     }
-    return plan;
+    std::stable_sort( alternatives.begin(), alternatives.end(), [&]( const tripoint_abs_omt & lhs,
+    const tripoint_abs_omt & rhs ) {
+        return signs.danger_at( lhs ) < signs.danger_at( rhs );
+    } );
+    meeting_route fallback = plan;
+    for( const tripoint_abs_omt &point : alternatives ) {
+        plan = meeting_route{};
+        if( try_waiting_tile( point ) ) {
+            return plan;
+        }
+        // Keep the original route result (including a distance-limit failure).
+        if( !landmark_usable ) {
+            fallback.too_far = fallback.too_far || plan.too_far;
+        }
+    }
+    return fallback;
 }
 
 std::vector<tripoint_abs_omt> safe_traveler_route( const npc &who,
@@ -418,12 +539,16 @@ std::optional<camp_routes> plan_camp_routes( const camp_members &actors,
     camp_routes routes;
     for( const npc *who : actors ) {
         const tripoint_abs_omt origin = from.value_or( who->pos_abs_omt() );
+        const omt_set danger = nearby_meetup_monsters( *who ).severe;
+        if( danger.count( destination ) != 0 ) {
+            return std::nullopt;
+        }
         if( origin == destination ) {
             routes.emplace_back();
             continue;
         }
         const int sight = scout_observation::overmap_sight_points( *who );
-        auto route = safe_radio_route( *who, origin, destination, sight, nullptr, policy );
+        auto route = safe_radio_route( *who, origin, destination, sight, &danger, policy );
         if( route.empty() ) {
             return std::nullopt;
         }
@@ -463,7 +588,13 @@ bool service_camp_route( npc &who, const tripoint_abs_omt &target,
 
 bool service_outbound_camp_route( npc &who, const tripoint_abs_omt &target )
 {
-    const local_camp_threats threats = read_local_camp_threats( who );
+    local_camp_threats threats = read_local_camp_threats( who );
+    omt_set danger = nearby_meetup_monsters( who ).severe;
+    if( danger.count( target ) != 0 ) {
+        hold_camp_member( who );
+        return false;
+    }
+    threats.approaches.merge( danger );
     return service_camp_route( who, target, &threats.approaches, route_policy::outbound_camp );
 }
 
@@ -507,16 +638,27 @@ std::optional<hiding_plan> choose_hiding_spot( const camp_members &crew,
 {
     struct candidate {
         tripoint_abs_omt tile;
+        std::size_t danger;
         int concealment;
         int distance_preference;
         int tiebreak;
     };
     std::vector<candidate> candidates;
+    meetup_monster_signs signs;
+    for( const npc *actor : crew ) {
+        meetup_monster_signs observed = nearby_meetup_monsters( *actor );
+        signs.severe.merge( observed.severe );
+        for( const auto &entry : observed.advisory ) {
+            // Different crew members can notice the same body.
+            auto &known = signs.advisory[entry.first];
+            known = std::max( known, entry.second );
+        }
+    }
     const int hiding_z = start ? start->z() : excluded.z();
     for( int y = -hiding_radius; y <= hiding_radius; ++y ) {
         for( int x = -hiding_radius; x <= hiding_radius; ++x ) {
             const tripoint_abs_omt tile( meeting.xy() + point( x, y ), hiding_z );
-            if( tile.xy() == meeting.xy() || tile == excluded ) {
+            if( tile.xy() == meeting.xy() || tile == excluded || signs.severe.count( tile ) != 0 ) {
                 continue;
             }
             const oter_id &terrain = overmap_buffer.ter_existing( tile );
@@ -531,14 +673,15 @@ std::optional<hiding_plan> choose_hiding_spot( const camp_members &crew,
             } else if( terrain_type == oter_travel_cost_type::structure && concealment == 5 ) {
                 concealment = 4;
             }
-            candidates.push_back( { tile, concealment,
+            candidates.push_back( { tile, signs.danger_at( tile ), concealment,
                                     std::abs( distance - preferred_hiding_distance ),
                                     rng( 0, std::numeric_limits<int>::max() - 1 ) } );
         }
     }
-    std::sort( candidates.begin(), candidates.end(), []( const candidate & lhs, const candidate & rhs ) {
-        return std::make_tuple( -lhs.concealment, lhs.distance_preference, lhs.tiebreak ) <
-               std::make_tuple( -rhs.concealment, rhs.distance_preference, rhs.tiebreak );
+    std::sort( candidates.begin(), candidates.end(), []( const candidate & lhs,
+    const candidate & rhs ) {
+        return std::make_tuple( lhs.danger, -lhs.concealment, lhs.distance_preference, lhs.tiebreak ) <
+               std::make_tuple( rhs.danger, -rhs.concealment, rhs.distance_preference, rhs.tiebreak );
     } );
     const omt_set local_hordes = occupied_camp_horde_tiles( crew );
     for( const candidate &option : candidates ) {
@@ -2270,18 +2413,20 @@ bool radio_meeting::detour_outbound_camp_step( npc &who )
     if( !speaker || bandit_regrouping( *speaker, uid ) ) {
         return false;
     }
-    auto threats = read_local_camp_threats( who );
-    const bool crowd_in_way = threats.approaches.count( landing ) > 0;
+    local_camp_threats threats = read_local_camp_threats( who );
+    omt_set danger = nearby_meetup_monsters( who ).severe;
+    threats.approaches.merge( danger );
+    const bool threat_in_way = threats.approaches.count( landing ) > 0;
     const tripoint_bub_ms endpoint = who.path.back();
     const tripoint_abs_omt endpoint_omt = project_to<coords::omt>( here.get_abs( endpoint ) );
     const bool city_shortcut = surface_city_tile( landing ) && !surface_city_tile( origin ) &&
                                !surface_city_tile( who.omt_path.back() ) && !surface_city_tile( endpoint_omt );
-    if( !crowd_in_way && !city_shortcut ) {
+    if( !threat_in_way && !city_shortcut ) {
         return false;
     }
 
     // A diagonal coarse leg can cut a corner. Try the same waypoint using the
-    // actual walking path around the crowd or city.
+    // actual walking path around the threat or city.
     if( threats.approaches.count( endpoint_omt ) == 0 ) {
         const auto native_avoid = who.get_path_avoid();
         auto route = here.route( who.pos_bub(), pathfinding_target::point( endpoint ),
@@ -2297,11 +2442,11 @@ bool radio_meeting::detour_outbound_camp_step( npc &who )
         }
     }
     // City avoidance is a preference. A necessary local crossing remains usable.
-    if( !crowd_in_way ) {
+    if( !threat_in_way ) {
         return false;
     }
 
-    // The old physical leg cannot avoid the crowd. Exclude its waypoint so a
+    // The old physical leg cannot avoid the threat. Exclude its waypoint so a
     // coarse replan will not immediately issue the same leg.
     threats.approaches.insert( who.omt_path.back() );
     const tripoint_abs_omt destination = who.goal;
@@ -2700,15 +2845,20 @@ void radio_meeting::service_traveler( npc &who )
             return;
         }
     }
+    const omt_set danger = returning ? omt_set{} : nearby_meetup_monsters( who ).severe;
+    if( danger.count( target ) != 0 ) {
+        hold_camp_member( who );
+        return;
+    }
     if( current == target ) {
         handle_traveler_arrival( who );
         return;
     }
     const int sight_points = traveler_sight_points( who );
-    if( follows_safe_radio_route( who, target, sight_points ) ) {
+    if( follows_safe_radio_route( who, target, sight_points, &danger ) ) {
         return;
     }
-    std::vector<tripoint_abs_omt> route = safe_traveler_route( who, target, sight_points );
+    std::vector<tripoint_abs_omt> route = safe_radio_route( who, current, target, sight_points, &danger );
     if( !route.empty() ) {
         route_traveler( who, target, std::move( route ) );
     } else if( returning ) {
