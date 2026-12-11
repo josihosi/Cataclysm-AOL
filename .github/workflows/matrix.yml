@@ -1,15 +1,7 @@
 name: General build matrix
 
 on:
-  push:
-    branches:
-    - dev
-    - master
-  pull_request:
-    branches:
-    - dev
-    - master
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
 
 # We only care about the latest revision of a PR, so cancel all previous instances.
 # Allow running master builds to complete to help with ccache refreshes.

@@ -1,15 +1,5 @@
 name: IWYU (include-what-you-use)
 on:
-  push:
-    branches:
-    - dev
-    - master
-    paths:
-    - 'src/**'
-    - 'tests/**'
-    - 'tools/iwyu/**'
-    - '**/CMakeLists.txt'
-    - '.github/workflows/iwyu.yml'
   pull_request:
     branches:
     - dev

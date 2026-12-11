@@ -1,16 +1,6 @@
 name: Flake8 Python linting
 
 on:
-  push:
-    branches:
-    - dev
-    - master
-    paths:
-    - '**.py'
-    - '.flake8'
-    - 'requirements-lint.txt'
-    - 'Makefile'
-    - '.github/workflows/flake8.yml'
   pull_request:
     branches:
     - dev

@@ -13,7 +13,7 @@ name: "CodeQL"
 
 on:
   push:
-    branches: [ dev, master ]
+    branches: [ master ]
     paths:
       - '**/*.c'
       - '**/*.cpp'

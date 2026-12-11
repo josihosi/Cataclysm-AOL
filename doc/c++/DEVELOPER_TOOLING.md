@@ -90,7 +90,63 @@ See the [JSON style guide](../JSON/JSON_STYLE.md).
 
 ## Local changed-source checks
 
-Run the changed-source entry point from the repository root:
+Daily CAOL checks run on the Mac mini or in a developer checkout; no push is
+needed. From the repository root:
+
+```sh
+make local-ci                          # unstaged/staged changes + new files
+make local-ci BASE=origin/dev          # compare a whole branch
+bash build-scripts/local-ci.sh src/do_turn.cpp data/core/tips.json
+make local-ci TEST_FILTER='[scout_observation]'  # build and run selected native tests too
+```
+
+The command runs changed-file AStyle, Flake8, JSON syntax and native game-data
+formatting, scenario lint, and the existing clang-tidy rules. It also runs the
+checker unit tests and all existing custom lint fixtures, including costly map
+reads, stalker and horde observation, and shared roster checks. Cost diagnostics remain
+advisory where they were advisory before. It reports skipped file types and
+incomplete C++ coverage; it does not report unscanned headers as checked. The
+native test filter is optional because the first test-binary build takes longer.
+It runs in a disposable user directory and does not use a personal save.
+
+### Mac mini setup
+
+Use an isolated, reusable build directory. This headless configuration does
+not need the SDL shader tools; sound-enabled release builds are separate.
+Install LLVM 22, CMake, Ninja, and ncurses if not already present.
+
+```sh
+llvm="$(brew --prefix llvm@22)"
+ncurses="$(brew --prefix ncurses)"
+python3 -m venv build/local-venv
+build/local-venv/bin/pip install -r requirements-lint.txt 'lit==18.1.8'
+cmake -S . -B build/local-ci -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DTILES=OFF -DSOUND=OFF -DCURSES=ON \
+  -DLOCALIZE=OFF -DJSON_FORMAT=ON -DCATA_CLANG_TIDY_PLUGIN=ON \
+  "-DCMAKE_PREFIX_PATH=$llvm;$ncurses" "-DCURSES_INCLUDE_PATH=$ncurses/include"
+cmake --build build/local-ci --target CataAnalyzerPlugin json_formatter
+```
+
+Place the pinned AStyle 3.1 binary on PATH, or in `build/local-tools/bin`.
+Do not use a different Homebrew AStyle version for this check. If needed, build
+3.1 from the [Ubuntu source archive](https://archive.ubuntu.com/ubuntu/pool/universe/a/astyle/astyle_3.1.orig.tar.gz)
+(SHA-256 `cbcc4cf996294534bb56f025d6f199ebfde81aa4c271ccbd5ee1c1a3192745d7`)
+with `make -C astyle/build/clang` after extraction. The local wrapper finds the
+Homebrew LLVM 22 binaries and the matching plugin in the configured build.
+Rebuild the plugin target after editing its C++ rules. See the metadata section
+below for the existing header fan-out workflow.
+
+### GitHub builds
+
+Routine dev pushes do not launch the large general/Windows matrices or
+duplicate the local lint jobs. The full matrices remain available for manual
+diagnosis; contributor PR checks and the security schedule stay in place.
+For a release, use the existing Experimental Release workflow with the full
+commit SHA and target `dev` for an **artifact-only rehearsal**, then smoke-test
+its Windows, Linux, and macOS artifacts. This workflow remains separate from
+local checks, branch mirroring, and publishing.
+
+For just the changed-source checks without the test fixtures:
 
 ```sh
 python3 tools/check_changed_source.py

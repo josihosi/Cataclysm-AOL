@@ -15,6 +15,21 @@ extra_args=(
     --extra-arg=-DCATCH_CONFIG_NO_COUNTER
 )
 
+# Homebrew clang-tidy cannot infer Apple's libc++ headers from an Apple
+# Clang compilation database (which commonly relies on driver defaults).
+if [ "$(uname -s)" = Darwin ]; then
+    sdk="$(xcrun --sdk macosx --show-sdk-path)"
+    if [ ! -d "$sdk/usr/include/c++/v1" ]; then
+        echo "Apple SDK libc++ headers not found at $sdk" >&2
+        exit 2
+    fi
+    extra_args+=(
+        --extra-arg=-isysroot --extra-arg="$sdk"
+        --extra-arg=-nostdinc++
+        --extra-arg=-isystem --extra-arg="$sdk/usr/include/c++/v1"
+    )
+fi
+
 if [ -f "$plugin" ]
 then
     set -x

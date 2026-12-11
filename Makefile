@@ -1644,3 +1644,9 @@ llm-bg-summary-short:
 	else \
 		$(LLM_BG_SUMMARY_PYTHON) $(LLM_BG_SUMMARY_SCRIPT) --out-dir "$(LLM_BG_SUMMARY_OUTDIR)"; \
 	fi
+
+# Local CI: read-only changed-source checks, then tests for the check runner
+# and the actual custom performance rules. Optional focused native test run.
+.PHONY: local-ci
+local-ci:
+	bash build-scripts/local-ci.sh

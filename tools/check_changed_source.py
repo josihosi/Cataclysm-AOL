@@ -160,11 +160,15 @@ def compact_clang_tidy_output(outputs, log_path):
 def source_classifier(path):
     suffix = Path(path).suffix.lower()
     if suffix in CPP_SUFFIXES:
+        if path.startswith("tools/clang-tidy-plugin/test/"):
+            return "lint-fixture"
         return "cpp"
     if suffix in PY_SUFFIXES:
         return "python"
-    if suffix in JSON_SUFFIXES and path.startswith("tools/openclaw_harness/scenarios/"):
-        return "declaration"
+    if suffix in JSON_SUFFIXES:
+        if path.startswith("tools/openclaw_harness/scenarios/"):
+            return "declaration"
+        return "json"
     return None
 
 
@@ -331,6 +335,43 @@ def run_flake8(paths):
     return 0
 
 
+def run_json(paths):
+    """Check syntax, and compare the native formatter's output without rewriting data."""
+    data_paths = [path for path in paths if path.startswith("data/")]
+    formatter = Path(os.environ.get(
+        "CATA_JSON_FORMATTER", str(Path(os.environ.get("CATA_BUILD_DIR", "build"))
+                                   / "tools/format/json_formatter")))
+    if not formatter.is_absolute():
+        formatter = ROOT / formatter
+    status = 0
+    if data_paths and not formatter.is_file():
+        print("INCOMPLETE: build the json_formatter target for game-data formatting")
+        status = 2
+    for path in paths:
+        try:
+            raw = (ROOT / path).read_bytes()
+            json.loads(raw)
+        except (OSError, ValueError) as exc:
+            print("FAIL: {}: {}".format(path, exc))
+            status = 1
+            continue
+        if path in data_paths and formatter.is_file():
+            try:
+                result = subprocess.run([str(formatter)], input=raw,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError as exc:
+                print("INCOMPLETE: cannot run game-data formatter: {}".format(exc))
+                return 1 if status == 1 else 2
+            if result.returncode or result.stdout != raw.replace(b"\r\n", b"\n"):
+                print("FAIL: {}: game-data formatting differs (source left unchanged)".format(path))
+                if result.returncode:
+                    print((result.stdout + result.stderr).decode(errors="replace").strip())
+                status = 1
+    if not status:
+        print("PASS: changed JSON syntax and applicable game-data formatting")
+    return status
+
+
 def run_declaration_lint(paths):
     cli = ROOT / "tools/openclaw_harness/scenario_registry_cli.py"
     if not cli.is_file():
@@ -374,6 +415,16 @@ def select_cpp_tus(changed_cpp, root=None):
     if any("\n" in path or "\r" in path for path in changed_cpp):
         return [], "the existing line-based include selector cannot represent newline paths"
     if not (root / "obj").is_dir() or not (root / "tests/obj").is_dir():
+        database = root / Path(os.environ.get("CATA_BUILD_DIR", "build")) / "compile_commands.json"
+        if database.is_file():
+            active, error = active_cpp_tus_from_database(database, root)
+            if error:
+                return [], error
+            direct = sorted(set(changed_cpp) & active)
+            missing = sorted(set(changed_cpp) - active)
+            if not missing:
+                return direct, None
+            return direct, "include scans needed for: {}".format(", ".join(missing))
         return [], "existing obj and tests/obj include scans are required; this command does not build them"
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as changed:
         changed.write("\n".join(changed_cpp) + "\n")
@@ -505,7 +556,7 @@ def run_cpp_analysis(changed_cpp, line_filter=None, compact=False):
     tus, reason = select_cpp_tus(changed_cpp)
     print("C/C++ changed files: {}".format(", ".join(changed_cpp)))
     if tus:
-        print("Affected translation units from existing include scan: {}".format(", ".join(tus)))
+        print("Affected translation units: {}".format(", ".join(tus)))
     else:
         print("Affected translation units: none selected")
     tidy_name = os.environ.get("CATA_CLANG_TIDY", "clang-tidy-22")
@@ -622,6 +673,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="HEAD", help="git diff base (default: HEAD)")
     parser.add_argument("--files", nargs="+", help="explicit changed paths, for review or focused checks")
+    parser.add_argument("--known-only", action="store_true",
+                        help="report paths without a local lint rule without failing for them")
     args = parser.parse_args(argv)
     started = time.monotonic()
     try:
@@ -646,8 +699,14 @@ def main(argv=None):
         print("PASS: no changed source files selected")
         return 0
     groups = {name: [p for p in paths if source_classifier(p) == name]
-              for name in ("cpp", "python", "declaration")}
+              for name in ("cpp", "python", "declaration", "json")}
     statuses = [2] if incomplete_input else []
+    if groups["python"]:
+        statuses.append(run_flake8(groups["python"]))
+    if groups["declaration"]:
+        statuses.append(run_declaration_lint(groups["declaration"]))
+    if groups["json"]:
+        statuses.append(run_json(groups["json"]))
     if groups["cpp"]:
         statuses.append(run_astyle(groups["cpp"]))
         line_filter = None
@@ -664,14 +723,16 @@ def main(argv=None):
         statuses.append(run_cpp_analysis(
             groups["cpp"], line_filter=line_filter, compact=compact
         ))
-    if groups["python"]:
-        statuses.append(run_flake8(groups["python"]))
-    if groups["declaration"]:
-        statuses.append(run_declaration_lint(groups["declaration"]))
+    if any(source_classifier(p) == "lint-fixture" for p in paths):
+        print("Custom lint fixtures: exercised by lit in make local-ci")
+        if not args.known_only:
+            statuses.append(2)
     unclassified = [p for p in paths if source_classifier(p) is None]
     if unclassified:
-        print("INCOMPLETE: no lint route selected for: {}".format(", ".join(unclassified)))
-        statuses.append(2)
+        print("{}: no local lint rule for: {}".format(
+            "NOT CHECKED" if args.known_only else "INCOMPLETE", ", ".join(unclassified)))
+        if not args.known_only:
+            statuses.append(2)
     elapsed = time.monotonic() - started
     print("Elapsed in checks: {:.6f}s".format(elapsed))
     if 1 in statuses:
@@ -680,7 +741,8 @@ def main(argv=None):
     if 2 in statuses:
         print("RESULT: incomplete coverage")
         return 2
-    print("RESULT: full selected coverage passed")
+    print("RESULT: configured changed-source checks passed" if args.known_only
+          else "RESULT: full selected coverage passed")
     return 0
 
 

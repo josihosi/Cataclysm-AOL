@@ -1,4 +1,5 @@
-// RUN: %check_clang_tidy %s cata-overmap-party-roster %t -- --load=%cata_plugin --
+// RUN: mkdir -p %t.dir
+// RUN: %check_clang_tidy %s cata-overmap-party-roster %t.dir/overmap-party-roster -- --load=%cata_plugin --
 
 // Minimal container declarations keep the lint fixture independent of the SDK.
 namespace std

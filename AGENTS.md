@@ -19,4 +19,9 @@ Trace the production caller and the inputs it actually reads. Check the branch y
 
 Use the existing Mac `dev` or Windows `dev_w` checkout and build cache. Coordinate shared files and builds with their current owner. Preserve personal saves and active work. When a run ends, keep the needed build, continuation and concise result, and remove your disposable output.
 
+Run `make local-ci` before publishing a development checkpoint. Select focused
+native tests with `TEST_FILTER` when behavior changes; use the full release
+rehearsal for packaging or cross-platform changes. Report any incomplete
+coverage rather than treating an unavailable check as a pass.
+
 Publish development checkpoints to `origin/dev`. Bring useful Windows changes back from `dev_w` and verify the remote commit after pushing. GitHub [mirrors dev](.github/workflows/mirror-dev.yml) automatically. Release work uses `master`; the port and intentional backup branches serve their existing purposes.

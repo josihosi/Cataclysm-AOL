@@ -22,6 +22,48 @@ REGISTRY_SOURCE = ROOT / "tools/openclaw_harness/scenario_registry.py"
 
 
 class ChangedSourceEntryPointTest(unittest.TestCase):
+    def test_json_is_checked_without_editing_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "data").mkdir()
+            path = root / "data/foo.json"
+            raw = b'{"ok":1}\n'
+            path.write_bytes(raw)
+            formatter = root / "formatter"
+            formatter.touch()
+            with mock.patch.object(lint, "ROOT", root), \
+                    mock.patch.dict(os.environ, {"CATA_JSON_FORMATTER": str(formatter)}), \
+                    mock.patch.object(lint.subprocess, "run") as process, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                process.return_value = subprocess.CompletedProcess(
+                    [], 0, stdout=b'{ "ok": 1 }\n', stderr=b""
+                )
+                self.assertEqual(lint.run_json(["data/foo.json"]), 1)
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(process.call_args.kwargs["input"], raw)
+                process.reset_mock()
+                path.write_bytes(b"{broken")
+                self.assertEqual(lint.run_json(["data/foo.json"]), 1)
+                process.assert_not_called()
+
+    def test_compile_database_selects_changed_tu_but_not_unmapped_header(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "src").mkdir()
+            (root / "build").mkdir()
+            (root / "build/compile_commands.json").write_text(json.dumps([
+                {"directory": str(root), "file": "src/example.cpp"}
+            ]), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"CATA_BUILD_DIR": "build"}):
+                result, reason = lint.select_cpp_tus(["src/example.cpp"], root=root)
+                self.assertEqual(result, ["src/example.cpp"])
+                self.assertIsNone(reason)
+                result, reason = lint.select_cpp_tus(
+                    ["src/example.cpp", "src/example.h"], root=root
+                )
+                self.assertEqual(result, ["src/example.cpp"])
+                self.assertIn("include scans needed for: src/example.h", reason)
+
     def test_changed_cpp_line_filter_uses_diff_hunks_and_full_untracked_files(self):
         with tempfile.TemporaryDirectory(prefix="changed-source-line-filter-") as temp:
             root = Path(temp).resolve()
@@ -355,7 +397,7 @@ class ChangedSourceEntryPointTest(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(len(observed), 1)
             self.assertTrue(observed[0][-1].endswith("/src/allocator.c"))
-            self.assertIn("Affected translation units from existing include scan: src/allocator.c", output.getvalue())
+            self.assertIn("Affected translation units: src/allocator.c", output.getvalue())
             self.assertIn("PASS: clang-tidy-22 on selected affected translation units", output.getvalue())
 
     def test_header_analysis_runs_known_tus_but_reports_utility_and_plugin_gaps(self):
@@ -519,7 +561,7 @@ class ChangedSourceEntryPointTest(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             status = lint.main(["--files", "README.md"])
         self.assertEqual(status, 2)
-        self.assertIn("no lint route selected", output.getvalue())
+        self.assertIn("no local lint rule", output.getvalue())
         self.assertIn("RESULT: incomplete coverage", output.getvalue())
 
     def test_missing_astyle_configuration_is_incomplete(self):
