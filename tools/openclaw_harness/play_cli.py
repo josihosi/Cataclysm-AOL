@@ -26,7 +26,7 @@ from cockpit_archive import ArchiveSequence, json_chunks
 from evidence_display import emit, recover
 from gameplay_display import display, bounded_player_output, plain_player_output, world_look
 from cockpit import player_controls
-from cockpit_file_bridge import FileBackedCockpitBridge as Bridge, _atomic_json
+from cockpit_file_bridge import FileBackedCockpitBridge as Bridge, _atomic_json, _bridge_identity_error
 from startup_dialog import (observe_startup_dialog, pre_world_startup_phase,
                             recover_startup_debug_dialog)
 
@@ -173,10 +173,18 @@ def world_frame_freshness(previous, current):
                   bool(current.get("observation_id")) and bool(previous.get("observation_id")))
     if not same:
         label, note = ("initial World frame; loading or stale state not ruled out",
-                       "Refresh with play look and compare the native turn before acting.")
+                       "Use play look once to check the native turn before acting.")
+    elif (comparable and current["sequence"] == previous["sequence"] and
+          current["observation_id"] == previous["observation_id"] and
+          type(current.get("game_turn")) is int and current["game_turn"] == previous.get("game_turn")):
+        label, note = ("unchanged World frame, possibly stale",
+                       "A read-only look need not advance a turn. Loading remains unconfirmed. "
+                       "If the scene fits and World still offers controls, choose one advertised action. "
+                       "Check its result before further input.")
     elif comparable and (current["sequence"] <= previous["sequence"] or
                          current["observation_id"] == previous["observation_id"]):
-        label, note = "stale or unchanged World frame", "Refresh with play look; do not infer that loading completed."
+        label, note = ("stale or conflicting World frame",
+                       "Frame order is inconsistent. Inspect the session and current owner before acting.")
     elif comparable:
         label, note = ("newer native World frame observed",
                        "Frame ordering is confirmed; loading completeness is not independently certified.")
@@ -968,6 +976,47 @@ class PlayerClient:
         self.save()
         return output
 
+    def ready(self, status: dict[str, Any], wait_seconds: float) -> dict[str, Any]:
+        """Settle an existing request or show the current owner. Never replay input."""
+        state = self.state
+        if state.get("pending") or state.get("finished"):
+            return self.collect(wait_seconds)
+        if (state.get("repeat") or {}).get("status") in {"running", "pending"}:
+            return self._repeat_result()
+        if state.get("sealed_terminal") or state.get("process_exited"):
+            return self.collect(wait_seconds)
+        # Another transport, or a lost client state file, may own a request.
+        # Only explicit recovery of its exact ID may adopt it.
+        active = self.session / "active-request.json"
+        request_id = status.get("inflight_request_id")
+        if not request_id and active.is_file():
+            request_id = json.loads(active.read_text(encoding="utf-8"))["request_id"]
+        if not request_id and not state.get("last_request_id"):
+            # A crash can leave a submitted envelope in the bridge spool
+            # before active-request or an accepted receipt is published.
+            for path in (self.session / "requests").glob("*.json"):
+                if not (self.session / "responses" / (path.stem + ".receipt.json")).is_file():
+                    request_id = path.stem
+                    break
+        if not request_id:
+            last = status.get("last_response")
+            if isinstance(last, dict) and last.get("session_generation") == status.get("session_generation"):
+                request_id = last.get("request_id")
+        if request_id and request_id != state.get("last_request_id"):
+            return {"ok": False, "error": "another_request_needs_recovery", "request_id": request_id,
+                    "next": "resume --request-id " + shlex.quote(str(request_id))}
+        if status["state"] != "ready":
+            return {"ok": False, "status": status, "error": "bridge_not_ready"}
+        identity_error = _bridge_identity_error(status)
+        if identity_error:
+            return {"ok": False, "error": identity_error, "status": status}
+        if state.get("observation_id"):
+            self.frame()  # Authenticate the unconsumed owner, binding and generation.
+            return self.resume(state["observation_request_id"])
+        if state.get("last_request_id") and not self._reentry_pending():
+            return self.resume(state["last_request_id"])
+        return self.submit({"action": "game.observe"}, wait_seconds)
+
     def submit(self, request: dict[str, Any], wait_seconds: float, *, repeat_internal: bool = False) -> dict[str, Any]:
         repeat = self.state.get("repeat")
         if (isinstance(repeat, dict) and repeat.get("status") in {"running", "pending"}
@@ -1434,6 +1483,80 @@ class PlayerClient:
         return Bridge.request_result(self.session, request_id)
 
 
+def _startup_error(session, result):
+    startup_error = None
+    status = result.get("status")
+    if isinstance(status, dict) and status.get("state") in {"process_dead", "bridge_failed", "reentry_failed", "terminalization_failed"}:
+        try:
+            for line in reversed((session / "child.stderr.log").read_text(encoding="utf-8").splitlines()):
+                if line.startswith("Cannot proceed: "):
+                    startup_error = line.removeprefix("Cannot proceed: ")
+                    break
+                try:
+                    failure = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(failure, dict) and failure.get("ok") is False and failure.get("error"):
+                    startup_error = failure["error"]
+                    break
+        except OSError:
+            pass
+    return startup_error
+
+
+def ready_session(session: Path, wait_seconds: float, *, launch=None, show_map=False) -> dict[str, Any]:
+    """Wait for one detached bridge. Expiry returns the same session for recovery."""
+    deadline = time.monotonic() + wait_seconds
+    status_path = session / "status.json"
+    manifest_path = session / "bridge.manifest.json"
+    while True:
+        status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+        remaining = max(0, deadline - time.monotonic())
+        if status and status.get("state") not in {"starting", "preparing", "transitioning"}:
+            break
+        if not remaining:
+            if not status:
+                if not launch and not manifest_path.exists():
+                    raise ValueError("session_manifest_unavailable")
+                return {"ok": True, "state": "starting", "next": "ready", "text": "Loading → play ready"}
+            break
+        time.sleep(min(0.1, remaining))
+
+    with session_lock(session / "play-client.lock"):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        status = json.loads(status_path.read_text(encoding="utf-8"))
+        client = PlayerClient(session)
+        if status.get("binding_id") != client.binding or manifest.get("binding_id") != client.binding:
+            raise ValueError("bridge_binding_changed")
+        if launch and (client.binding != launch["binding_id"] or
+                       manifest.get("authorization_token_id") != launch["selection_token"] or
+                       status.get("bridge_pid") != launch["bridge"]["bridge_pid"]):
+            raise ValueError("bridge_launch_identity_changed")
+        if not client.state.get("pending") and status.get("state") in {"starting", "preparing", "transitioning"}:
+            result = {"ok": True, "state": status["state"], "status": status, "next": "ready"}
+        else:
+            result = client.ready(status, max(0, deadline - time.monotonic()))
+        if isinstance(result.get("status"), dict) and pre_world_startup_phase(status) is not None:
+            result["startup_dialog"] = observe_startup_dialog(session, client.binding, status)
+        snapshot = None
+        owner = None
+        if result.get("state") in {"collected", "rejected"} and client.state.get("observation_id"):
+            client.frame()
+            owner = client.state["observation_owner"]
+            try:
+                snapshot = client.display_snapshot()
+            except (OSError, ValueError, KeyError):
+                pass  # The retained result is usable without its presentation cache.
+        text = plain_player_output(result, full_look=True, snapshot=snapshot, show_local_map=show_map,
+                                   startup_error=_startup_error(session, result),
+                                   operation_availability=client.state.get("operation_availability"))
+        if result.get("error") == "another_request_needs_recovery":
+            text = "Uncollected request → play " + result["next"]
+        return {key: result[key] for key in ("ok", "state", "request_id", "error", "next") if key in result} | {
+            "owner": owner, "text": text, "binding_id": client.binding,
+            "session_generation": status.get("session_generation", 0)}
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     entered_argv = list(argv)
@@ -1463,6 +1586,8 @@ def main(argv=None):
     parser.add_argument("--wait-seconds", type=float, default=1,
                         help="Wait for this response, then return pending; never resubmit")
     commands = parser.add_subparsers(dest="command", required=True)
+    ready = commands.add_parser("ready", help="Attach to the current owner or collect pending input once")
+    ready.add_argument("--map", action="store_true", help="Include the avatar-visible local map")
     look = commands.add_parser("look", help="Observe the current input owner and its legal actions")
     look.add_argument("--map", action="store_true", help="Add a compact current avatar-visible local text map")
     debug_ignore = commands.add_parser("debug-ignore", help="Send one Ignore to a currently captured startup native debug dialog")
@@ -1624,7 +1749,9 @@ def main(argv=None):
     try:
         if not math.isfinite(args.wait_seconds) or args.wait_seconds < 0:
             raise ValueError("wait_seconds_must_be_finite_and_nonnegative")
-        if args.command == "evidence":
+        if args.command == "ready":
+            result = ready_session(args.session, args.wait_seconds, show_map=args.map)
+        elif args.command == "evidence":
             result = PlayerClient(args.session).evidence(args)
         elif args.command in {"compare", "response-compare"}:
             selectors = [part.strip() for value in args.select for part in value.split(",") if part.strip()]
@@ -1783,25 +1910,10 @@ def main(argv=None):
                 operation_availability = client.state.get("operation_availability")
             except (OSError, ValueError, KeyError):
                 pass  # The existing projected reply remains usable without the presentation cache.
-        startup_error = None
-        status = result.get("status")
-        if isinstance(status, dict) and status.get("state") in {"process_dead", "bridge_failed", "reentry_failed", "terminalization_failed"}:
-            try:
-                for line in reversed((args.session / "child.stderr.log").read_text(encoding="utf-8").splitlines()):
-                    if line.startswith("Cannot proceed: "):
-                        startup_error = line.removeprefix("Cannot proceed: ")
-                        break
-                    try:
-                        failure = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(failure, dict) and failure.get("ok") is False and failure.get("error"):
-                        startup_error = failure["error"]
-                        break
-            except OSError:
-                pass
+        startup_error = _startup_error(args.session, result)
         show_local_map = getattr(args, "map", False)
-        text = plain_player_output(result, snapshot=snapshot,
+        text = result.get("text") if args.command == "ready" else None
+        text = text or plain_player_output(result, snapshot=snapshot,
                                    full_look=args.command == "look" or result.get("world_observation", False) or show_local_map,
                                    startup_error=startup_error, operation_availability=operation_availability,
                                    inspection_request_id=getattr(args, "request_id", None) if args.command == "inspect" else None,
@@ -1837,7 +1949,7 @@ def main(argv=None):
         except (OSError, ValueError) as error:
             # Collection commits before presentation. A failed stdout/store
             # write must never suggest resubmitting the native action.
-            committed = (not client.state.get("pending") and
+            committed = ("client" in locals() and not client.state.get("pending") and
                          bool(client.state.get("last_request_id")) and
                          client.state.get("last_request_id") == result.get("request_id"))
             sys.stderr.write(json.dumps({

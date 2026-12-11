@@ -478,6 +478,7 @@ def _plain_evidence_output(result):
     available = DEFAULT_BYTES - len((header + "\n" + footer + "\n").encode("utf-8"))
     per_row = max(0, available // max(1, len(rows)) - 1)
     entries = []
+    needs_retrieval = bool(result.get("next") or unavailable or links or result.get("matched") != len(rows))
     for index, row in enumerate(rows, 1):
         detail = row.get("fields")
         if detail is None:
@@ -492,14 +493,16 @@ def _plain_evidence_output(result):
         text = f"{index}. Situation {row_id} ({location})\n" + facts(detail)
         raw = text.encode("utf-8")
         if len(raw) > per_row:
+            needs_retrieval = True
             shown = raw[:max(0, per_row - 70)].decode("utf-8", errors="ignore")
             text = shown + f"\n[{len(text) - len(shown)} rendered characters omitted.]"
         entries.append(text)
     body = "\n".join(entries)
     if len(body.encode("utf-8")) > available:
+        needs_retrieval = True
         shown = body.encode("utf-8")[:max(0, available - 70)].decode("utf-8", errors="ignore")
         body = shown + f"\n[{len(body) - len(shown)} rendered characters omitted.]"
-    return "\n".join([header, body, footer]).rstrip()
+    return "\n".join([header, body, footer if needs_retrieval else ""]).rstrip()
 
 
 def _plain_decision_output(result):
@@ -1391,6 +1394,13 @@ def plain_player_output(result, *, snapshot=None, full_look=True, startup_error=
                     if state == "completed":
                         continue
                     progress = item.get("completed_progress_game_minutes")
+                    # Older interrupted receipts carry progress without a kind.
+                    if (not item.get("kind") and state == "awaiting_decision" and
+                            item.get("blocker") == "native_authority_required" and
+                            isinstance(progress, (int, float))):
+                        lines.append(f"Elapsed: {progress} game minutes.")
+                        lines.append("Choose from the current prompt.")
+                        continue
                     if item.get("kind") == "wait":
                         elapsed = f" after {progress:g} game minutes" if isinstance(progress, (int, float)) else ""
                         termination = item.get("termination", {})

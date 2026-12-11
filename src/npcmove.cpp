@@ -1063,26 +1063,39 @@ bool has_hostile_home_return_order( const npc &who )
            !who.omt_path.empty() && who.omt_path.front() == site->anchor;
 }
 
-// A loaded participant follows its authenticated approach on physical tiles;
-// the distant travel owner must not relocate it through the local area.
-bool has_hostile_approach_order( const npc &who )
+// A loaded raider can see the avatar well before it has a target. Preserve
+// the issued rally order through that idle decision. Only the later approach
+// owns the separate boundary routing rules.
+enum class hostile_travel_leg {
+    raid_rally,
+    approach
+};
+
+bool has_hostile_travel_order( const npc &who, const hostile_travel_leg leg )
 {
     const auto &world = overmap_buffer.global_state.bandit_live_world;
     const auto *site = bandit_live_world::active_operation_duty_site_for( world, who.getID() );
-    if( who.is_dead() || !site || !site->active_hostile_operation.is_active() ||
-        site->active_hostile_operation.phase !=
-        bandit_live_world::hostile_operation_phase::approaching ) {
+    if( who.is_dead() || !site || !site->active_hostile_operation.is_active() ) {
         return false;
     }
-    const auto &reservation = site->active_hostile_operation.reservation;
+    const bandit_live_world::hostile_operation_state &op = site->active_hostile_operation;
+    const bandit_live_world::active_outing_state &reservation = op.reservation;
+    if( leg == hostile_travel_leg::raid_rally ) {
+        if( op.operation_kind != bandit_live_world::hostile_operation_kind::raid ||
+            !live_bandit_hostile_travelling_to_rally( *site ) || who.goal != op.rally_omt ||
+            who.goto_to_this_pos || !reservation.activation.active ) {
+            return false;
+        }
+    } else if( op.phase != bandit_live_world::hostile_operation_phase::approaching ||
+               reservation.shared_route.empty() || who.goal != reservation.shared_route.back() ) {
+        return false;
+    }
     const auto *member = site->find_member( who.getID() );
     return reservation.owner == bandit_live_world::simulation_owner::abstract &&
            bandit_live_world::current_external_simulation_cursor( *site ).has_value() &&
            member && member->state == bandit_live_world::member_state::outbound &&
-           !reservation.member_is_resolved( who.getID() ) && !reservation.shared_route.empty() &&
-           who.is_travelling() && who.has_omt_destination() &&
-           who.goal == reservation.shared_route.back() && !who.omt_path.empty() &&
-           who.omt_path.front() == who.goal;
+           !reservation.member_is_resolved( who.getID() ) && who.is_travelling() &&
+           who.has_omt_destination() && !who.omt_path.empty() && who.omt_path.front() == who.goal;
 }
 
 // An alert remains credible while a scout disengages. Validate only the loaded
@@ -3393,7 +3406,7 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
     // incidental camp pickup and guarding, independently of the signal target's
     // altitude. The shared predicate validates the current reserved survivor.
     const bool hostile_home_return = has_hostile_home_return_order( *this );
-    const bool hostile_approach = has_hostile_approach_order( *this );
+    const bool hostile_approach = has_hostile_travel_order( *this, hostile_travel_leg::approach );
     if( assault_site != nullptr ) {
         const auto &reservation = assault_site->active_hostile_operation.reservation;
         reconcile_active_assault_routine( assault_site->site_id + ":" +
@@ -3866,6 +3879,18 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                 ai_cache.s_abs_pos = faction_alarm->incident;
                 action = sees( here, here.get_bub( faction_alarm->incident ) ) ||
                          has_flag( json_flag_CANNOT_MOVE ) ? npc_pause : npc_investigate_sound;
+                // A distant sighting can keep renewing the alarm even though
+                // the actor has no target. Do not spend the whole raid pausing
+                // on an already visible incident. Keep the alarm and reassess
+                // after one native step. Actual attacks still own the response.
+                if( action == npc_pause && !has_flag( json_flag_CANNOT_MOVE ) &&
+                    target == nullptr && ai_cache.danger <= 0 &&
+                    faction_alarm->received_attack == false && !duty_incapacitated() &&
+                    attitude != NPCATT_FLEE && attitude != NPCATT_FLEE_TEMP &&
+                    !has_effect( effect_npc_run_away ) && !has_effect( effect_npc_flee_player ) &&
+                    has_hostile_travel_order( *this, hostile_travel_leg::raid_rally ) ) {
+                    action = npc_goto_destination;
+                }
             }
         }
     } else if( !ai_cache.sound_alerts.empty() && !is_walking_with() &&
@@ -9366,7 +9391,8 @@ bool npc::prepare_omt_destination_path( const std::function<bool(
     // map::route clips out-of-bounds targets. Apply its same boundary when
     // checking whether a validated cached route belongs to this waypoint.
     here.clip_to_bounds( centre );
-    const bool hostile_boundary = outside && ( has_hostile_approach_order( *this ) ||
+    const bool hostile_boundary = outside && ( has_hostile_travel_order( *this,
+                                  hostile_travel_leg::approach ) ||
                                   has_hostile_home_return_order( *this ) ||
                                   bandit_live_world::active_hostile_withdrawal_site_for(
                                       overmap_buffer.global_state.bandit_live_world, getID() ) );

@@ -626,6 +626,69 @@ class PlayerCliTest(unittest.TestCase):
         self.cli("collect")
         return pending["request_id"]
 
+    def test_ready_waits_without_submitting_then_collects_the_same_request(self):
+        self.write("status.json", {"binding_id": "bound-a", "state": "starting"})
+        self.assertEqual(self.cli("ready")["state"], "starting")
+        self.assertFalse(self.requests())
+        self.write("status.json", {"binding_id": "bound-a", "state": "ready"})
+        first = self.cli("ready")
+        self.assertEqual(first["state"], "pending")
+        self.assertEqual(self.cli("ready")["request_id"], first["request_id"])
+        self.assertEqual(len(self.requests()), 1)
+        self.reply(first["request_id"], {"ok": True, "result": {
+            "observation_id": "frame-1", "run_id": "run-a",
+            "surface": {"kind": "world", "facts": {}, "actions": [{"id": "world.wait", "enabled": True}]},
+        }})
+        self.assertEqual(self.cli("ready")["owner"], "world")
+        self.assertEqual(self.cli("ready")["request_id"], first["request_id"])
+        self.assertEqual(len(self.requests()), 1)
+        pending = self.cli("act", "world.wait")
+        self.assertEqual(self.cli("ready")["request_id"], pending["request_id"])
+        self.reply(pending["request_id"], {"ok": True, "observation": {
+            "observation_id": "frame-2", "run_id": "run-a",
+            "surface": {"kind": "prompt", "facts": {}, "actions": [{"id": "prompt.yes", "enabled": True}]},
+        }})
+        self.assertEqual(self.cli("ready")["owner"], "prompt")
+        self.assertEqual(self.cli("ready")["request_id"], pending["request_id"])
+        self.assertEqual(len(self.requests()), 2)
+        self.assertEqual(PlayerClient(self.session).frame(), "frame-2")
+
+    def test_ready_never_claims_an_unowned_request_or_wrong_launch(self):
+        self.write("status.json", {"binding_id": "bound-a", "state": "awaiting_response",
+                                   "inflight_request_id": "held"})
+        self.assertEqual(self.cli("ready", ok=False)["request_id"], "held")
+        self.write("status.json", {"binding_id": "bound-a", "state": "ready", "bridge_pid": 37})
+        launch = {"binding_id": "bound-a", "selection_token": "expected", "bridge": {"bridge_pid": 37}}
+        with self.assertRaisesRegex(ValueError, "launch_identity"):
+            play_cli.ready_session(self.session, 0, launch=launch)
+        self.write("bridge.manifest.json", {"binding_id": "bound-a", "authorization_token_id": "expected"})
+        launch["bridge"]["bridge_pid"] = 38
+        with self.assertRaisesRegex(ValueError, "launch_identity"):
+            play_cli.ready_session(self.session, 0, launch=launch)
+        self.assertFalse(self.requests())
+
+    def test_ready_refuses_a_spooled_request_without_client_state(self):
+        self.write("requests/held.json", {"binding_id": "bound-a", "request_id": "held",
+                                          "request": {"action": "game.act"}})
+        result = self.cli("ready", ok=False)
+        self.assertEqual(result["next"], "resume --request-id held")
+        self.assertFalse((self.session / "play-client.json").exists())
+        self.assertEqual(len(self.requests()), 1)
+
+    def test_ready_releases_old_owner_only_after_declared_reentry(self):
+        self.observe()
+        self.write("status.json", {"binding_id": "bound-a", "state": "ready", "session_generation": 1})
+        self.assertIn("stale", self.cli("ready", ok=False)["error"])
+        self.assertEqual(len(self.requests()), 1)
+        client = PlayerClient(self.session)
+        client.state.update(finished=True, finished_generation=0, sealed_terminal={"stop_reason": "test"})
+        client.save()
+        fresh = self.cli("ready")
+        self.assertEqual(fresh["state"], "pending")
+        self.assertIsNone(fresh["owner"])
+        self.assertEqual(self.cli("ready")["request_id"], fresh["request_id"])
+        self.assertEqual(len(self.requests()), 2)
+
     def test_cancel_is_out_of_band_and_preserves_pending_identity(self):
         self.write("play-client.json", {"binding_id": "bound-a", "pending": {
             "request_id": "pending-1", "request": {"action": "game.wait"}}})
@@ -1977,7 +2040,13 @@ class PlayerRepairRegressionTest(unittest.TestCase):
         a = {'generation': 3, 'process_instance': 'p', 'sequence': 10, 'game_turn': 50, 'observation_id': 'f10'}
         first = play_cli.world_frame_freshness(None, a)
         self.assertIn('loading or stale', first['status'])
-        self.assertIn('stale', play_cli.world_frame_freshness(a, dict(a))['status'])
+        unchanged = play_cli.world_frame_freshness(a, dict(a))
+        self.assertIn('stale', unchanged['status'])
+        self.assertIn('choose one advertised action', unchanged['note'])
+        self.assertNotIn('play look', unchanged['note'])
+        for conflict in ({'sequence': 9}, {'observation_id': 'f11'}, {'game_turn': 51}):
+            note = play_cli.world_frame_freshness(a, {**a, **conflict})['note']
+            self.assertNotIn('choose one advertised action', note)
         later = play_cli.world_frame_freshness(a, {**a, 'sequence': 11, 'observation_id': 'f11'})
         self.assertIn('newer', later['status'])
         self.assertIn('not independently certified', later['note'])

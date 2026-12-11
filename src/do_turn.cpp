@@ -4567,20 +4567,6 @@ static std::optional<std::vector<tripoint_abs_omt>> live_bandit_shared_route(
     const tripoint_abs_omt &destination, int now,
     const std::unordered_set<tripoint_abs_omt> &exclusions );
 
-static bool live_bandit_hostile_travelling_to_rally(
-    const bandit_live_world::site_record &site )
-{
-    const auto &operation = site.active_hostile_operation;
-    const auto &route = operation.reservation.shared_route;
-    if( operation.phase != bandit_live_world::hostile_operation_phase::outbound ||
-        !operation.has_rally || route.size() < 3 || route.front() != site.anchor ) {
-        return false;
-    }
-    const int distance = rl_dist( operation.rally_omt, route.back() );
-    return distance >= 2 && distance <= 3 &&
-           std::find( route.begin() + 1, route.end() - 1, operation.rally_omt ) != route.end() - 1;
-}
-
 bool advance_live_bandit_hostile_rallies()
 {
     bandit_live_world::world_state &state = overmap_buffer.global_state.bandit_live_world;
@@ -27185,6 +27171,20 @@ void overmap_npc_move()
 }
 
 } // namespace
+
+bool live_bandit_hostile_travelling_to_rally(
+    const bandit_live_world::site_record &site )
+{
+    const bandit_live_world::hostile_operation_state &operation = site.active_hostile_operation;
+    const auto &route = operation.reservation.shared_route;
+    if( operation.phase != bandit_live_world::hostile_operation_phase::outbound ||
+        !operation.has_rally || route.size() < 3 || route.front() != site.anchor ) {
+        return false;
+    }
+    const int distance = rl_dist( operation.rally_omt, route.back() );
+    return distance >= 2 && distance <= 3 &&
+           std::find( route.begin() + 1, route.end() - 1, operation.rally_omt ) != route.end() - 1;
+}
 
 bool live_bandit_hostile_boundary_step( npc &member, map &main_map )
 {

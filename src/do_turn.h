@@ -228,6 +228,9 @@ struct shakedown_surface;
 struct local_gate_input;
 } // namespace bandit_live_world
 
+// Shared by the distant travel service and the loaded NPC's action selection.
+bool live_bandit_hostile_travelling_to_rally( const bandit_live_world::site_record &site );
+
 namespace sounds
 {
 struct robbery_demand;
