@@ -73,6 +73,7 @@
 #include "weather_gen.h"
 #include "worldfactory.h"
 
+static const mtype_id mon_zombie( "mon_zombie" );
 static const string_id<npc_template> npc_template_test_talker( "test_talker" );
 
 namespace
@@ -1984,7 +1985,10 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
                   "[radio_meeting][radio_proposal][radio_single_danger]" )
 {
     using namespace bandit_live_world;
-    const bool web_spider = GENERATE( false, true );
+    const std::string kind = GENERATE( "mon_zombie", "mon_zombie_brute", "mon_spider_web",
+                                       "mon_zombie_hulk", "mon_mi_go", "mon_shoggoth" );
+    CAPTURE( kind );
+    const bool severe = kind != "mon_zombie" && kind != "mon_zombie_brute";
     const tripoint_abs_omt cabin = place( overmap_special_id( "bandit_cabin" ) );
     REQUIRE( register_abstract_sites_near( state, cabin, 0, existing_special_lookup ).created_sites == 1 );
     const auto &site = state.sites.front();
@@ -2053,10 +2057,9 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     REQUIRE( update() == promised );
     REQUIRE( pending );
     const radio_meeting::offer previous = *pending;
-    monster &body = spawn_test_monster( web_spider ? "mon_spider_web" : "mon_zombie",
-                                       approach.get_bub( body_pos ) );
+    monster &body = spawn_test_monster( kind, approach.get_bub( body_pos ) );
     REQUIRE( body.pos_abs_omt() == crossing );
-    if( web_spider ) {
+    if( kind == "mon_spider_web" ) {
         // This ambusher normally ignores characters who are not ensnared yet.
         REQUIRE( body.attitude_to( *speaker ) != Creature::Attitude::HOSTILE );
     } else {
@@ -2064,10 +2067,10 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     }
     REQUIRE( overmap_buffer.is_safe( crossing ) ); // No traditional monster group here.
     const auto rng_before = rng_get_engine();
-    CHECK( ( update() != promised ) == web_spider );
-    CHECK( pending.has_value() != web_spider );
+    CHECK( ( update() != promised ) == severe );
+    CHECK( pending.has_value() != severe );
     CHECK( rng_get_engine() == rng_before );
-    if( web_spider ) {
+    if( severe ) {
         CHECK( radio_meeting::accept( player, contact, speaker->getID(), channel, previous ) ==
                radio_meeting::acceptance::unavailable );
         CHECK( player.get_active_missions().empty() );
@@ -2079,15 +2082,15 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     auto stored = owner->entities_at( body_local );
     REQUIRE( stored.size() == 1 );
     REQUIRE( stored.front()->monster_data );
-    CHECK( ( update() != promised ) == web_spider );
-    CHECK( pending.has_value() != web_spider );
+    CHECK( ( update() != promised ) == severe );
+    CHECK( pending.has_value() != severe );
 
     // The same type as a friendly body must not make the route unsafe.
     stored.front()->monster_data->friendly = -1;
     CHECK( update() == promised );
     CHECK( pending.has_value() );
 
-    const mtype_id monster_id( web_spider ? "mon_spider_web" : "mon_zombie" );
+    const mtype_id monster_id( kind );
     // The same monster on a different level or beyond the immediate area
     // must not veto an otherwise valid proposal from here.
     REQUIRE( owner->hordes.spawn_entity( above_pos, monster_id ) );
@@ -2096,10 +2099,10 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     CHECK( pending.has_value() );
 
     REQUIRE( owner->hordes.spawn_entity( next_pos, monster_id ) );
-    CHECK( ( update() != promised ) == web_spider );
-    CHECK( pending.has_value() != web_spider );
+    CHECK( ( update() != promised ) == severe );
+    CHECK( pending.has_value() != severe );
 
-    if( !web_spider ) {
+    if( !severe ) {
         // The camp may still agree, but its actual waiting tile should move
         // from the occupied landmark to a viable, cleaner neighbor.
         radio_meeting::offer at_crossing = previous;
@@ -2113,6 +2116,115 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
         CHECK( quest->get_radio_meeting()->waiting_tile != crossing );
         CHECK( square_dist( quest->get_radio_meeting()->waiting_tile.xy(), crossing.xy() ) == 1 );
     }
+}
+
+TEST_CASE_METHOD( camp_roster_review_fixture,
+                  "radio lookouts reconsider newly occupied cover together",
+                  "[radio_meeting][radio_cover][radio_recheck]" )
+{
+    using namespace bandit_live_world;
+    const std::string source = GENERATE( "bandit_cabin", "bandit_camp", "cannibal_camp" );
+    CAPTURE( source );
+    const tripoint_abs_omt camp = place( overmap_special_id( source ) );
+    const overmap_with_local_coords home = overmap_buffer.get_existing_om_global( camp );
+    REQUIRE( home.om );
+    overmap_buffer.clear_mongroups();
+    for( int x = 2; x <= 10; ++x ) {
+        for( int y = -4; y <= 4; ++y ) {
+            home.om->ter_set( home.local + point( x, y ), oter_id( "field" ) );
+        }
+    }
+    REQUIRE( register_abstract_sites_near( state, camp, 0,
+                                           existing_special_lookup ).created_sites == 1 );
+    const radio_contacts::human_contact contact{
+        source == "cannibal_camp" ? radio_contacts::human_role::cannibal :
+        radio_contacts::human_role::bandit, {}, state.sites.front().site_id
+    };
+    const tripoint_abs_omt meeting = camp + point( 6, 0 );
+    const tripoint_abs_omt woods = meeting + point( -2, -1 );
+    const tripoint_abs_omt building = meeting + point( 2, 1 );
+    overmap_buffer.ter_set( woods, oter_id( "forest" ) );
+    overmap_buffer.ter_set( building, oter_id( "house_09_north" ) );
+    int channel = 1;
+    while( channel <= radio_contacts::channel_count &&
+           !radio_contacts::can_reach_camp( contact, meeting, channel ) ) {
+        ++channel;
+    }
+    REQUIRE( channel <= radio_contacts::channel_count );
+    npc *speaker = radio_contacts::find_speaker( contact, meeting, channel );
+    REQUIRE( speaker );
+    avatar player;
+    player.setID( character_id( 957017 ), true );
+    player.set_pos_abs_only( project_to<coords::ms>( meeting ) );
+    radio_meeting::offer offer;
+    offer.landmark = meeting;
+    REQUIRE( radio_meeting::accept( player, contact, speaker->getID(), channel, offer ) ==
+             radio_meeting::acceptance::agreed );
+    REQUIRE( player.get_active_missions().size() == 1 );
+    mission *quest = player.get_active_missions().front();
+    on_out_of_scope cleanup( [&]() {
+        quest->remove_active_world_mission( *quest );
+    } );
+    REQUIRE( state.sites.front().radio_outing );
+    radio_camp_outing &outing = *state.sites.front().radio_outing;
+    REQUIRE( outing.members.size() == ( source == "bandit_cabin" ? 2 : 3 ) );
+    REQUIRE( outing.hiding_tile == woods );
+    REQUIRE( square_dist( outing.split_tile.xy(), woods.xy() ) == 1 );
+    std::vector<npc *> lookouts;
+    int offset = 2;
+    for( const character_id id : outing.members ) {
+        const auto who = overmap_buffer.find_npc( id );
+        REQUIRE( who );
+        who->spawn_at_precise( project_to<coords::ms>( outing.split_tile ) + point( offset, 4 ) );
+        offset += 2;
+        if( who.get() != speaker ) {
+            lookouts.push_back( who.get() );
+        }
+    }
+    const auto add_zombie = [&]() {
+        const tripoint_abs_ms body = project_to<coords::ms>( woods ) + point( 18, 18 );
+        REQUIRE( home.om->hordes.spawn_entity( body, mon_zombie ) );
+        REQUIRE( overmap_buffer.is_safe( woods ) );
+    };
+    SECTION( "the lookout is already occupied at the split" ) {
+        add_zombie();
+    }
+    SECTION( "the lookout becomes occupied after the split" ) {
+        radio_meeting::service_camp_outings();
+        REQUIRE( outing.split );
+        for( const npc *who : lookouts ) {
+            REQUIRE( who->goal == woods );
+        }
+        add_zombie();
+    }
+    SECTION( "a warning cannot strand the crew when only the original hide is reachable" ) {
+        radio_meeting::service_camp_outings();
+        REQUIRE( outing.split );
+        for( npc *who : lookouts ) {
+            who->spawn_at_precise( project_to<coords::ms>( woods ) + point( offset, 4 ) );
+            offset += 2;
+            REQUIRE( radio_meeting::handle_camp_arrival( *who ) );
+        }
+        for( const tripoint &dir : eight_horizontal_neighbors ) {
+            overmap_buffer.ter_set( woods + dir, oter_id( "river_center" ) );
+        }
+        add_zombie();
+        radio_meeting::service_camp_outings();
+        CHECK( outing.hiding_tile == woods );
+        for( const npc *who : lookouts ) {
+            CHECK( who->is_guarding() );
+        }
+        return;
+    }
+    radio_meeting::service_camp_outings();
+    REQUIRE( outing.split );
+    CHECK( speaker->goal == meeting );
+    CHECK( outing.hiding_tile == building );
+    for( const npc *who : lookouts ) {
+        CHECK( who->goal == building );
+    }
+    radio_meeting::service_camp_outings();
+    CHECK( outing.hiding_tile == building );
 }
 
 TEST_CASE_METHOD( camp_roster_review_fixture, "a busy bandit cabin stays quiet and dispatches its queued meeting",

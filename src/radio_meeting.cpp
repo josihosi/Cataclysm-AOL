@@ -173,16 +173,24 @@ enum class meetup_monster_danger {
     severe
 };
 
+// TODO: Share monster classification with smoke and light scouts after signal playtests.
+// Keep the long watch's veto on occupied hostile tiles. A brief ambush can tolerate
+// an ordinary hostile when the crew has no safer option.
+meetup_monster_danger meetup_danger( const mtype &type, bool hostile )
+{
+    // Match the "Extremely dangerous" tier in mtype::get_difficulty_description().
+    if( likely_web_ambusher( type ) || ( hostile && type.get_total_difficulty() >= 30 ) ) {
+        return meetup_monster_danger::severe;
+    }
+    return hostile ? meetup_monster_danger::advisory : meetup_monster_danger::none;
+}
+
 meetup_monster_danger classify_meetup_monster( const monster &body, const npc &who )
 {
     if( body.is_dead_state() || body.is_hallucination() || body.friendly != 0 ) {
         return meetup_monster_danger::none;
     }
-    if( likely_web_ambusher( *body.type ) ) {
-        return meetup_monster_danger::severe;
-    }
-    return body.attitude_to( who ) == Creature::Attitude::HOSTILE ? meetup_monster_danger::advisory :
-           meetup_monster_danger::none;
+    return meetup_danger( *body.type, body.attitude_to( who ) == Creature::Attitude::HOSTILE );
 }
 
 meetup_monster_danger classify_meetup_monster( const horde_entity &entity, const npc &who )
@@ -192,11 +200,10 @@ meetup_monster_danger classify_meetup_monster( const horde_entity &entity, const
     }
     // Lightweight records only know the type. Don't materialize them to learn more.
     const mtype *type = entity.get_type();
-    if( type && likely_web_ambusher( *type ) ) {
-        return meetup_monster_danger::severe;
+    if( !type ) {
+        return meetup_monster_danger::none;
     }
-    return type && type->aggro_character && type->agro >= 10 && type->morale >= 0 ?
-           meetup_monster_danger::advisory : meetup_monster_danger::none;
+    return meetup_danger( *type, type->aggro_character && type->agro >= 10 && type->morale >= 0 );
 }
 
 struct meetup_monster_signs {
@@ -586,15 +593,19 @@ bool service_camp_route( npc &who, const tripoint_abs_omt &target,
     return false;
 }
 
-bool service_outbound_camp_route( npc &who, const tripoint_abs_omt &target )
+bool service_outbound_camp_route( npc &who, const tripoint_abs_omt &target,
+                                  bool *warned = nullptr )
 {
     local_camp_threats threats = read_local_camp_threats( who );
-    omt_set danger = nearby_meetup_monsters( who ).severe;
-    if( danger.count( target ) != 0 ) {
+    meetup_monster_signs signs = nearby_meetup_monsters( who );
+    if( warned && signs.danger_at( target ) > 0 ) {
+        *warned = true;
+    }
+    if( signs.severe.count( target ) != 0 ) {
         hold_camp_member( who );
         return false;
     }
-    threats.approaches.merge( danger );
+    threats.approaches.merge( signs.severe );
     return service_camp_route( who, target, &threats.approaches, route_policy::outbound_camp );
 }
 
@@ -634,7 +645,7 @@ struct hiding_plan {
 std::optional<hiding_plan> choose_hiding_spot( const camp_members &crew,
         const tripoint_abs_omt &meeting, const std::optional<tripoint_abs_omt> &start,
         const tripoint_abs_omt &excluded = tripoint_abs_omt::invalid,
-        route_policy policy = route_policy::outbound_camp )
+        route_policy policy = route_policy::outbound_camp, bool only_safer = false )
 {
     struct candidate {
         tripoint_abs_omt tile;
@@ -654,11 +665,18 @@ std::optional<hiding_plan> choose_hiding_spot( const camp_members &crew,
             known = std::max( known, entry.second );
         }
     }
+    // Keep a viable assignment on ties. A blocked assignment needs any usable
+    // replacement, even if the new spot also has an ordinary hostile.
+    const std::size_t current_danger = only_safer ? signs.danger_at( excluded ) : 0;
+    if( only_safer && current_danger == 0 ) {
+        return std::nullopt;
+    }
     const int hiding_z = start ? start->z() : excluded.z();
     for( int y = -hiding_radius; y <= hiding_radius; ++y ) {
         for( int x = -hiding_radius; x <= hiding_radius; ++x ) {
             const tripoint_abs_omt tile( meeting.xy() + point( x, y ), hiding_z );
-            if( tile.xy() == meeting.xy() || tile == excluded || signs.severe.count( tile ) != 0 ) {
+            if( tile.xy() == meeting.xy() || tile == excluded || signs.severe.count( tile ) != 0 ||
+                ( only_safer && signs.danger_at( tile ) >= current_danger ) ) {
                 continue;
             }
             const oter_id &terrain = overmap_buffer.ter_existing( tile );
@@ -2737,9 +2755,9 @@ void radio_meeting::service_camp_outings()
                 !camp_horde_observed( crew, outing.hiding_tile, occupied_camp_horde_tiles( crew ) ) ) {
                 hiding_route = plan_camp_routes( crew, outing.hiding_tile );
             }
-            if( !hiding_route ) {
+            if( !crew.empty() ) {
                 if( auto replacement = choose_hiding_spot( crew, destination, std::nullopt,
-                        outing.hiding_tile ) ) {
+                                       outing.hiding_tile, route_policy::outbound_camp, hiding_route.has_value() ) ) {
                     outing.hiding_tile = replacement->tile;
                     hiding_route = std::move( replacement->routes );
                 }
@@ -2760,16 +2778,18 @@ void radio_meeting::service_camp_outings()
         const omt_set local_hordes = occupied_camp_horde_tiles( crew );
         const bool hide_safe = overmap_buffer.is_safe( outing.hiding_tile ) &&
                                !camp_horde_observed( crew, outing.hiding_tile, local_hordes );
-        if( hide_safe && std::all_of( crew.begin(), crew.end(), [&]( npc *who ) {
-        return service_outbound_camp_route( *who, outing.hiding_tile );
-        } ) ) {
+        bool warned = false;
+        const bool can_stay = hide_safe && std::all_of( crew.begin(), crew.end(), [&]( npc * who ) {
+            return service_outbound_camp_route( *who, outing.hiding_tile, &warned );
+        } );
+        if( can_stay && !warned ) {
             continue;
         }
         if( auto replacement = choose_hiding_spot( crew, destination, std::nullopt,
-                outing.hiding_tile ) ) {
+                               outing.hiding_tile, route_policy::outbound_camp, can_stay ) ) {
             outing.hiding_tile = replacement->tile;
             send_camp_members( crew, outing.hiding_tile, std::move( replacement->routes ) );
-        } else {
+        } else if( !can_stay ) {
             for( npc *who : crew ) {
                 hold_camp_member( *who );
             }
