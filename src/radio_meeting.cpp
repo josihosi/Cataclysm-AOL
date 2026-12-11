@@ -388,6 +388,17 @@ std::vector<tripoint_abs_omt> safe_radio_route( const npc &who, const tripoint_a
     return arrival;
 }
 
+tripoint_abs_omt camp_split_tile( const tripoint_abs_omt &source, const tripoint_abs_omt &meeting,
+                                 const std::vector<tripoint_abs_omt> &route )
+{
+    for( const tripoint_abs_omt &tile : route ) {
+        if( tile.z() == 0 && square_dist( meeting.xy(), tile.xy() ) == preferred_hiding_distance ) {
+            return tile;
+        }
+    }
+    return source;
+}
+
 struct meeting_route {
     tripoint_abs_omt waiting_tile = tripoint_abs_omt::invalid;
     std::vector<tripoint_abs_omt> steps;
@@ -395,11 +406,11 @@ struct meeting_route {
 };
 
 meeting_route plan_meeting_route( const npc &speaker, const tripoint_abs_omt &source,
-                                  const tripoint_abs_omt &landmark, bool traveler, route_policy policy )
+                                  const tripoint_abs_omt &landmark, bool traveler, route_policy policy,
+                                  const meetup_monster_signs &signs )
 {
     meeting_route plan;
     const int sight_points = traveler ? traveler_sight_points( speaker, policy ) : -1;
-    const meetup_monster_signs signs = nearby_meetup_monsters( speaker );
     const omt_set &danger = signs.severe;
     const auto try_waiting_tile = [&]( const tripoint_abs_omt &point ) {
         if( ( policy == route_policy::proposal &&
@@ -762,13 +773,7 @@ std::optional<camp_departure> prepare_camp_departure( bandit_live_world::site_re
 
     const auto plan_departure = [&]( const std::vector<tripoint_abs_omt> &route,
     route_policy policy ) -> std::optional<camp_departure> {
-        tripoint_abs_omt split_tile = speaker.pos_abs_omt();
-        for( const tripoint_abs_omt &tile : route ) {
-            if( tile.z() == 0 && square_dist( meeting.xy(), tile.xy() ) == preferred_hiding_distance ) {
-                split_tile = tile;
-                break;
-            }
-        }
+        const tripoint_abs_omt split_tile = camp_split_tile( speaker.pos_abs_omt(), meeting, route );
         auto routes = plan_camp_routes( actors, split_tile, std::nullopt, policy );
         const camp_members crew( actors.begin() + 1, actors.end() );
         auto hiding = choose_hiding_spot( crew, meeting, split_tile, tripoint_abs_omt::invalid, policy );
@@ -1404,10 +1409,17 @@ std::string radio_meeting::update_offer( radio_contacts::checked_reply reply,
             const bool traveler = contact.role == radio_contacts::human_role::traveler;
             const auto *camp = traveler ? nullptr :
                                overmap_buffer.global_state.bandit_live_world.find_site( contact.site_id );
-            const tripoint_abs_omt source = camp && !camp->can_start_radio_dispatch() ?
-                                            camp->anchor : speaker.pos_abs_omt();
-            if( plan_meeting_route( speaker, source, landmark, traveler,
-                                    route_policy::proposal ).waiting_tile.is_invalid() ) {
+            const bool queued = camp && !camp->can_start_radio_dispatch();
+            const tripoint_abs_omt source = queued ? camp->anchor : speaker.pos_abs_omt();
+            const meetup_monster_signs signs = nearby_meetup_monsters( speaker );
+            const meeting_route plan = plan_meeting_route( speaker, source, landmark, traveler,
+                                       route_policy::proposal, signs );
+            // A route may leave a dangerous origin, but the crew cannot gather there to split.
+            // Check the same split as dispatch without materializing the rest of the crew.
+            const bool unsafe_split = camp && !queued && !plan.waiting_tile.is_invalid() &&
+                                      signs.severe.count( source ) != 0 &&
+                                      camp_split_tile( source, plan.waiting_tile, plan.steps ) == source;
+            if( plan.waiting_tile.is_invalid() || unsafe_split ) {
                 static const translation replies[] = {
                     to_translation( "I can't get there. Pick another spot?" ),
                     to_translation( "No way through for me. Where else can we meet?" ),
@@ -2981,7 +2993,7 @@ radio_meeting::acceptance radio_meeting::accept( avatar &player,
                                        speaker_id ) );
     const tripoint_abs_omt source = queue_meeting ? camp->anchor : speaker->pos_abs_omt();
     meeting_route plan = plan_meeting_route( *speaker, source, proposal.landmark, traveler,
-                         route_policy::ordinary );
+                         route_policy::ordinary, nearby_meetup_monsters( *speaker ) );
     if( plan.waiting_tile.is_invalid() ) {
         return plan.too_far ? acceptance::too_far : acceptance::unavailable;
     }

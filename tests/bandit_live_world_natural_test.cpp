@@ -2057,6 +2057,24 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     REQUIRE( update() == promised );
     REQUIRE( pending );
     const radio_meeting::offer previous = *pending;
+    // A short trip splits at home. Severe danger there must cause a refusal before
+    // review, while a longer route lets the crew leave and split on safe ground.
+    const tripoint_abs_ms at_home = project_to<coords::ms>( source ) + point( 4, 4 );
+    const tripoint_om_ms home_local = local_monster_position( at_home );
+    REQUIRE( owner->hordes.spawn_entity( at_home, mtype_id( kind ) ) );
+    const auto near_reply = radio_contacts::check_meeting_reply( sketch, promised, "1E 0N", "Nearby?" );
+    REQUIRE( near_reply.meeting_tile == crossing.xy() );
+    CHECK( ( radio_meeting::update_offer( near_reply, pending, *speaker, contact, refusals ) !=
+             promised ) == severe );
+    CHECK( pending.has_value() != severe );
+    CHECK( update() == promised );
+    REQUIRE( pending );
+    CHECK( site.members.size() == 1 );
+    CHECK_FALSE( site.radio_outing );
+    const auto at_source = owner->entities_at( home_local );
+    REQUIRE( at_source.size() == 1 );
+    owner->hordes.erase( owner->hordes.find( home_local, at_source.front() ) );
+
     // The local map was generated before the overmap corridor was set to fields.
     // Keep a tree or other obstacle from blocking the test monster's spawn.
     const tripoint_bub_ms spawn_pos = approach.get_bub( body_pos );
