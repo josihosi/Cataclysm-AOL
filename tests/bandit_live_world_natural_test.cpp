@@ -2054,6 +2054,7 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
         return radio_meeting::update_offer( reply, pending, *speaker, contact, refusals );
     };
 
+    const std::size_t members_before = site.members.size();
     REQUIRE( update() == promised );
     REQUIRE( pending );
     const radio_meeting::offer previous = *pending;
@@ -2069,7 +2070,7 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     CHECK( pending.has_value() != severe );
     CHECK( update() == promised );
     REQUIRE( pending );
-    CHECK( site.members.size() == 1 );
+    CHECK( site.members.size() == members_before );
     CHECK_FALSE( site.radio_outing );
     const auto at_source = owner->entities_at( home_local );
     REQUIRE( at_source.size() == 1 );
