@@ -3462,16 +3462,19 @@ void basecamp::add_expansion( const std::string &bldg,
 }
 
 void basecamp::define_camp( const tripoint_abs_omt &p,
-                            std::string_view camp_type, bool player_founded )
+                            std::string_view camp_type, bool player_founded,
+                            const overmap *placement_overmap )
 {
     if( player_founded ) {
         query_new_name( true );
     }
     omt_pos = p;
-    const oter_id &omt_ref = overmap_buffer.ter( omt_pos );
+    const oter_id &omt_ref = placement_overmap
+                             ? placement_overmap->ter( project_remain<coords::om>( omt_pos ).remainder_tripoint )
+                             : overmap_buffer.ter( omt_pos );
     // purging the regions guarantees all entries will start with faction_base_
     for( const std::pair<std::string, tripoint_abs_omt> &expansion :
-         talk_function::om_building_region( omt_pos, 1, true ) ) {
+         talk_function::om_building_region( omt_pos, 1, true, placement_overmap ) ) {
         add_expansion( expansion.first, expansion.second );
     }
     const std::string om_cur = omt_ref.id().c_str();

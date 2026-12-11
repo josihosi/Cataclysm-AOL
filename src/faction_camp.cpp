@@ -8645,11 +8645,15 @@ bool basecamp::set_sort_points()
 
 // camp analysis functions
 std::vector<std::pair<std::string, tripoint_abs_omt>> talk_function::om_building_region(
-            const tripoint_abs_omt &omt_pos, int range, bool purge )
+            const tripoint_abs_omt &omt_pos, int range, bool purge,
+            const overmap *placement_overmap )
 {
     std::vector<std::pair<std::string, tripoint_abs_omt>> om_camp_region;
     for( const tripoint_abs_omt &omt_near_pos : points_in_radius( omt_pos, range ) ) {
-        const oter_id &omt_rnear = overmap_buffer.ter( omt_near_pos );
+        const auto location = project_remain<coords::om>( omt_near_pos );
+        const oter_id &omt_rnear = placement_overmap && location.quotient == placement_overmap->pos()
+                                   ? placement_overmap->ter( location.remainder_tripoint )
+                                   : overmap_buffer.ter( omt_near_pos );
         std::string om_rnear_id = omt_rnear.id().c_str();
         if( !purge || ( om_rnear_id.find( "faction_base_" ) != std::string::npos &&
                         // TODO: this exclusion check can be removed once primitive field camp OMTs have been purged

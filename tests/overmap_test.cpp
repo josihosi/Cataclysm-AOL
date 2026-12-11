@@ -21,6 +21,7 @@
 #include "avatar.h"
 #include "bandit_live_world.h"
 #include "bandit_live_world_probe.h"
+#include "basecamp.h"
 #include "calendar.h"
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
@@ -62,6 +63,7 @@
 #include "regional_settings.h"
 #include "rng.h"
 #include "test_data.h"
+#include "translation.h"
 #include "type_id.h"
 #include "value_ptr.h"
 #include "vehicle.h"
@@ -1857,4 +1859,92 @@ TEST_CASE( "overmap_generation_is_deterministic", "[overmap]" )
             SUCCEED( "run " << run << " matches run 0" );
         }
     }
+}
+
+TEST_CASE( "mutable camp placement initializes only its new registry record",
+           "[overmap][camp][save][mutable_camp_placement]" )
+{
+    const point_abs_om om_pos = project_to<coords::om>( get_avatar().pos_abs_omt().xy() );
+    auto isolated = std::make_unique<overmap>( om_pos );
+    overmap &om = *isolated;
+    overmap &buffered = overmap_buffer.get( om_pos );
+    const oter_id farm = oter_str_id( "faction_base_farm_0" ).id();
+    std::optional<tripoint_om_omt> vacant;
+    for( const tripoint_om_omt &pos : points_in_radius( tripoint_om_omt( 30, 30, 0 ), 8 ) ) {
+        const tripoint_abs_omt abs = project_combine( om_pos, pos );
+        if( !buffered.find_camp( abs.xy() ) && buffered.ter( pos + point::east ) != farm ) {
+            vacant = pos;
+            break;
+        }
+    }
+    REQUIRE( vacant );
+    const tripoint_om_omt local = *vacant;
+    const tripoint_abs_omt adjacent = project_combine( om_pos, local );
+    const tripoint_abs_omt existing = adjacent - point( 1, 1 );
+    const tripoint_abs_omt expansion = adjacent + point::east;
+    om.ter_set( local + point::east, farm );
+    const auto known_before = get_avatar().camps;
+    on_out_of_scope restore_known_camps( [&]() {
+        get_avatar().camps = known_before;
+    } );
+
+    om.add_camp( existing.xy(), basecamp( "Existing camp", existing ) );
+    get_avatar().camps.insert( existing );
+    const std::optional<basecamp *> existing_camp = om.find_camp( existing.xy() );
+    REQUIRE( existing_camp );
+    ( *existing_camp )->set_owner( faction_id( "your_followers" ) );
+    const auto serialize_camp = []( const basecamp &camp ) {
+        std::ostringstream data;
+        JsonOut json( data );
+        camp.serialize( json );
+        return data.str();
+    };
+    const std::string existing_record = serialize_camp( **existing_camp );
+
+    mutable_overmap_special_data special( overmap_special_id( "mutable_camp_test" ) );
+    special.root = "camp";
+    special.phases.emplace_back();
+    mutable_overmap_terrain &root = special.overmaps[special.root];
+    root.terrain = oter_str_id( "field" );
+    root.camp_owner = faction_id( "isherwood_family" );
+    root.camp_name = to_translation( "Adjacent camp" );
+    const city no_city;
+    special.place( om, local, om_direction::type::north, false, no_city, false );
+
+    const std::optional<basecamp *> adjacent_camp = om.find_camp( adjacent.xy() );
+    REQUIRE( adjacent_camp );
+    REQUIRE( ( *adjacent_camp )->camp_name() == "Adjacent camp" );
+    REQUIRE( ( *adjacent_camp )->camp_omt_pos() == adjacent );
+    CHECK( ( *adjacent_camp )->point_within_camp( expansion ) );
+    CHECK( serialize_camp( **existing_camp ) == existing_record );
+    const std::string adjacent_record = serialize_camp( **adjacent_camp );
+    auto known_expected = known_before;
+    known_expected.insert( existing );
+    known_expected.insert( adjacent );
+    CHECK( get_avatar().camps == known_expected );
+    CHECK_FALSE( buffered.find_camp( adjacent.xy() ) );
+
+    root.camp_name = to_translation( "Coincident placement" );
+    root.camp_owner = faction_id( "your_followers" );
+    special.place( om, local, om_direction::type::north, false, no_city, false );
+    CHECK( serialize_camp( **adjacent_camp ) == adjacent_record );
+    CHECK( serialize_camp( **existing_camp ) == existing_record );
+    CHECK( get_avatar().camps == known_expected );
+
+    std::ostringstream serialized;
+    om.serialize( serialized );
+    auto reloaded = std::make_unique<overmap>( om_pos );
+    std::istringstream input( serialized.str() );
+    reloaded->unserialize( input );
+    const auto reloaded_existing = reloaded->find_camp( existing.xy() );
+    const auto reloaded_adjacent = reloaded->find_camp( adjacent.xy() );
+    REQUIRE( reloaded_existing );
+    REQUIRE( reloaded_adjacent );
+    CHECK( ( *reloaded_existing )->camp_name() == "Existing camp" );
+    CHECK( ( *reloaded_existing )->camp_omt_pos() == existing );
+    CHECK( ( *reloaded_existing )->is_player_owned() );
+    CHECK( ( *reloaded_adjacent )->camp_name() == "Adjacent camp" );
+    CHECK( ( *reloaded_adjacent )->camp_omt_pos() == adjacent );
+    CHECK( ( *reloaded_adjacent )->get_owner() == faction_id( "isherwood_family" ) );
+    CHECK( ( *reloaded_adjacent )->point_within_camp( expansion ) );
 }

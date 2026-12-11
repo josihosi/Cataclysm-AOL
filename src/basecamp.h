@@ -43,6 +43,7 @@ class faction;
 class inventory_filter_preset;
 class item;
 class npc;
+class overmap;
 class recipe;
 enum class farm_ops;
 struct MonsterGroupResult;
@@ -647,7 +648,7 @@ class basecamp
         void add_expansion( const std::string &bldg, const tripoint_abs_omt &new_pos,
                             const point_rel_omt &dir );
         void define_camp( const tripoint_abs_omt &p, std::string_view camp_type,
-                          bool player_founded = true );
+                          bool player_founded = true, const overmap *placement_overmap = nullptr );
 
         std::string expansion_tab( const point_rel_omt &dir ) const;
         // check whether the point is the part of camp
