@@ -26,6 +26,14 @@ def point(pos):
     return isinstance(pos, list) and len(pos) == 3 and all(type(n) is int for n in pos)
 
 
+def _damage_traits(traits):
+    if not set(STANDARD) <= traits:
+        raise ValueError("Damage observations require life support and initial invincibility")
+    modifiers = {"DEBUG_PREVENT_DEATH", "DEBUG_HP", "DEBUG_HP_REGEN", "MUT_DEBUG_FREE_DODGES"}
+    if traits & modifiers:
+        raise ValueError("Extra health or avoidance modifiers invalidate damage observations")
+
+
 def settings(spec):
     """Choose observational conveniences by task. No visibility or travel changes by default."""
     if not isinstance(spec, dict):
@@ -69,15 +77,27 @@ def settings(spec):
         elif len(entry) != 3:
             raise ValueError("Monster setup uses only kind, name and position")
         positions.add(tuple(entry["pos"]))
-    return dict(preset=profile, mutations=traits, safe_mode=mode, distractions=targets)
+    config = dict(preset=profile, mutations=traits, safe_mode=mode, distractions=targets)
+    if "damage_after" in spec:
+        offset = spec["damage_after"]
+        if (spec.get("mode") != "stationary" or spec.get("scouts") or type(offset) is not int
+                or not 0 <= offset < spec.get("turns", 0)):
+            raise ValueError("Release requires a turn inside a stationary, non-scout observation")
+        _damage_traits(set(traits))
+        config["damage_after"] = offset
+    return config
 
 
 def environment(folder, spec):
     cfg = settings(spec)
-    return dict(OPENCLAW_FACTORY_PLAYER_RESULT=str(folder / "player-setup.json"),
-                OPENCLAW_FACTORY_PLAYER_TRAITS=",".join(cfg["mutations"]),
-                OPENCLAW_FACTORY_SAFE_MODE=cfg["safe_mode"],
-                OPENCLAW_FACTORY_DISTRACTIONS=json.dumps(cfg["distractions"]))
+    env = dict(OPENCLAW_FACTORY_PLAYER_RESULT=str(folder / "player-setup.json"),
+               OPENCLAW_FACTORY_PLAYER_TRAITS=",".join(cfg["mutations"]),
+               OPENCLAW_FACTORY_SAFE_MODE=cfg["safe_mode"],
+               OPENCLAW_FACTORY_DISTRACTIONS=json.dumps(cfg["distractions"]))
+    if "damage_after" in cfg:
+        env.update(OPENCLAW_FACTORY_DAMAGE_AFTER=str(cfg["damage_after"]),
+                   OPENCLAW_FACTORY_DAMAGE_TRACE=str(folder.resolve() / "damage.jsonl"))
+    return env
 
 
 def _traits(record, field):
@@ -141,8 +161,68 @@ def verify(folder, spec, *, run_id=None):
     if (type(safe) is not bool or type(auto) is not bool or record.get("safe_mode_after") is not expected
             or record.get("auto_safe_mode_after") is not expected_auto):
         raise ValueError("Unexpected safe mode after setup")
+    if "damage_after" in cfg:
+        _damage_traits(after)
     _verify_interventions(record, cfg["distractions"])
     return dict(record, preset=cfg["preset"], requested=cfg["mutations"])
+
+
+def damage_result(folder, spec, setup, *, end_turn):
+    """Check every turn after release, retaining the first measured loss even after healing."""
+    cfg = settings(spec)
+    if ("damage_after" not in cfg or not isinstance(setup, dict) or setup.get("ok") is not True
+            or type(setup.get("turn")) is not int or not point(setup.get("player"))
+            or not isinstance(setup.get("run_id"), str) or not setup["run_id"].strip()):
+        raise ValueError("Expected a verified damage observation setup")
+    release = setup["turn"] + cfg["damage_after"]
+    if type(end_turn) is not int or not release <= end_turn <= setup["turn"] + spec["turns"]:
+        raise ValueError("End turn outside the damage observation window")
+    original = _traits(setup, "traits_after")
+    _damage_traits(original)
+    if not set(cfg["mutations"]) <= original:
+        raise ValueError("Missing requested traits before release")
+    expected = original - {"DEBUG_NODMG"}
+    turn = release
+    first_loss = None
+    loss = {}
+    baseline = first_hp = last_hp = None
+    try:
+        with (folder / "damage.jsonl").open(encoding="utf-8") as trace:
+            for line in trace:
+                row = json.loads(line)
+                if (not isinstance(row, dict) or row.get("ok") is not True or "error" in row
+                        or row.get("run_id") != setup["run_id"] or type(row.get("turn")) is not int
+                        or row["turn"] != turn or turn > end_turn):
+                    raise ValueError(f"Unverified damage sample for turn {turn}")
+                if not point(row.get("player")) or row["player"] != setup["player"]:
+                    raise ValueError(f"Player displaced at turn {turn}")
+                if _traits(row, "traits") != expected:
+                    raise ValueError(f"Unexpected active traits at turn {turn}")
+                hp = row.get("hp")
+                if (not isinstance(hp, dict) or not hp
+                        or not all(k.strip() and type(v) is int for k, v in hp.items())):
+                    raise ValueError(f"Invalid health sample at turn {turn}")
+                if turn == release:
+                    if _traits(row, "traits_before") != original:
+                        raise ValueError("Wrong traits immediately before invincibility release")
+                    baseline = hp
+                elif "traits_before" in row or hp.keys() != baseline.keys():
+                    raise ValueError(f"Repeated release or changed body parts at turn {turn}")
+                elif first_loss is None:
+                    # A simultaneous gain elsewhere must not conceal a wounded limb.
+                    loss = {part: value - hp[part] for part, value in baseline.items() if hp[part] < value}
+                    if loss:
+                        first_loss, first_hp = turn, hp
+                last_hp = hp
+                turn += 1
+    except OSError as exc:
+        raise ValueError("Missing native damage trace") from exc
+    if turn != end_turn + 1:
+        raise ValueError(f"Missing damage sample at turn {turn}")
+    return dict(run_id=setup["run_id"], player=setup["player"], release_turn=release,
+                traits_before=sorted(original), traits_after=sorted(expected), samples=turn - release,
+                first_loss_turn=first_loss, end_turn=end_turn, baseline_hp=baseline,
+                first_loss_hp=first_hp, loss=loss, end_hp=last_hp)
 
 
 def wait_policy(spec):

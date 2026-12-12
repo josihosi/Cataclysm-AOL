@@ -169,5 +169,114 @@ class FactoryPlayerTest(unittest.TestCase):
                 self.verify(receipt(interventions=[dict(intervention(NPC), **change)]), distractions=[NPC])
 
 
+class DamageObservationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.trace = self.root / "damage.jsonl"
+        self.spec = dict(mode="stationary", turns=5, damage_after=2)
+        self.setup = receipt()
+        self.frames = [
+            dict(ok=True, run_id="run-a", turn=turn, player=[10, 3, 0],
+                 traits=["DEBUG_LS"], hp=dict(arm_l=70, torso=80))
+            for turn in range(502, 506)]
+        self.frames[0]["traits_before"] = ["DEBUG_NODMG", "DEBUG_LS"]
+
+    def evaluate(self, frames, end=505):
+        self.trace.write_text("".join(json.dumps(row) + "\n" for row in frames), encoding="utf-8")
+        return player.damage_result(self.root, self.spec, self.setup, end_turn=end)
+
+    def test_release_environment_and_boundaries(self):
+        normal = player.environment(self.root, dict(mode="stationary", turns=5))
+        self.assertNotIn("OPENCLAW_FACTORY_DAMAGE_TRACE", normal)
+        for offset in (0, 4):
+            env = player.environment(self.root, dict(self.spec, damage_after=offset))
+            self.assertEqual(env["OPENCLAW_FACTORY_DAMAGE_AFTER"], str(offset))
+            self.assertEqual(env["OPENCLAW_FACTORY_DAMAGE_TRACE"], str(self.trace.resolve()))
+            self.assertEqual(env["OPENCLAW_FACTORY_PLAYER_TRAITS"], "DEBUG_LS,DEBUG_NODMG")
+        for change in (dict(mode="explore"), dict(mode="scout_walk"), dict(scouts=True),
+                       dict(damage_after=-1), dict(damage_after=5), dict(damage_after=None),
+                       dict(damage_after=False), dict(damage_after=0.5), dict(preset="as_saved"),
+                       dict(preset="as_saved", mutations=["DEBUG_NODMG"]),
+                       dict(preset="as_saved", mutations=["DEBUG_LS"])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                player.environment(self.root, dict(self.spec, **change))
+
+    def test_extra_protection_is_rejected_even_if_inherited(self):
+        for trait in ("DEBUG_PREVENT_DEATH", "DEBUG_HP", "DEBUG_HP_REGEN", "MUT_DEBUG_FREE_DODGES"):
+            with self.subTest(trait=trait):
+                with self.assertRaises(ValueError):
+                    player.settings(dict(self.spec, mutations=[trait]))
+                existing = receipt(traits_before=[trait], traits_after=[*player.STANDARD, trait])
+                (self.root / "player-setup.json").write_text(json.dumps(existing), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    player.verify(self.root, self.spec, run_id="run-a")
+                self.setup = existing
+                with self.assertRaises(ValueError):
+                    self.evaluate(self.frames)
+
+    def test_loss_on_one_limb_survives_healing_and_offsetting_gain(self):
+        self.frames[2]["hp"] = dict(arm_l=65, torso=86)
+        result = self.evaluate(self.frames)
+        self.assertEqual((result["release_turn"], result["end_turn"], result["samples"]), (502, 505, 4))
+        self.assertEqual(result["first_loss_turn"], 504)
+        self.assertEqual(result["loss"], {"arm_l": 5})
+        self.assertEqual(result["baseline_hp"], self.frames[0]["hp"])
+        self.assertEqual(result["first_loss_hp"], self.frames[2]["hp"])
+        self.assertEqual(result["end_hp"], self.frames[3]["hp"])
+
+    def test_release_and_preexisting_injury_are_not_damage(self):
+        self.frames[1]["hp"]["arm_l"] += 1
+        result = self.evaluate(self.frames)
+        self.assertIsNone(result["first_loss_turn"])
+        self.assertIsNone(result["first_loss_hp"])
+        self.assertEqual(result["loss"], {})
+        self.assertIsNone(self.evaluate(self.frames[:1], end=502)["first_loss_turn"])
+
+    def test_zero_offset_and_exact_retained_traits(self):
+        self.spec.update(damage_after=0, preset="long_watch")
+        self.setup["traits_after"].append("DEBUG_NOTEMP")
+        self.frames[0]["traits_before"].append("DEBUG_NOTEMP")
+        for row in self.frames:
+            row["turn"] -= 2
+            row["traits"].append("DEBUG_NOTEMP")
+        self.frames[-1]["hp"]["torso"] -= 1
+        self.assertEqual(self.evaluate(self.frames, end=503)["first_loss_turn"], 503)
+        self.frames[-1]["traits"].remove("DEBUG_NOTEMP")
+        with self.assertRaises(ValueError):
+            self.evaluate(self.frames, end=503)
+
+    def test_missing_corrupt_or_discontinuous_samples_even_after_loss(self):
+        for content in (None, "{", "", "[]\n"):
+            if content is not None:
+                self.trace.write_text(content, encoding="utf-8")
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                player.damage_result(self.root, self.spec, self.setup, end_turn=505)
+        a, b, c, d = self.frames
+        b["hp"]["arm_l"] -= 9
+        for rows in ([b, c, d], [a, b, d], [a, b, c], [a, b, c, c, d],
+                     [a, b, d, c], [a, b, c, d, dict(d, turn=506)]):
+            with self.subTest(turns=[x["turn"] for x in rows]), self.assertRaises(ValueError):
+                self.evaluate(rows)
+        for end in (None, True, 501, 506):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                self.evaluate(self.frames, end=end)
+
+    def test_rejects_wrong_game_position_release_traits_or_health(self):
+        a, b, c, d = self.frames
+        for change in (dict(ok=False, error="No release"), dict(error="unknown"), dict(run_id="other"),
+                       dict(player=[9, 3, 0]), dict(player=[10, 3, False]), dict(turn=503.0),
+                       dict(traits=[]), dict(traits=["DEBUG_LS", "DEBUG_NODMG"]),
+                       dict(traits=["DEBUG_LS", "DEBUG_HP_REGEN"]), dict(traits_before=["DEBUG_LS"]),
+                       dict(hp={}), dict(hp={"arm_l": 50}), dict(hp={"arm_l": 5.2, "torso": 80}),
+                       dict(hp={"arm_l": False, "torso": 80})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.evaluate([a, dict(b, **change), c, d])
+        for before in ([], ["DEBUG_LS"], ["DEBUG_LS", "DEBUG_NODMG", "DEBUG_SPEED"]):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                self.evaluate([dict(a, traits_before=before), b, c, d])
+
+
 if __name__ == "__main__":
     unittest.main()
