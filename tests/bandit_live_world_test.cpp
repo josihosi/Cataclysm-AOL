@@ -91837,6 +91837,50 @@ TEST_CASE( "fresh returned bandit signal renews only its settled zero claim",
 
 #include "bubble_edge.inc"
 
+TEST_CASE( "Mid-route scouts retain the assigned watch across moving map seams",
+           "[.][bubble_edge]" )
+{
+    const char *setting = std::getenv( "CAOL_BUBBLE_CASE" );
+    run_bubble_edge( setting ? std::stoi( setting ) : 0, {} );
+}
+
+TEST_CASE( "Calibrate eastern lookout using retained scouts 4 and 5", "[.][factory_scout]" )
+{
+    const char *setting = std::getenv( "CAOL_FACTORY_SCOUT_MODE" );
+    REQUIRE( setting );
+    const std::string mode( setting );
+    run_bubble_edge( 1024, mode );
+    if( mode == "export" ) {
+        // Keep only the explicit export in the caller's fresh test userdir.
+        // The scene destructor has already restored in-memory test state.
+        world_generator->set_active_world( nullptr );
+    }
+}
+
+TEST_CASE( "Verify an exported eastern lookout copy",
+           "[.][saved_world_replay][factory_scout_verify]" )
+{
+    const char *setting = std::getenv( "CAOL_FACTORY_SCOUT_MODE" );
+    REQUIRE( setting );
+    REQUIRE( std::string( setting ) == "verify" );
+    REQUIRE( world_generator->get_all_worlds().size() == 1 );
+    const std::string &name = world_generator->get_all_worlds().begin()->first;
+    REQUIRE( name == "Factory Eastern Lookout" );
+    const bool loaded = g->load( name );
+    if( loaded ) {
+        factory_scout::observe( "reload" );
+        if( factory_debug_setup() ) {
+            CHECK_FALSE( get_avatar().is_dead_state() );
+            for( int id = 2; id <= 3; ++id ) {
+                const npc *actor = g->find_npc( character_id( id ) );
+                CHECK( ( !actor || actor->is_dead_state() ) );
+            }
+        }
+    }
+    world_generator->set_active_world( nullptr );
+    REQUIRE( loaded );
+}
+
 #include "bubble_long.inc"
 
 #include "bubble_interrupt.inc"

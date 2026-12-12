@@ -98,13 +98,14 @@ void factory_debug_bystander( const int id, const std::string &name )
     REQUIRE( actor->get_name() == name );
     REQUIRE( actor->is_active() );
     REQUIRE_FALSE( actor->is_dead_state() );
-    for( const auto &camp : overmap_buffer.global_state.bandit_live_world.sites ) {
+    for( const bandit_live_world::site_record &camp :
+         overmap_buffer.global_state.bandit_live_world.sites ) {
         REQUIRE_FALSE( camp.find_member( character_id( id ) ) );
     }
-    const auto position = actor->pos_abs();
-    const auto identity = harness_creature_identity( *actor );
-    const auto receipt = harness_debug_kill_creature( get_avatar(), identity,
-        "fixture-" + std::to_string( id ), "eastern-lookout" );
+    const tripoint_abs_ms position = actor->pos_abs();
+    const std::string identity = harness_creature_identity( *actor );
+    const std::string receipt = harness_debug_kill_creature( get_avatar(), identity,
+                                "fixture-" + std::to_string( id ), "eastern-lookout" );
     if( receipt.empty() ) {
         // The visible-target action can be unavailable at night. Apply the
         // same native NPC debug action to this exact verified fixture ID.
@@ -130,9 +131,9 @@ void factory_watch( r055_scene &scene, const std::string &mode )
     // The retained five-OMT trip has been moved to an eight-OMT lookout.
     // Reprice its test-only schedule before saving. Keeping the old prediction
     // causes the native loader to reject the whole camp registry.
-    auto &outing = scene.site().active_outing;
-    const auto &anchor = scene.site().anchor;
-    const auto &watch = outing.selected_watch_omt;
+    bandit_live_world::active_outing_state &outing = scene.site().active_outing;
+    const tripoint_abs_omt &anchor = scene.site().anchor;
+    const tripoint_abs_omt &watch = outing.selected_watch_omt;
     const int distance = std::max( std::abs( anchor.x() - watch.x() ),
                                    std::abs( anchor.y() - watch.y() ) );
     outing.expected_return_minutes = outing.started_minutes +
@@ -143,17 +144,17 @@ void factory_watch( r055_scene &scene, const std::string &mode )
                                     outing.expected_return_minutes );
     outing.activation.settle_timer( bandit_live_world::activation_timer::missing_deadline,
                                     outing.missing_deadline_minutes );
-    const auto start = get_avatar().pos_abs();
+    const tripoint_abs_ms start = get_avatar().pos_abs();
     if( factory_debug_setup() ) {
-        const auto turn = calendar::turn;
+        const time_point turn = calendar::turn;
         factory_debug_bystander( 2, "Tilda Wray" );
         factory_debug_bystander( 3, "Casey Bolton" );
         REQUIRE( get_avatar().pos_abs() == start );
         REQUIRE( calendar::turn == turn );
         REQUIRE_FALSE( get_avatar().is_dead_state() );
     }
-    const auto origin = get_map().get_abs_sub();
-    const auto before = bubble_read_pair( scene );
+    const tripoint_abs_sm origin = get_map().get_abs_sub();
+    const bubble_positions before = bubble_read_pair( scene );
     factory_scout::observe( "start" );
     REQUIRE( get_avatar().pos_abs() == start );
     REQUIRE( get_map().get_abs_sub() == origin );
@@ -174,14 +175,14 @@ void factory_watch( r055_scene &scene, const std::string &mode )
     if( closer ) {
         // Leave the stationary result intact. Approach the lookout using
         // the shelter's open south door, then retrace the same paid steps.
-        route.emplace_back( -1, 0 );
-        route.insert( route.end(), 7, point( 0, 1 ) );
-        route.insert( route.end(), 12, point( 1, 0 ) );
-        route.insert( route.end(), 12, point( -1, 0 ) );
-        route.insert( route.end(), 7, point( 0, -1 ) );
-        route.emplace_back( 1, 0 );
+        route.push_back( point::west );
+        route.insert( route.end(), 7, point::south );
+        route.insert( route.end(), 12, point::east );
+        route.insert( route.end(), 12, point::west );
+        route.insert( route.end(), 7, point::north );
+        route.push_back( point::east );
     } else if( walk ) {
-        route = { point( -1, 0 ), point( -1, 0 ), point( 1, 0 ), point( 1, 0 ) };
+        route = { point::west, point::west, point::east, point::east };
     }
     std::size_t walked = 0;
     int shifts = 0;
@@ -201,9 +202,9 @@ void factory_watch( r055_scene &scene, const std::string &mode )
                 player.mod_moves( player.get_speed() );
             }
             if( player.get_moves() > 0 ) {
-                const auto prior = player.pos_abs();
-                const auto old_origin = get_map().get_abs_sub();
-                const auto next = prior + route[walked];
+                const tripoint_abs_ms prior = player.pos_abs();
+                const tripoint_abs_sm old_origin = get_map().get_abs_sub();
+                const tripoint_abs_ms next = prior + route[walked];
                 bool melee = false;
                 g->set_safe_mode( SAFE_MODE_OFF );
                 CAPTURE( tick, walked, prior, next );
@@ -219,7 +220,7 @@ void factory_watch( r055_scene &scene, const std::string &mode )
         if( factory_debug_setup() ) {
             REQUIRE_FALSE( get_avatar().is_dead_state() );
         }
-        const auto &job = scene.site().active_outing;
+        const bandit_live_world::active_outing_state &job = scene.site().active_outing;
         arrived = arrived || ( job.waypoint_index == 2 && job.assessment.observation_started_minutes >= 0 );
         if( arrived && walked == route.size() ) {
             break;
@@ -248,22 +249,23 @@ void run_bubble_edge( const int number, const std::string &mode )
     scene.load( number & 512, true, false, "tests/data/r067_light_watch_boundary_8703.json" );
     // SM boundaries are multiples of 12. On W/N the center of the mirrored half
     // OMT is ON the boundary. On E/S it is the first unloaded map square.
-    const std::array<int, 8> dx = {{ 1, -1, 0, 0, 1, 1, -1, -1 }};
-    const std::array<int, 8> dy = {{ 0, 0, 1, -1, 1, -1, 1, -1 }};
-    const int x = dx[side];
-    const int y = dy[side];
-    const bool horizontal = x != 0;
-    const int sign = horizontal ? x : y;
-    const int left = x < 0 ? 3108 : 3096;
-    const int top = y > 0 || observed ? 3384 : 3396;
-    const int rim = horizontal ? ( x > 0 ? left + 131 : left ) : ( y > 0 ? top + 131 : top );
+    static constexpr std::array<point, 8> edges = {
+        point::east, point::west, point::south, point::north,
+        point::south_east, point::north_east, point::south_west, point::north_west
+    };
+    const point edge = edges[side];
+    const bool horizontal = edge.x != 0;
+    const int sign = horizontal ? edge.x : edge.y;
+    const int left = edge.x < 0 ? 3108 : 3096;
+    const int top = edge.y > 0 || observed ? 3384 : 3396;
+    const int rim = horizontal ? ( edge.x > 0 ? left + 131 : left ) : ( edge.y > 0 ? top + 131 : top );
     const int inward = number & 32 ? 3 : 0;
     const auto ms = [&]( int normal, int along ) {
         return horizontal ? tripoint_abs_ms( normal, along, 0 ) : tripoint_abs_ms( along, normal, 0 );
     };
-    int along = observed ? 3421 : y != 0 && horizontal ?
-                      ( y > 0 ? top + 119 : top + ( x < 0 ? 16 : 12 ) ) : horizontal ? 3480 : 3192;
-    const int direction = horizontal && y > 0 ? -1 : 1;
+    int along = observed ? 3421 : edge.y != 0 && horizontal ?
+                ( edge.y > 0 ? top + 119 : top + ( edge.x < 0 ? 16 : 12 ) ) : horizontal ? 3480 : 3192;
+    const int direction = horizontal && edge.y > 0 ? -1 : 1;
     const int look = observed ? 3396 : along - direction * ( number & 8 ? 25 :
                      side == 7 ? 5 : 1 );
     const auto watch = project_to<coords::omt>( ms( rim, look ) );
@@ -283,7 +285,7 @@ void run_bubble_edge( const int number, const std::string &mode )
         const int normal = motion == 1 ? 0 : motion == 2 ? sign : -sign;
         const int parallel = motion == 1 ? 1 : 0;
         const point delta = horizontal ? point( normal, parallel ) : point( parallel, normal );
-        const auto open = [&]( const tripoint_abs_ms &p ) {
+        const auto open = [&]( const tripoint_abs_ms & p ) {
             return here.inbounds( p ) && here.move_cost( here.get_bub( p ) ) == 2;
         };
         bool ready = false;
@@ -336,7 +338,7 @@ void run_bubble_edge( const int number, const std::string &mode )
         job.shared_route[1] = job.shared_route[3] = ( number & 16 ) ? watch + along_omt : via;
         job.shared_route[2] = job.selected_watch_omt = watch;
         if( bandit_live_world::target_footprint_watch_distance( watch, job.target_footprint ) != 3 ) {
-            job.target_omt = watch + point( -3 * x, -3 * y );
+            job.target_omt = watch - edge * 3;
             job.target_footprint = { job.target_omt };
         }
         REQUIRE( bandit_live_world::structural_watch_shared_route_is_canonical(
@@ -354,7 +356,9 @@ void run_bubble_edge( const int number, const std::string &mode )
         handoff.waypoint_index = 0;
         handoff.route_position = handoff.approach_from = via;
         handoff.egress_omt = job.shared_route[1];
-        for( int id : { 4, 5 } ) {
+        for( int id : {
+                 4, 5
+             } ) {
             scene.actor( id ).goal = watch;
             scene.actor( id ).omt_path = { watch, via };
         }
@@ -457,47 +461,3 @@ void run_bubble_edge( const int number, const std::string &mode )
     std::cout << "\nBUBBLE_OK " << number << std::endl;
 }
 } // namespace
-
-TEST_CASE( "Mid-route scouts retain the assigned watch across moving map seams",
-           "[.][bubble_edge]" )
-{
-    const char *setting = std::getenv( "CAOL_BUBBLE_CASE" );
-    run_bubble_edge( setting ? std::stoi( setting ) : 0, {} );
-}
-
-TEST_CASE( "Calibrate eastern lookout using retained scouts 4 and 5", "[.][factory_scout]" )
-{
-    const char *setting = std::getenv( "CAOL_FACTORY_SCOUT_MODE" );
-    REQUIRE( setting );
-    const std::string mode( setting );
-    run_bubble_edge( 1024, mode );
-    if( mode == "export" ) {
-        // Keep only the explicit export in the caller's fresh test userdir.
-        // The scene destructor has already restored in-memory test state.
-        world_generator->set_active_world( nullptr );
-    }
-}
-
-TEST_CASE( "Verify an exported eastern lookout copy",
-           "[.][saved_world_replay][factory_scout_verify]" )
-{
-    const char *setting = std::getenv( "CAOL_FACTORY_SCOUT_MODE" );
-    REQUIRE( setting );
-    REQUIRE( std::string( setting ) == "verify" );
-    REQUIRE( world_generator->get_all_worlds().size() == 1 );
-    const auto &name = world_generator->get_all_worlds().begin()->first;
-    REQUIRE( name == "Factory Eastern Lookout" );
-    const bool loaded = g->load( name );
-    if( loaded ) {
-        factory_scout::observe( "reload" );
-        if( factory_debug_setup() ) {
-            CHECK_FALSE( get_avatar().is_dead_state() );
-            for( int id = 2; id <= 3; ++id ) {
-                const npc *actor = g->find_npc( character_id( id ) );
-                CHECK( ( !actor || actor->is_dead_state() ) );
-            }
-        }
-    }
-    world_generator->set_active_world( nullptr );
-    REQUIRE( loaded );
-}
