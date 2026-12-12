@@ -52,11 +52,10 @@ inline std::set<std::string> active_debug_traits( const avatar &player )
     return result;
 }
 
-inline bool camp_member( const npc &actor )
+// A player-camp assignment alone does not make an explicitly selected
+// bystander a member of one of the simulated hostile camps or its outings.
+inline bool hostile_camp_member( const npc &actor )
 {
-    if( actor.assigned_camp || actor.mission == NPC_MISSION_CAMP_RESIDENT ) {
-        return true;
-    }
     for( const auto &site : overmap_buffer.global_state.bandit_live_world.sites ) {
         const auto &outing = site.active_outing.member_ids;
         if( site.find_member( actor.getID() ) ||
@@ -87,8 +86,8 @@ inline std::string visible_identity( avatar &player, const distraction &target )
             if( target.npc_id == 0 || target.npc_id != person->getID().get_value() ) {
                 continue;
             }
-            if( person->getID() == player.getID() || camp_member( *person ) ) {
-                throw std::runtime_error( "Protected player, camp or outing member: " + target.name );
+            if( person->getID() == player.getID() || hostile_camp_member( *person ) ) {
+                throw std::runtime_error( "Protected player, hostile camp or outing member: " + target.name );
             }
         } else if( !actor->as_monster() || target.npc_id != 0 ) {
             continue;

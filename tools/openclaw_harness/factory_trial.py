@@ -27,7 +27,7 @@ Only repair a reproduced defect within this objective. Preserve other gameplay b
 """
 SETUP = """Use the retained scene r055_scene and tests/data/r067_light_watch_boundary_8703.json.
 Use ordinary live-world functions and measured actions. The native runner starts fresh processes.
-The controlled start excludes unrelated NPCs 2 and 3. Neither belongs to the party or either camp.
+The controlled start excludes unrelated NPCs 2 and 3. Both are assigned to the player camp. Neither belongs to the party or either hostile camp.
 Player MS (3157,3449,0), map origin SM (258,282,0). IDs 4,5 at (3227,3421,0) and (3227,3423,0).
 Local outbound intermediate schema-6 handoff assembled at waypoint 0. Departure observed.
 Site anchor OMT (129,149,0). Scout outing schema 10, contact minutes -1, no return eligibility.
