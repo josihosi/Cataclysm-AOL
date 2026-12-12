@@ -12,6 +12,11 @@ def plain_registry_output(value: Mapping[str, Any]) -> str | None:
     result = value.get("result", {})
     if not isinstance(result, Mapping):
         result = {}
+    if value.get("player"):
+        return ("Selected: " + str(value["scenario"]) + "\nexport CAOL_PLAY_SESSION=" +
+                shlex.quote(str(value["session_dir"])) + "\n" + value["player"]["text"])
+    if value.get("command") == "registry-play" and result.get("full_result"):
+        return "No session started.\n" + plain_registry_output({**value, "command": "registry-query", "ok": True})
     if value.get("ok") is False:
         reason = value.get("error") or result.get("reason") or "request rejected"
         lines = ["Cannot proceed: " + str(reason)]
@@ -67,6 +72,8 @@ def plain_registry_output(value: Mapping[str, Any]) -> str | None:
             lines.append("Launch: " + shlex.join(command["argv"]))
         elif action.get("action"):
             lines.append(str(action["action"]))
+        if action.get("kind") == "inspect_query_fit" and result.get("selected_scenario_id"):
+            lines.append("No launch token. Supply the intended --coordinator-brief or inspect route evidence.")
         readiness = result.get("source_executable_readiness", {})
         if readiness.get("status") not in (None, "ready"):
             lines.append("Runtime: " + str(readiness.get("reason", readiness["status"])).replace("_", " "))

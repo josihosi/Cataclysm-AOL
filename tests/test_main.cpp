@@ -238,7 +238,9 @@ struct CataListener : Catch::TestEventListenerBase {
             if( !is_nogame ) {
                 try {
                     const bool saved_world_replay = std::find( testInfo.tags.begin(), testInfo.tags.end(),
-                                                    "world2_dispatch_replay" ) != testInfo.tags.end();
+                                                    "world2_dispatch_replay" ) != testInfo.tags.end() ||
+                                                    std::find( testInfo.tags.begin(), testInfo.tags.end(),
+                                                            "saved_world_replay" ) != testInfo.tags.end();
                     init_global_game_state( mods, option_overrides_for_test_suite, user_dir, saved_world_replay );
                 } catch( ... ) {
                     DebugLog( D_INFO, DC_ALL ) << "Fail to initialize global game state"

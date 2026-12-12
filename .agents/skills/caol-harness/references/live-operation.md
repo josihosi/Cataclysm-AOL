@@ -1,5 +1,16 @@
 # Operate an existing live session
 
+For a newly launched or interrupted game, use `play --wait-seconds 10 ready --map`
+with `CAOL_PLAY_SESSION` set, or pass `--session DIR` before `ready`. This collects an
+outstanding request or shows the retained unconsumed owner. It observes a fresh
+session or declared reentry once. A pending result keeps its original ID, so use
+`play collect` to wait longer. If client state was lost, follow the exact
+`play resume --request-id ID` recovery hint. Use `play look` for a fresh observation.
+Only the owning player may act on the displayed controls. A second read-only look may
+show exactly the same World frame in a turn-based game. If the process, generation,
+frame and turn match and the scene fits the task, choose one advertised action and
+check its result. Conflicting frame identities need investigation.
+
 For short commands, put `tools/openclaw_harness` on PATH and set `CAOL_PLAY_SESSION`
 to the registry-launched session directory. `play` invokes the existing player CLI:
 `play look`, `play wait 5m`, `play collect`, `play stop`, `play yes`, `play no`, `play quit`.

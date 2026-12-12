@@ -306,6 +306,67 @@ class ScenarioRegistryCliTest(unittest.TestCase):
         self.assertEqual(namespace.registry_selected_source_path, str(source_path))
         self.assertEqual(namespace.registry_selected_source_sha256, source_hash)
 
+    def test_registry_play_uses_selected_launch_and_preserves_checkpoint_options(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            registry = root / "local.sqlite3"
+            scenarios = root / "scenarios"
+            scenarios.mkdir()
+            manifest = self.strict_manifest()
+            manifest["steps"][1]["kind"] = "cockpit_live_session"
+            self.write_json(scenarios / "live.json", manifest)
+            with closing(open_registry(str(registry))) as conn:
+                rebuild_manifest_projection(conn, scenarios)
+            brief = root / "brief.json"
+            self.write_json(brief, {"outcome": "Observe the game from the saved checkpoint."})
+            session = root / "bridge"
+            executable = root / "chosen-curses"
+            executable.write_bytes(b"chosen game")
+            argv = ["--json", "--registry", str(registry), "registry-play", "--scenario-id",
+                    manifest["name"], "--query-json", json.dumps(self.bootstrap_request()),
+                    "--executable", str(executable), "--session-dir", str(session),
+                    "--ready-seconds", "3", "--post-relaunch-continuation", "--map",
+                    "--saved-world-snapshot", "continuation", "--coordinator-brief", str(brief)]
+            with (mock.patch.object(scenario_registry_cli, "_current_source_executable_readiness",
+                                    return_value={"status": "ready"}) as check,
+                  mock.patch.object(scenario_registry_cli, "_launch_selection_file_bridge",
+                                    return_value=17) as launch):
+                self.assertEqual(scenario_registry_cli.main(argv), 17)
+                launch.assert_called_once()
+                selected, path = launch.call_args.args
+                self.assertEqual(path, registry.resolve())
+                self.assertTrue(selected.selection_token)
+                self.assertEqual(check.call_args.kwargs["executable"], str(executable.resolve()))
+                self.assertTrue(selected.post_relaunch_continuation and selected.map)
+                self.assertEqual(selected.saved_world_snapshot, "continuation")
+                self.assertEqual(selected.ready_seconds, 3)
+                session.mkdir()
+                with redirect_stderr(io.StringIO()), mock.patch.object(
+                        scenario_registry_cli, "execute_registry_query") as query:
+                    self.assertEqual(scenario_registry_cli.main(argv), 1)
+                    query.assert_not_called()
+                launch.assert_called_once()
+
+    def test_registry_play_no_authority_does_not_inspect_or_launch_ambient_game(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            registry = root / "local.sqlite3"
+            scenarios = root / "scenarios"
+            scenarios.mkdir()
+            self.write_json(scenarios / "selected.json", self.strict_manifest())
+            with closing(open_registry(str(registry))) as conn:
+                rebuild_manifest_projection(conn, scenarios)
+            argv = ["--registry", str(registry), "registry-play", "--query-json",
+                    json.dumps(self.bootstrap_request()), "--session-dir", str(root / "session")]
+            with (mock.patch.object(startup_harness, "detect_executable") as detect,
+                  mock.patch.object(scenario_registry_cli, "_launch_selection_file_bridge") as launch,
+                  redirect_stderr(io.StringIO()) as stderr):
+                self.assertEqual(scenario_registry_cli.main(argv), 1)
+                self.assertIn("No session started", stderr.getvalue())
+                detect.assert_not_called()
+                launch.assert_not_called()
+            self.assertFalse((root / "session").exists())
+
     def test_detached_launch_refuses_stale_product_binary_without_starting_bridge(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

@@ -1000,7 +1000,9 @@ int main( int argc, const char *argv[] )
 
     set_language_from_options();
     rng_set_engine_seed( cli.seed );
-    game_ui::init_ui();
+    if( !test_mode ) {
+        game_ui::init_ui();
+    }
 
     g = std::make_unique<game>();
     load_static_game_data( cli );

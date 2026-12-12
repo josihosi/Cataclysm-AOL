@@ -8,6 +8,33 @@ Translate the proof question into typed requirements, then query with:
 python3 tools/openclaw_harness/scenario_registry_cli.py registry-query --query-json '<request>'
 ```
 
+When Luna is ready to play, combine the same selection and checked detached launch
+with the first observation. Pick a fresh session path once. Run from the checkout with
+the prepared query, outcome brief and selected build receipt in the current directory.
+
+```sh
+export PATH="$PWD/tools/openclaw_harness:$PATH"
+export CAOL_PLAY_SESSION="$PWD/.userdata/roof-session"
+python3 tools/openclaw_harness/scenario_registry_cli.py registry-play \
+  --query-file request.json --scenario-id migo.r050_tower_remote_initial \
+  --coordinator-brief brief.json --run-build-receipt receipt.json \
+  --session-dir "$CAOL_PLAY_SESSION" --map
+```
+
+The example uses the prepared tower roof. Substitute the selected scenario and files.
+Omit `--scenario-id` to use the first eligible match. The existing typed query, launch
+authority, save and exact build checks still apply. An inert draft, repair route or
+non-live scenario cannot launch a session here. To resume a declared saved-world
+continuation, use the same `--post-relaunch-continuation` and snapshot options as
+`registry-detached-launch`. A previously selected token goes directly to
+`registry-detached-launch TOKEN --session-dir "$CAOL_PLAY_SESSION" --ready-seconds 60`.
+
+The default wait for `registry-play` is 60 seconds after the launch receipt.
+`--ready-seconds` changes only the wait for the first observation. A startup screen,
+pending request or lost output belongs to the existing session. Use
+`play --wait-seconds 10 ready --map` to reattach. A bridge PID alone proves no gameplay.
+Use [live recovery](live-operation.md) when startup is blocked.
+
 Every launch loads the API credential and installs the standard harness controls, even when
 the scenario does not use them. On Mac, the launcher privately resolves a missing key from
 the user's login environment after checking the secure store; workers need no special shell.

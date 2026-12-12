@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from contextlib import closing
 from dataclasses import asdict
 import hashlib
@@ -110,6 +111,13 @@ def _write_result(value: Mapping[str, Any], *, stream: Optional[Any] = None) -> 
     text = None if _JSON_OUTPUT else plain_registry_output(value)
     print(text if text is not None else json.dumps(value, ensure_ascii=False, sort_keys=True),
           file=sys.stdout if stream is None else stream)
+
+
+def _ready_seconds(value: str) -> float:
+    seconds = float(value)
+    if seconds < 0 or not math.isfinite(seconds):
+        raise argparse.ArgumentTypeError("ready seconds must be finite and nonnegative")
+    return seconds
 
 
 def _positive_page_size(value: str) -> int:
@@ -1733,18 +1741,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="start one selected live-cockpit scenario on its bound file bridge",
     )
     detached_launch.add_argument("selection_token", help="selection token returned by registry-query")
-    detached_launch.add_argument(
-        "--session-dir", required=True,
-        help="new private file-backed bridge session directory",
+    detached_launch.add_argument("--witness-charter", help="optional legacy witness metadata JSON")
+    play = commands.add_parser(
+        "registry-play", parents=[query], add_help=False,
+        help="select one eligible live scenario, start a new bridge and observe its input owner",
     )
-    detached_launch.add_argument(
-        "--witness-charter",
-        help="optional legacy witness metadata JSON",
-    )
-    detached_launch.add_argument("--post-relaunch-continuation", action="store_true",
-                                 help="continue only declared post-relaunch steps from the saved world")
-    detached_launch.add_argument("--saved-world-snapshot", default="", help=argparse.SUPPRESS)
-    detached_launch.add_argument("--profile", default="", help=argparse.SUPPRESS)
+    for live in (detached_launch, play):
+        live.add_argument("--session-dir", required=True, help="new private file-backed bridge directory")
+        live.add_argument("--post-relaunch-continuation", action="store_true",
+                          help="continue only declared post-relaunch steps from the saved world")
+        live.add_argument("--saved-world-snapshot", default="", help=argparse.SUPPRESS)
+        live.add_argument("--profile", default="", help=argparse.SUPPRESS)
+        live.add_argument("--ready-seconds", type=_ready_seconds, default=60 if live is play else None,
+                          help="wait for the initial observation, then keep the same session for play ready")
+        live.add_argument("--map", action="store_true", help="include the avatar-visible local map")
     witness = commands.add_parser(
         "registry-record-witness",
         help="validate and append one cited witness over immutable reports",
@@ -2268,13 +2278,22 @@ def _launch_selection_file_bridge(args: argparse.Namespace, registry_path: Path)
                        "error": "file-backed bridge returned an invalid launch receipt",
                        "session_dir": str(session_dir)}, stream=sys.stderr)
         return 1
-    _write_result({
+    receipt = {
         "ok": True, "command": args.command, "registry": str(registry_path),
         "selection_token": selection.token_id, "session_dir": str(session_dir),
         "binding_id": bridge_binding_id, "bridge": bridge_receipt,
         "authority": "technical run token remains unclaimed until the canonical child launch",
-    })
-    return 0
+    }
+    if getattr(args, "ready_seconds", None) is not None:
+        from play_cli import ready_session
+        try:
+            player = ready_session(session_dir, args.ready_seconds, launch=receipt, show_map=args.map)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            player = {"ok": False, "error": str(error), "text": "Cannot attach: " + str(error)}
+        receipt.update(ok=player["ok"], scenario=selection.scenario, player=player)
+        receipt["authority"] = "the canonical child owns the launch claim"
+    _write_result(receipt)
+    return 0 if receipt["ok"] else 1
 
 
 def _launch_bootstrap_file_bridge(args: argparse.Namespace, registry_path: Path) -> int:
@@ -2661,7 +2680,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, ValueError, KeyError) as error:
             _write_result({"ok": False, "command": args.command, "error": str(error)}, stream=sys.stderr)
             return 1
+    if args.command == "registry-play" and Path(args.session_dir).resolve().exists():
+        _write_result({"ok": False, "command": args.command,
+                       "error": "session already exists, use play --session PATH ready to reconnect",
+                       "session_dir": str(Path(args.session_dir).resolve())}, stream=sys.stderr)
+        return 1
     if args.command == "registry-detached-launch":
+        if args.map and args.ready_seconds is None:
+            args.ready_seconds = 60
         return _launch_selection_file_bridge(args, registry_path)
     if args.command == "registry-repair-detached-launch":
         return _launch_repair_file_bridge(args, registry_path)
@@ -2823,7 +2849,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "manifest": manifest,
                     "credit": "setup_only_non_feature; no behavior or route authority is created",
                 }
-            elif args.command == "registry-query":
+            elif args.command in {"registry-query", "registry-play"}:
                 request = parse_registry_query_request(_load_query_request(args))
                 brief = _load_json_object_file(args.coordinator_brief, "coordinator brief") \
                     if str(args.coordinator_brief or "").strip() else None
@@ -2872,7 +2898,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "executable": str(runtime_binding.get("executable_path", "")),
                     "selected_product_build": runtime_binding.get("selected_product_build"),
                 }
-                if selected_manifest is not None:
+                if selected_manifest is not None and runtime_binding:
                     selected_stub = RegistryBootstrapToken(
                         "", True, "inspected",
                         str(selected_manifest.get("name", "")),
@@ -3634,7 +3660,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "registry": str(registry_path),
         "result": result,
     }
-    if args.command == "registry-query":
+    if args.command in {"registry-query", "registry-play"}:
+        # Keep the query artifact reusable without ever re-running selection.
+        response["command"] = "registry-query"
         receipt = write_command_artifact(artifact_root=registry_path.parent / "command-artifacts",
                                          command="registry-query", payload=response)
         response["result"] = query_page(response, receipt, offset=0, page_size=args.page_size,
@@ -3642,6 +3670,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                                             "--registry", str(registry_path)])
         if args.full:
             response["result"]["export"] = receipt["artifact"]
+        if args.command == "registry-play":
+            action = result.get("next_action") or {}
+            if (not result.get("token_id") or action.get("kind") != "launch_selected_scenario"
+                    or result.get("source_executable_readiness", {}).get("status") != "ready"):
+                response.update(command=args.command, ok=False, error="no ready authorized launch")
+                _write_result(response, stream=sys.stderr)
+                return 1
+            args.selection_token = result["token_id"]
+            return _launch_selection_file_bridge(args, registry_path)
         _write_result(response)
         return 0
     if args.command in {"registry-status", "runtime-status"} and not bool(args.full):
