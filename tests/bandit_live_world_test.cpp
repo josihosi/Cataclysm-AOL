@@ -50351,9 +50351,11 @@ class r055_scene
             g->place_player_overmap( tripoint_abs_omt( 131, 143, 0 ) );
             get_map().load( map_origin, false );
             map &here = get_map();
+            // Retained saves can contain terrain IDs retired since capture.
+            overmap &region = overmap_buffer.get( point_abs_om( 0, 0 ) );
             int terrain_index = 0;
             for( JsonArray run : fixture.get_array( "overmap_terrain_z0" ) ) {
-                const oter_id terrain = oter_str_id( run.get_string( 0 ) ).id();
+                const oter_id terrain = region.get_or_migrate_oter( run.get_string( 0 ) );
                 for( int count = run.get_int( 1 ); count > 0; --count, ++terrain_index ) {
                     const tripoint_abs_omt position( terrain_index % OMAPX,
                                                      terrain_index / OMAPX, 0 );
@@ -50365,7 +50367,7 @@ class r055_scene
             if( fixture.has_member( "overmap_terrain_z1" ) ) {
                 terrain_index = 0;
                 for( JsonArray run : fixture.get_array( "overmap_terrain_z1" ) ) {
-                    const oter_id terrain = oter_str_id( run.get_string( 0 ) ).id();
+                    const oter_id terrain = region.get_or_migrate_oter( run.get_string( 0 ) );
                     for( int count = run.get_int( 1 ); count > 0; --count, ++terrain_index ) {
                         const tripoint_abs_omt position( terrain_index % OMAPX, terrain_index / OMAPX, 1 );
                         old_terrain.emplace_back( position, overmap_buffer.ter( position ) );
@@ -50379,7 +50381,7 @@ class r055_scene
                     tripoint_abs_omt position;
                     tile.read( "position", position );
                     old_terrain.emplace_back( position, overmap_buffer.ter( position ) );
-                    overmap_buffer.ter_set( position, oter_str_id( tile.get_string( "terrain" ) ).id() );
+                    overmap_buffer.ter_set( position, region.get_or_migrate_oter( tile.get_string( "terrain" ) ) );
                 }
             }
             int loaded_submaps = 0;
@@ -62301,6 +62303,43 @@ TEST_CASE( "delivered player robbery interrupts existing work without losing pro
         CHECK( components_bytes() == original_components );
         CHECK( work.held_by( you ) );
     }
+}
+
+TEST_CASE( "outbound scouts admitted mid-route cross only into their assigned watch",
+           "[bandit_live_world][outbound_watch_boundary]" )
+{
+    r055_scene scene;
+    scene.load( GENERATE( false, true ), true, false, "tests/data/r067_light_watch_boundary_8703.json" );
+    // The pair entered the bubble before reaching the approach waypoint.
+    // The eastern edge cuts both the current OMT and the assigned lookout.
+    auto &outing = scene.site().active_outing;
+    auto &handoff = outing.local_handoff;
+    outing.phase = bandit_live_world::scout_phase::outbound;
+    outing.waypoint_index = 0;
+    outing.actor_route_waypoint = 0;
+    handoff.schema_version = 6;
+    handoff.phase = outing.phase;
+    handoff.waypoint_index = outing.waypoint_index;
+    handoff.approach_from = handoff.route_position;
+    handoff.egress_omt = outing.shared_route[1];
+    const auto watch = outing.selected_watch_omt;
+    const auto members = outing.member_ids;
+    REQUIRE( outing.actor_departure_observed );
+    REQUIRE( scene.actor( 4 ).pos_abs_omt() != watch );
+    REQUIRE( scene.actor( 5 ).pos_abs_omt() != watch );
+    const auto steps = live_bandit_ingress_boundary_steps_for_test();
+    REQUIRE( steps.size() == 2 );
+    for( const auto &step : steps ) {
+        CHECK( project_to<coords::omt>( step.second.second ) == watch );
+    }
+    for( int turn = 0; turn < 60 && outing.waypoint_index != 2; ++turn ) {
+        scene.step();
+    }
+    CHECK( outing.waypoint_index == 2 );
+    CHECK( outing.member_ids == members );
+    CHECK( outing.assessment.observation_started_minutes >= 8703 );
+    CHECK( scene.actor( 4 ).pos_abs_omt() == watch );
+    CHECK( scene.actor( 5 ).pos_abs_omt() == watch );
 }
 
 TEST_CASE( "retained8703 light scouts cross only into their assigned watch",

@@ -21154,12 +21154,15 @@ live_bandit_pair_boundary_steps(
             continue;
         }
         const tripoint_abs_omt destination = first_destination->second;
-        // The ingress consumer commits a watch arrival, not an intermediate
-        // boundary crossing.  A closer exit in the current OMT would be rolled
-        // back by that consumer forever, leaving the pair parked at its slots.
+        // An outbound pair admitted partway through its route also uses
+        // commit_scout_pair_watch_arrival.  An exit in the entry OMT would
+        // be rolled back each turn.  Keep the separate camp departure path.
+        const bool intermediate_outbound =
+            outing.phase == bandit_live_world::scout_phase::outbound &&
+            outing.actor_departure_observed && outing.local_handoff.has_intermediate_route_position();
         const bool watch_arrival_crossing =
             outing.owner == bandit_live_world::simulation_owner::local &&
-            outing.phase == bandit_live_world::scout_phase::observing &&
+            ( outing.phase == bandit_live_world::scout_phase::observing || intermediate_outbound ) &&
             !bandit_live_world::structural_outing_travels_to_target( outing ) &&
             destination == outing.selected_watch_omt;
         // Frontier and homeward crossings commit one complete pair in one OMT.
