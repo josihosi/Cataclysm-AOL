@@ -24172,6 +24172,27 @@ std::set<character_id> catch_up_live_bandit_abstract_pair_bodies()
     }
     return blocked;
 }
+
+// A rally OMT can straddle the loaded map. Let a traveler finish crossing
+// to a local peer with its own unspent movement, without gating departure.
+bool live_bandit_rally_has_local_peer( const bandit_live_world::hostile_operation_state
+        &operation )
+{
+    const auto &party = operation.reservation;
+    if( operation.phase != bandit_live_world::hostile_operation_phase::rallying ||
+        !operation.has_rally || !operation.is_active() ||
+        party.owner != bandit_live_world::simulation_owner::abstract ) {
+        return false;
+    }
+    return std::any_of( party.member_ids.begin(), party.member_ids.end(), [&]( character_id id ) {
+        if( party.member_is_resolved( id ) ) {
+            return false;
+        }
+        const auto peer = overmap_buffer.find_npc( id );
+        return peer && peer->is_active() && !peer->is_dead() &&
+               peer->pos_abs_omt() == operation.rally_omt;
+    } );
+}
 } // namespace
 
 static bool reject_local_coarse_candidate_for_test = false;
@@ -25529,7 +25550,8 @@ void overmap_npc_move()
         const bool returning_hostile = operation.is_active() &&
                                        operation.phase == bandit_live_world::hostile_operation_phase::returning_home &&
                                        operation.reservation.owner == bandit_live_world::simulation_owner::abstract;
-        const bool travelling_to_rally = live_bandit_hostile_travelling_to_rally( site );
+        const bool finishing_rally = live_bandit_rally_has_local_peer( operation );
+        const bool travelling_to_rally = live_bandit_hostile_travelling_to_rally( site ) || finishing_rally;
         const bool approaching_hostile = operation.is_active() &&
                                          ( operation.phase == bandit_live_world::hostile_operation_phase::approaching ||
                                            travelling_to_rally ) &&
@@ -25622,6 +25644,7 @@ void overmap_npc_move()
             const bool is_structural = structural && owned == &site.active_outing;
             const bool is_generic_scout = generic_scout && owned == &site.active_outing;
             const bool is_hostile_approach = !is_generic_scout && !is_structural && approaching_hostile;
+            const bool rally_entry = is_hostile_approach && finishing_rally;
             int structural_speed = std::numeric_limits<int>::max();
             if( is_structural ) {
                 const auto members = read_live_bandit_abstract_bodies( site );
@@ -25643,9 +25666,12 @@ void overmap_npc_move()
                     continue;
                 }
                 shared_party_steps.emplace( id, std::nullopt );
+                const auto body = overmap_buffer.find_npc( id );
+                if( rally_entry && ( !body || body->is_active() || body->pos_abs_omt() != operation.rally_omt ) ) {
+                    continue;
+                }
                 auto &saved = live_bandit_member_work( outing, id );
                 const auto *record = site.find_member( id );
-                const auto body = overmap_buffer.find_npc( id );
                 if( is_structural && body && !body->is_active() && !body->is_dead() &&
                     std::none_of( outing.structural_admission.staged.begin(),
                                   outing.structural_admission.staged.end(),
@@ -25749,7 +25775,7 @@ void overmap_npc_move()
                     continue;
                 }
                 const bool at_goal = body->pos_abs_omt() == body->goal;
-                const bool finish_goal_entry = at_goal && is_structural &&
+                const bool finish_goal_entry = at_goal && ( is_structural || rally_entry ) &&
                                                overmap_party_travel::omt_intersects_loaded_map( body->goal );
                 if( at_goal && !finish_goal_entry ) {
                     // No exact local destination is implied by an OMT goal.
@@ -25929,14 +25955,20 @@ void overmap_npc_move()
                       live_bandit_projection_copies_match( *body, lease ) &&
                       live_bandit_member_can_take_homeward_step( *body ) &&
                       live_bandit_abstract_scout_member_can_travel( *body ) );
+            const bool rally_entry = current.kind == bandit_live_world::outing_kind::hostile_operation &&
+                                     request.hostile_phase == bandit_live_world::hostile_operation_phase::rallying;
+            if( rally_entry && ( request.goal != site->active_hostile_operation.rally_omt ||
+                                 !live_bandit_rally_has_local_peer( site->active_hostile_operation ) ) ) {
+                return false;
+            }
             return phase_matches && current.is_active() && live_bandit_party_active( current ) &&
                    structural_lease && local_lease &&
                    ( request.already_inside ||
-                     ( request.structural && request.next_omt == request.goal &&
+                     ( ( request.structural || rally_entry ) && request.next_omt == request.goal &&
                        project_to<coords::omt>( request.origin ) == request.goal &&
                        overmap_party_travel::omt_intersects_loaded_map( request.goal ) ) ||
-                     ( route != current.travel_routes.end() &&
-                     !route->second.path.empty() && route->second.path.back() == request.next_omt ) ) &&
+                     ( !rally_entry && route != current.travel_routes.end() &&
+                       !route->second.path.empty() && route->second.path.back() == request.next_omt ) ) &&
                    current.owner == ( request.local_alternate ? bandit_live_world::simulation_owner::local :
                                       bandit_live_world::simulation_owner::abstract ) &&
                    current.activity_id == request.activity_id && current.generation == request.generation &&

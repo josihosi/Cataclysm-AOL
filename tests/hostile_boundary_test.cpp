@@ -295,3 +295,130 @@ TEST_CASE( "unloading an NPC retires the last local combat target",
     CHECK( traveler.current_target() == &player );
     CHECK( traveler.get_ai_danger() > 0.0f );
 }
+
+TEST_CASE( "a split rally can cross the map edge without holding departure",
+           "[overmap_party_travel][hostile_boundary][split_rally]" )
+{
+    using namespace bandit_live_world;
+    const auto kind = GENERATE( hostile_operation_kind::shakedown, hostile_operation_kind::raid );
+    clear_npcs();
+    clear_map();
+    auto &world = overmap_buffer.global_state.bandit_live_world;
+    const auto previous_world = world;
+    const auto previous_turn = calendar::turn;
+    on_out_of_scope cleanup( [&]() {
+        world = previous_world;
+        calendar::turn = previous_turn;
+        clear_npcs();
+    } );
+    calendar::turn = calendar::start_of_cataclysm + 23_hours;
+    map &here = get_map();
+    const int last = here.getmapsize() * SEEX - 1;
+    const auto east_edge = here.get_abs( tripoint_bub_ms( last, 54, 0 ) );
+    const bool east = project_to<coords::omt>( east_edge ) ==
+                      project_to<coords::omt>( east_edge + point::east );
+    const auto inward = east ? point::west : point::east;
+    const tripoint_bub_ms edge( east ? last : 0, 54, 0 );
+    const auto origin = here.get_abs( edge ) - inward;
+    const auto rally = project_to<coords::omt>( origin );
+    REQUIRE( rally == project_to<coords::omt>( here.get_abs( edge ) ) );
+    tinymap remote;
+    remote.load( rally, false );
+    const auto tile = project_remain<coords::omt>( origin ).remainder_tripoint;
+    const auto terrain = remote.ter( tile );
+    const auto furniture = remote.furn( tile );
+    on_out_of_scope restore( [&]() {
+        remote.ter_set( tile, terrain );
+        remote.furn_set( tile, furniture );
+    } );
+    remote.ter_set( tile, ter_str_id( "t_grass" ) );
+    remote.furn_set( tile, furn_str_id::NULL_ID() );
+    npc &peer = spawn_npc( edge.xy() + inward * 4, "test_talker" );
+    npc &traveler = spawn_npc( point_bub_ms( 60, 60 ), "test_talker" );
+    const auto id = traveler.getID();
+    g->remove_npc( id );
+    on_out_of_scope remove_traveler( [&]() {
+        g->remove_npc( id );
+        overmap_buffer.remove_npc( id );
+    } );
+    traveler.travel_overmap( origin );
+    traveler.goal = rally;
+    traveler.set_mission( NPC_MISSION_TRAVELLING );
+    REQUIRE_FALSE( traveler.is_active() );
+    REQUIRE( peer.is_active() );
+    REQUIRE( peer.pos_abs_omt() == rally );
+
+    site_record site;
+    site.site_id = "split-rally";
+    site.anchor = rally - inward;
+    auto &op = site.active_hostile_operation;
+    op.operation_kind = kind;
+    op.phase = hostile_operation_phase::outbound;
+    op.has_rally = true;
+    op.rally_omt = rally;
+    auto &party = op.reservation;
+    party.kind = outing_kind::hostile_operation;
+    party.activity_id = "split-rally:1";
+    party.camp_id = site.site_id;
+    party.generation = 1;
+    party.phase = scout_phase::outbound;
+    party.owner = simulation_owner::abstract;
+    party.last_advanced_minutes = to_minutes<int>( calendar::turn - calendar::start_of_cataclysm -
+                                  5_minutes );
+    party.activation.last_world_turn = to_turns<int>( calendar::turn - calendar::start_of_cataclysm );
+    party.activation.active_turns = to_turns<int>( 5_minutes );
+    const int distance = kind == hostile_operation_kind::raid ? 5 : 3;
+    for( int i = -1; i <= distance; ++i ) {
+        party.shared_route.push_back( rally + inward * i );
+    }
+    party.member_ids = { peer.getID(), id };
+    for( const auto member_id : party.member_ids ) {
+        member_record member;
+        member.npc_id = member_id;
+        member.state = member_state::outbound;
+        site.members.push_back( member );
+        party.coarse_member_work[member_id].serviced_active_turns = 0;
+    }
+    REQUIRE( live_bandit_hostile_travelling_to_rally( site ) );
+    bool expect_entry = false;
+    bool solo = false;
+    SECTION( "a free crossing uses the rally interval" ) {
+        expect_entry = true;
+    }
+    SECTION( "a serviced interval cannot pay for another step" ) {
+        party.coarse_member_work[id].serviced_active_turns = party.activation.active_turns;
+    }
+    SECTION( "an unrelated local NPC does not pull a solo traveler in" ) {
+        solo = true;
+        party.member_ids = { id };
+        party.coarse_member_work.erase( peer.getID() );
+        site.members.erase( site.members.begin() );
+    }
+    SECTION( "an incapacitated traveler stays put" ) {
+        traveler.add_effect( efftype_id( "stunned" ), 10_minutes );
+        REQUIRE( traveler.duty_incapacitated() );
+    }
+    SECTION( "a blocked edge cannot be skipped" ) {
+        for( int y = 0; y <= last; ++y ) {
+            here.ter_set( tripoint_bub_ms( edge.x(), y, 0 ), ter_str_id( "t_wall" ) );
+        }
+    }
+
+    world.sites = { site };
+    process_overmap_npc_move_for_test();
+    REQUIRE_FALSE( world.sites.empty() );
+    const auto &current = world.sites.front().active_hostile_operation;
+    REQUIRE( current.phase == hostile_operation_phase::rallying );
+    CHECK( traveler.is_active() == expect_entry );
+    CHECK( traveler.pos_abs_omt() == rally );
+    CHECK( rl_dist( traveler.pos_abs(), origin ) == ( expect_entry ? 1 : 0 ) );
+    CHECK( current.reservation.coarse_member_work.at( id ).serviced_active_turns ==
+           ( solo ? 0 : current.reservation.activation.active_turns ) );
+    calendar::turn += 5_minutes;
+    process_overmap_npc_move_for_test();
+    CHECK( world.sites.front().active_hostile_operation.phase == hostile_operation_phase::approaching );
+    CHECK( traveler.goal == party.shared_route.back() );
+    if( !solo ) {
+        CHECK( peer.goal == party.shared_route.back() );
+    }
+}
