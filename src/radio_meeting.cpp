@@ -512,6 +512,11 @@ void release_traveler( npc &who )
 void route_traveler( npc &who, const tripoint_abs_omt &destination,
                      std::vector<tripoint_abs_omt> route )
 {
+    // A lookout can receive a new route before reaching the regrouping
+    // post. Once the post is gone the old guard goal can never complete.
+    if( who.get_committed_goal() == "return_to_guard_pos" && radio_meeting::has_camp_order( who ) ) {
+        who.clear_committed_goal();
+    }
     who.goal = destination;
     who.omt_path = std::move( route );
     who.guard_pos.reset();

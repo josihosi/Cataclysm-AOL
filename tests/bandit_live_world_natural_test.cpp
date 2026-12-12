@@ -3129,6 +3129,16 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
         REQUIRE_FALSE( first->sees( here, player ) );
         CHECK( radio_meeting::take_camp_hail( player ) == nullptr );
         CHECK( speaker->is_player_ally() );
+        if( !cannibals ) {
+            // The first lookout can trigger the demand while the other is still
+            // walking to the temporary guard post beside the speaker.
+            REQUIRE( second->get_guard_post() );
+            second->set_all_parts_temp_conv( BODYTEMP_NORM );
+            second->set_all_parts_temp_cur( BODYTEMP_NORM );
+            run_npc_turn( *second );
+            REQUIRE( second->get_committed_goal() == "return_to_guard_pos" );
+            REQUIRE( second->get_guard_post() != second->pos_abs() );
+        }
     }
     first->setpos( here, tripoint_bub_ms( 15, 13, 0 ), false );
     here.build_map_cache( 0 );
@@ -3389,6 +3399,19 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
     speaker->set_moves( to_moves<int>( 1_seconds ) );
     speaker->move();
     CHECK( speaker->pos_abs() != before_departure );
+
+    REQUIRE( second->get_committed_goal() != "return_to_guard_pos" );
+    CHECK_FALSE( second->get_guard_post() );
+    const auto *lookout = site.find_member( second->getID() );
+    REQUIRE( lookout );
+    const int distance = rl_dist( second->pos_abs(), lookout->home_spawn_tile );
+    // A lookout can finish a short activity such as eating before walking.
+    run_npc_turns( *second, 60, [&]( const npc &who ) {
+        return rl_dist( who.pos_abs(), lookout->home_spawn_tile ) < distance;
+    } );
+    CAPTURE( second->get_committed_goal(), second->activity.id().str(), second->pos_abs() );
+    CHECK( rl_dist( second->pos_abs(), lookout->home_spawn_tile ) < distance );
+    CHECK( heading_home( *second ) );
 }
 
 TEST_CASE( "signal residents followed by native camp generation preserve ownership",
