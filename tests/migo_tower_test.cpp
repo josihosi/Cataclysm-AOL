@@ -417,7 +417,8 @@ TEST_CASE( "migo_real_signal_receiver_and_map_spawn_share_saved_residents",
     REQUIRE( tower->signal );
     CHECK( tower->signal->source_omt == source_omt );
     CHECK( tower->signal->source_ms == source );
-    CHECK( tower->signal->observer_position.z() > 0 );
+    // The observer can scan from any occupied floor of the site.
+    CHECK( project_to<coords::omt>( tower->signal->observer_position ).xy() == anchor.xy() );
     CHECK( saved_ids.count( tower->signal->observer_member ) == 1 );
     CHECK( tower->signal->observed_turn == to_turn<int>( calendar::turn ) );
     CHECK( tower->recognized_enemies == 0 ); // The distant night emitter is not an occupant read.
@@ -7636,6 +7637,12 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
         matched_contexts = true;
     }
     SECTION( "positive and early success" ) {}
+    SECTION( "ground floor resident detects smoke through a clear exit" ) {
+        const auto ground = position + tripoint( 0, 0, -1 );
+        here.ter_set( here.get_bub( ground ), ter_str_id( "t_floor" ) );
+        body->setpos( here, here.get_bub( ground ) );
+        here.build_map_cache( 0 );
+    }
     SECTION( "full native token epoch remains exact" ) {
         auto &resident = overmap_buffer.global_state.migo_populations.sites.back().members.front();
         resident.token.epoch = std::numeric_limits<std::uint64_t>::max();
@@ -7680,7 +7687,7 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
     }
     SECTION( "actual resident first rejects" ) {
         const std::string gate = GENERATE( "unavailable", "saved_dead", "owner", "missing_body",
-                                           "cannot_see", "friendly", "not_upper", "narcosis", "stunned", "downed", "onfire", "fleeing",
+                                           "cannot_see", "friendly", "narcosis", "stunned", "downed", "onfire", "fleeing",
                                            "outside", "dead_body" );
         auto &resident = overmap_buffer.global_state.migo_populations.sites.back().members.front();
         if( gate == "unavailable" ) {
@@ -7700,9 +7707,6 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
         }
         if( gate == "friendly" ) {
             body->friendly = 1;
-        }
-        if( gate == "not_upper" ) {
-            body->setpos( here, here.get_bub( position + tripoint( 0, 0, -1 ) ) );
         }
         for( const std::string effect : {
                  "narcosis", "stunned", "downed", "onfire"
@@ -7727,10 +7731,14 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
         // absent from this lookup, rather than reaching the defensive dead check.
         expected = gate == "dead_body" ? "missing_body" : gate;
     }
-    SECTION( "native blocked exit ray" ) {
-        here.ter_set( here.get_bub( position + tripoint( 1, 0, 0 ) ), ter_str_id( "t_wall" ) );
-        here.build_map_cache( 1 );
-        expected = "exit_ray_refused";
+    SECTION( "site scanner receives smoke behind an interior wall on either floor" ) {
+        const int z = GENERATE( 0, 1 );
+        const tripoint_abs_ms origin( position.xy(), z );
+        here.ter_set( here.get_bub( origin ), ter_str_id( "t_floor" ) );
+        body->setpos( here, here.get_bub( origin ) );
+        here.ter_set( here.get_bub( origin + tripoint( 1, 0, 0 ) ), ter_str_id( "t_wall" ) );
+        here.build_map_cache( z );
+        REQUIRE_FALSE( here.sees( here.get_bub( origin ), here.get_bub( origin + tripoint( 3, 0, 0 ) ), 3 ) );
     }
     SECTION( "contained light is not exposed" ) {
         samples.resize( 1 );
@@ -7740,6 +7748,50 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
             bandit_mark_generation::light_exposure_band::contained;
         expected = "light_support";
     }
+    SECTION( "bandits, cannibals and Mi-go share the same overmap signal limits" ) {
+        const auto ground = position + tripoint( 0, 0, -1 );
+        here.ter_set( here.get_bub( ground ), ter_str_id( "t_floor" ) );
+        body->setpos( here, here.get_bub( ground ) );
+        here.build_map_cache( 0 );
+        overmap_buffer.ter_set( source_omt, oter_str_id( "forest_thick" ) );
+        const int cost = static_cast<int>( overmap_buffer.ter( source_omt )->get_see_cost() );
+        REQUIRE( cost > 1 );
+        samples.resize( 1 );
+        auto &packet = samples.front();
+        packet.smoke_observable_ms = source;
+        packet.range_cap_omt = cost;
+        packet.range_cap_ms = cost * 2 * SEEX;
+        SECTION( "smoke at the terrain limit remains visible" ) {}
+        SECTION( "one map square below the terrain limit blocks smoke" ) {
+            --packet.range_cap_ms;
+            expected = "detection_refused";
+        }
+        SECTION( "light also pays for distance" ) {
+            packet.mark.kind = "light";
+            packet.smoke_observable_ms.reset();
+            packet.has_light_projection = true;
+            packet.light_projection.packet.exposure = bandit_mark_generation::light_exposure_band::exposed;
+            expected = "detection_refused";
+        }
+        for( const char *role : { "bandit", "cannibal_hunter" } ) {
+            CAPTURE( role );
+            auto resident = make_shared_fast<npc>();
+            resident->normalize();
+            resident->load_npc_template( npc_template_id( role ) );
+            resident->spawn_at_omt( anchor );
+            overmap_buffer.insert_npc( resident );
+            on_out_of_scope remove_resident( [&]() {
+                overmap_buffer.remove_npc( resident->getID() );
+            } );
+            bandit_live_world::site_record camp;
+            camp.anchor = anchor;
+            const auto reads = live_bandit_staffed_camp_signal_reads_for_test( samples, camp,
+                               resident->getID() );
+            REQUIRE( reads.size() == 1 );
+            CHECK( reads.front().rejected == ( expected != "received" ) );
+            CHECK( reads.front().line_of_sight == ( expected == "received" ) );
+        }
+    }
     SECTION( "actual overmap reach refusal" ) {
         samples.resize( 1 );
         samples[0].range_cap_omt = 1;
@@ -7748,7 +7800,7 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
         overmap_buffer.ter_set( tripoint_abs_omt( source_omt.xy(), 1 ), oter_str_id( "forest_thick" ) );
         expected = "detection_refused";
     }
-    SECTION( "unknown existing corridor is not a ray failure" ) {
+    SECTION( "unknown overmap terrain blocks scanner reception" ) {
         overmap_buffer.ter_set( tripoint_abs_omt( source_omt.xy(), 1 ), oter_str_id::NULL_ID() );
         expected = "unknown_corridor";
     }
@@ -7901,13 +7953,10 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
             CHECK( measured.received == 0 );
         }
         if( kind == "attempt" && record.get_string( "outcome" ) == expected ) {
-            if( expected == "exit_ray_refused" ) { CHECK( record.get_int( "ray_visible" ) == 0 ); }
             if( expected == "detection_refused" ) {
                 CHECK( record.get_int( "detect_visible" ) == 0 );
-                CHECK_FALSE( record.has_member( "ray_visible" ) );
             }
             if( expected == "source_inside" || expected == "unknown_corridor" ) {
-                CHECK_FALSE( record.has_member( "ray_visible" ) );
                 CHECK_FALSE( record.has_member( "detect_visible" ) );
             }
         }
@@ -8001,8 +8050,8 @@ TEST_CASE( "receiver observation records only a genuine bounded native scan",
                 entry.allow_omitted_members();
                 if( entry.get_string( "kind" ) == "attempt" &&
                     entry.get_string( "outcome", "" ) == "received" ) {
-                    CHECK( entry.get_int( "ray_known" ) == 1 );
-                    CHECK( entry.get_int( "ray_visible" ) == 1 );
+                    CHECK( entry.get_int( "detect_visible" ) == 1 );
+                    CHECK_FALSE( entry.has_member( "ray_visible" ) );
                     received = true;
                 }
             }

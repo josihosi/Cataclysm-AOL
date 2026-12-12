@@ -133,6 +133,7 @@
 #include "options.h"
 #include "output.h"
 #include "overmap.h"
+#include "overmap_signal.h"
 #include "overmapbuffer.h"
 #include "pathfinding.h"
 #include "raid_decision_trace.h"
@@ -15736,92 +15737,18 @@ bool live_bandit_overmap_los_from( const tripoint_abs_omt &origin,
                sight_points, terrain_see_costs );
 }
 
-bool live_bandit_overmap_smoke_los_from( const tripoint_abs_omt &origin,
-        const live_bandit_signal_observation &smoke,
-        std::optional<tripoint_abs_ms> observer = std::nullopt )
+bool live_bandit_overmap_signal_visible( const live_bandit_signal_observation &signal,
+        const tripoint_abs_ms &observer )
 {
-    if( !live_light::within_range( smoke, observer.value_or(
-                                       project_to<coords::ms>( origin ) + point( SEEX, SEEY ) ) ) ) {
-        return false;
+    const auto read = live_light::read_overmap_signal( signal, observer,
+                      live_light::terrain_lookup::allow_generation );
+    const auto &route = read.path;
+    const auto &detection = read.detection;
+    if( !signal.has_light_projection || read.outside_exact_range ||
+        route.distance_omt > signal.range_cap_omt || signal.mark.kind == "smoke" ) {
+        return detection.visible;
     }
-    // Legacy abstract packets without a map-square emitter retain their
-    // existing exposed-source contract. Every current loaded packet supplies
-    // explicit support, including a truthful unavailable result.
-    if( smoke.source_ms && !smoke.smoke_observable_ms && !smoke.smoke_source_exposed_to_sky ) {
-        return false;
-    }
-    const tripoint_abs_omt visible_omt = smoke.smoke_observable_ms ?
-                                         project_to<coords::omt>( *smoke.smoke_observable_ms ) : smoke.source_omt;
-    if( visible_omt.z() == origin.z() ) {
-        if( smoke.range_cap_ms < 0 ) {
-            return live_bandit_overmap_los_from( origin, visible_omt, smoke.range_cap_omt );
-        }
-        const point_rel_omt offset = visible_omt.xy() - origin.xy();
-        if( smoke.range_cap_omt < 0 || offset.x() < -smoke.range_cap_omt ||
-            offset.x() > smoke.range_cap_omt || offset.y() < -smoke.range_cap_omt ||
-            offset.y() > smoke.range_cap_omt ) {
-            return false;
-        }
-    }
-    // An open-air plume can be viewed across levels in either direction.
-    // The generic terrain/actor LOS remains same-level; this smoke ray still
-    // pays every intervening terrain cost.
-    if( ( visible_omt.z() != origin.z() && !smoke.smoke_observable_ms &&
-          !smoke.smoke_source_exposed_to_sky ) ||
-        smoke.range_cap_omt <= 0 ||
-        ( visible_omt.z() != origin.z() &&
-          rl_dist( origin.xy(), smoke.source_omt.xy() ) > smoke.range_cap_omt ) ) {
-        return false;
-    }
-    std::vector<int> terrain_see_costs;
-    for( const tripoint_abs_omt &omt : line_to( origin, visible_omt ) ) {
-        terrain_see_costs.push_back(
-            static_cast<int>( overmap_buffer.ter( omt )->get_see_cost() ) );
-    }
-    return bandit_live_world::structural_observer_route_is_visible(
-               smoke.range_cap_omt, terrain_see_costs ) &&
-           physical_light::within_exact_budget( smoke.range_cap_ms, 0, terrain_see_costs );
-}
-
-bool live_bandit_overmap_light_los_from( const tripoint_abs_omt &origin,
-        const live_bandit_signal_observation &signal,
-        std::optional<tripoint_abs_ms> observer = std::nullopt )
-{
-    if( !signal.has_light_projection ||
-        !live_light::within_range( signal, observer.value_or(
-                                       project_to<coords::ms>( origin ) + point( SEEX, SEEY ) ) ) ) {
-        return false;
-    }
-    const bandit_mark_generation::light_packet &packet = signal.light_projection.packet;
-    const point_rel_omt offset = signal.source_omt.xy() - origin.xy();
-    const int brightness_range = signal.range_cap_omt;
-    if( brightness_range <= 0 || offset.x() < -brightness_range ||
-        offset.x() > brightness_range || offset.y() < -brightness_range ||
-        offset.y() > brightness_range ) {
-        return false;
-    }
-    std::vector<int> terrain_see_costs;
-    // This reads static overmap terrain only.  It intentionally does not call
-    // map::build_seen_cache or share an NPC/avatar recognition cache.
-    for( const tripoint_abs_omt &omt : line_to( origin, signal.source_omt ) ) {
-        terrain_see_costs.push_back( static_cast<int>( overmap_buffer.ter( omt )->get_see_cost() ) );
-    }
-    physical_light::route route;
-    route.distance_omt = rl_dist( origin, signal.source_omt );
-    route.vertical_offset = signal.source_omt.z() - origin.z();
-    route.source_exposed = packet.exposure != bandit_mark_generation::light_exposure_band::contained;
-    // A source that already escaped through a local aperture can be seen
-    // across levels.  A sealed upper floor cannot manufacture this flag.
-    route.vertical_sightline = route.vertical_offset == 0 || route.source_exposed;
-    route.brightness_range_omt = brightness_range;
-    route.brightness_range_ms = signal.range_cap_ms;
-    if( signal.source_ms ) {
-        const tripoint_abs_ms observer_pos = observer.value_or(
-                project_to<coords::ms>( origin ) + point( SEEX, SEEY ) );
-        route.distance_ms = rl_dist( signal.source_ms->xy(), observer_pos.xy() );
-    }
-    route.terrain_see_costs = std::move( terrain_see_costs );
-    const physical_light::detection detection = physical_light::detect( route );
+    const auto origin = project_to<coords::omt>( observer );
     DebugLog( D_INFO, DC_ALL ) << "bandit_live_world light_los"
                                << " origin=" << origin
                                << " source=" << signal.source_omt
@@ -17148,10 +17075,8 @@ std::vector<bandit_live_world::structural_signal_read> live_bandit_structural_si
                 refuse_candidate( "smoke_support_unavailable" );
             }
         } else {
-            line_of_sight = light_signal ?
-                            ( signal.source_omt == request.current_omt ||
-                              live_bandit_overmap_light_los_from( request.current_omt, signal, scout_position ) ) :
-                            live_bandit_overmap_smoke_los_from( request.current_omt, signal, scout_position );
+            line_of_sight = ( light_signal && signal.source_omt == request.current_omt ) ||
+                            live_bandit_overmap_signal_visible( signal, scout_position );
         }
         if( site_watch && line_of_sight ) {
             const auto watch_eye = project_to<coords::ms>( outing.selected_watch_omt ) + point( SEEX, SEEY );
@@ -17411,18 +17336,11 @@ std::vector<bandit_live_world::structural_signal_read> live_bandit_staffed_camp_
             continue;
         }
         const auto found = std::find_if( signals.begin(), signals.end(),
-                                         [&request, &signal_distance, observer,
-        select_smoke]( const live_bandit_signal_observation & signal ) {
+                                         [observer, select_smoke]( const live_bandit_signal_observation & signal ) {
             const bool smoke = signal.mark.kind == "smoke";
             const bool light = signal.mark.kind == "light" || signal.mark.kind == "searchlight";
-            const bool line_of_sight = light ?
-                                       live_bandit_overmap_light_los_from( request.camp_omt, signal, observer->pos_abs() ) :
-                                       live_bandit_overmap_smoke_los_from( request.camp_omt, signal, observer->pos_abs() );
-            return ( select_smoke ? smoke : light ) &&
-                   live_light::within_range( signal, observer->pos_abs() ) && signal.range_cap_omt >= 1 &&
-                   signal.range_cap_omt <= 40 &&
-                   signal_distance( signal ) <= signal.range_cap_omt &&
-                   line_of_sight;
+            return ( select_smoke ? smoke : light ) && signal.range_cap_omt <= 40 &&
+                   live_bandit_overmap_signal_visible( signal, observer->pos_abs() );
         } );
         if( found == signals.end() ) {
             const auto blocked = std::find_if( signals.begin(), signals.end(),
@@ -17483,11 +17401,7 @@ std::vector<bandit_live_world::structural_signal_read> live_bandit_staffed_camp_
                     read.range_cap_omt = out_of_range->range_cap_omt;
                     read.strength = std::clamp( out_of_range->mark.strength, 1, 6 );
                     read.observer_sight_points = sight_points;
-                    read.line_of_sight = light ?
-                                         live_bandit_overmap_light_los_from( request.camp_omt,
-                                             *out_of_range, observer->pos_abs() ) :
-                                         live_bandit_overmap_smoke_los_from( request.camp_omt,
-                                             *out_of_range, observer->pos_abs() );
+                    read.line_of_sight = live_bandit_overmap_signal_visible( *out_of_range, observer->pos_abs() );
                     read.rejected = true;
                     read.rejection_reason = "out_of_range";
                     read.summary = out_of_range->weather_summary;

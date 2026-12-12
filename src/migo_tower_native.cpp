@@ -37,9 +37,9 @@
 #include "npc.h"
 #include "omdata.h"
 #include "overmap.h"
+#include "overmap_signal.h"
 #include "overmapbuffer.h"
 #include "pathfinding.h"
-#include "physical_light.h"
 #include "scout_observation.h"
 
 namespace migo_tower
@@ -668,7 +668,7 @@ bool inside( const migo_population::site_geometry &geometry, const tripoint_abs_
 
 monster *home_body( const migo_population::site_record &site,
                     const migo_population::site_geometry &geometry,
-                    const migo_population::member_record &member, bool require_upper,
+                    const migo_population::member_record &member,
                     observation_entry *observation = nullptr )
 {
     const auto rejected = [&]( bool failed, const char *predicate ) {
@@ -734,7 +734,6 @@ monster *home_body( const migo_population::site_record &site,
     };
     if( rejected( !found, "missing_body" ) || rejected( found->is_dead(), "dead_body" ) ||
         rejected( !found->can_see(), "cannot_see" ) || rejected( found->friendly != 0, "friendly" ) ||
-        rejected( require_upper && position().z() < 1, "not_upper" ) ||
         rejected( !inside( geometry, position() ), "outside" ) ||
         rejected( found->has_effect( efftype_id( "narcosis" ) ), "narcosis" ) ||
         rejected( found->has_effect( efftype_id( "stunned" ) ), "stunned" ) ||
@@ -753,7 +752,7 @@ void assess_response( site_state &state, const migo_population::site_record &pop
     std::vector<candidate> available;
     std::vector<tripoint_abs_ms> member_positions;
     for( const auto &member : population.members ) {
-        if( const monster *body = home_body( population, geometry, member, false ) ) {
+        if( const monster *body = home_body( population, geometry, member ) ) {
             available.push_back( {member.token.member_id, body->type->id.str(), own_capability( *body )} );
             member_positions.push_back( body->pos_abs() );
         }
@@ -829,89 +828,41 @@ void assess_response( site_state &state, const migo_population::site_record &pop
     }
 }
 
-bool receives( const monster &observer, const migo_population::site_geometry &geometry,
-               const live_bandit_signal_observation &sample, scout_observation::site_reader &reader,
+// A resident can use the site's scanner from any floor. Occupant recognition
+// still requires direct sight, independently of this overmap signal.
+bool receives( const monster &observer, const live_bandit_signal_observation &sample,
                observation_entry *observation = nullptr )
 {
     const auto origin = observer.pos_abs();
-    if( !live_light::within_range( sample, origin ) ) {
-        if( observation ) {
-            observation->finish( "outside_exact_range" );
-        }
+    const auto read = live_light::read_overmap_signal( sample, origin,
+                      live_light::terrain_lookup::existing_only );
+    if( !observation ) {
+        return read.detection.visible;
+    }
+    if( read.outside_exact_range ) {
+        observation->finish( "outside_exact_range" );
         return false;
     }
-    // An absent exact source remains absent in the record. The OMT centre is
-    // only a bearing hypothesis for an uncertain signal, never actor knowledge.
+    // A missing exact source stays absent. The centre is only a diagnostic bearing.
     const tripoint_abs_ms bearing = sample.smoke_observable_ms.value_or(
                                         sample.source_ms.value_or( project_to<coords::ms>( sample.source_omt ) + point( 12, 12 ) ) );
-    if( observation ) {
-        observation->point( "origin_x", "origin_y", "origin_z", origin );
-        observation->point( "bearing_x", "bearing_y", "bearing_z", bearing );
-    }
-    physical_light::route route;
-    route.distance_omt = rl_dist( project_to<coords::omt>( origin ).xy(), sample.source_omt.xy() );
-    route.vertical_offset = bearing.z() - origin.z();
-    route.brightness_range_omt = sample.range_cap_omt;
-    route.brightness_range_ms = sample.range_cap_ms;
-    if( sample.source_ms ) {
-        route.distance_ms = rl_dist( origin.xy(), sample.source_ms->xy() );
-    }
-    route.source_exposed = true; // valid_sample checked this packet's actual support.
-    route.vertical_sightline = true;
-    for( const auto &p : line_to( project_to<coords::omt>( origin ),
-                                  project_to<coords::omt>( bearing ) ) ) {
-        const oter_id &terrain = overmap_buffer.ter_existing( p );
-        if( terrain == oter_str_id::NULL_ID().id() ) {
-            if( observation ) {
-                observation->number( "unknown_omt_x", p.x() );
-                observation->number( "unknown_omt_y", p.y() );
-                observation->number( "unknown_omt_z", p.z() );
-                observation->finish( "unknown_corridor" );
-            }
-            return false;
-        }
-        route.terrain_see_costs.push_back( static_cast<int>( terrain->get_see_cost() ) );
-    }
-    const auto detection = physical_light::detect( route );
-    if( observation ) {
-        observation->number( "distance_omt", route.distance_omt );
-        observation->number( "vertical_offset", route.vertical_offset );
-        observation->number( "range", route.brightness_range_omt );
-        observation->number( "detect_visible", detection.visible );
-        observation->number( "remaining_brightness", detection.remaining_brightness );
-    }
-    if( !detection.visible ) {
-        if( observation ) {
-            observation->finish( "detection_refused" );
-        }
+    observation->point( "origin_x", "origin_y", "origin_z", origin );
+    observation->point( "bearing_x", "bearing_y", "bearing_z", bearing );
+    if( read.unknown_terrain ) {
+        observation->number( "unknown_omt_x", read.unknown_terrain->x() );
+        observation->number( "unknown_omt_y", read.unknown_terrain->y() );
+        observation->number( "unknown_omt_z", read.unknown_terrain->z() );
+        observation->finish( "unknown_corridor" );
         return false;
     }
-    // A distant packet cannot let an observer see through its own tower wall.
-    // Trace the actual local exit, then let the common source-reach primitive
-    // account for the distant overmap corridor. No unseen occupants are read.
-    const auto delta = bearing - origin;
-    const int length = std::max( { std::abs( delta.x() ), std::abs( delta.y() ),
-                                   std::abs( delta.z() ) } );
-    tripoint_abs_ms exit = origin;
-    for( int i = 1; i <= std::min( length, 2 * SEEX + 2 * SEEY ); ++i ) {
-        const auto point = origin + tripoint_rel_ms(
-                               static_cast<int>( std::lround( static_cast<double>( delta.x() ) * i / length ) ),
-                               static_cast<int>( std::lround( static_cast<double>( delta.y() ) * i / length ) ),
-                               static_cast<int>( std::lround( static_cast<double>( delta.z() ) * i / length ) ) );
-        if( !inside( geometry, point ) ) {
-            break;
-        }
-        exit = point;
-    }
-    const auto ray = reader.read_ray( origin, exit );
-    if( observation ) {
-        observation->point( "exit_x", "exit_y", "exit_z", exit );
-        observation->number( "ray_known", ray.known );
-        observation->number( "ray_visible", ray.visible );
-        observation->text( "ray_reason", ray.reason );
-        observation->finish( ray.visible ? "received" : "exit_ray_refused" );
-    }
-    return ray.visible;
+    const auto &detection = read.detection;
+    observation->number( "distance_omt", read.path.distance_omt );
+    observation->number( "vertical_offset", read.path.vertical_offset );
+    observation->number( "range", read.path.brightness_range_omt );
+    observation->number( "detect_visible", detection.visible );
+    observation->number( "remaining_brightness", detection.remaining_brightness );
+    observation->finish( detection.visible ? "received" : "detection_refused" );
+    return detection.visible;
 }
 } // namespace
 
@@ -1102,7 +1053,7 @@ receiver_result receive_signals( const std::vector<live_bandit_signal_observatio
                 member_entry->number( "member_hp", member.hp );
                 member_entry->epoch( "member_epoch", member.token.epoch );
             }
-            monster *observer = home_body( *population, *geometry, member, true,
+            monster *observer = home_body( *population, *geometry, member,
                                            member_entry ? &*member_entry : nullptr );
             if( member_entry ) {
                 member_entry->finish( observer ? "eligible" : "body_refused" );
@@ -1134,7 +1085,7 @@ receiver_result receive_signals( const std::vector<live_bandit_signal_observatio
                     }
                     continue;
                 }
-                if( !receives( *observer, *geometry, sample, reader, attempt ? &*attempt : nullptr ) ) {
+                if( !receives( *observer, sample, attempt ? &*attempt : nullptr ) ) {
                     continue;
                 }
                 site->signal = signal_record{ sample.sample_id, sample.mark.kind, sample.source_omt,
@@ -1604,10 +1555,10 @@ bool begin_response( const std::string &id, int now_turn )
     const auto geometry = migo_population::geometry_at( site->anchor );
     const auto *observer_record = population->find( site->signal->observer_member );
     monster *observer = geometry && observer_record ?
-                        home_body( *population, *geometry, *observer_record, !radio ) : nullptr;
+                        home_body( *population, *geometry, *observer_record ) : nullptr;
     if( radio && geometry && !observer ) {
         for( const auto &member : population->members ) {
-            observer = home_body( *population, *geometry, member, false );
+            observer = home_body( *population, *geometry, member );
             if( observer ) {
                 site->signal->observer_member = member.token.member_id;
                 site->signal->observer_position = observer->pos_abs();
@@ -1641,7 +1592,7 @@ bool begin_response( const std::string &id, int now_turn )
     operation.advance( now_turn, 0 );
     for( const auto &member_id : site->decision.members ) {
         const auto *member = population->find( member_id );
-        monster *body = member ? home_body( *population, *geometry, *member, false ) : nullptr;
+        monster *body = member ? home_body( *population, *geometry, *member ) : nullptr;
         if( !body || ( body->migo_intent() && body->migo_intent()->active() ) ||
             !capable( own_capability( *body ) ) ) {
             return false;
@@ -1694,7 +1645,7 @@ bool begin_response( const std::string &id, int now_turn )
     // previous operation/home/rally ownership.
     auto reserved_population = *population;
     const auto leases = reserved_population.reserve_exact( selected, [&]( const auto &member ) {
-        const monster *body = home_body( *population, *geometry, member, false );
+        const monster *body = home_body( *population, *geometry, member );
         return body && !( body->migo_intent() && body->migo_intent()->active() ) &&
                capable( own_capability( *body ) );
     }, site->decision.required_home_reserve );
