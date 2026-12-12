@@ -1677,10 +1677,8 @@ std::optional<int> firestarter_actor::use( Character *p, item_location &it,
     // skill gains are handled by the activity, but stored here in the index field
     const int potential_skill_gain = moves_modifier * ( std::min( 10.0, moves_cost_fast / 100.0 ) + 2 );
 
-    // find item location of firestarter item
-
-    p->assign_activity( fire_start_activity_actor( here->get_abs( pos ),
-                        item_location::form_loc( p, here, pos, *it ),
+    // The chosen tool may be on a different tile from the fire.
+    p->assign_activity( fire_start_activity_actor( here->get_abs( pos ), it,
                         potential_skill_gain, moves ) );
     // charges to use are handled by the activity
     return 0;

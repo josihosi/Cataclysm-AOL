@@ -12,11 +12,14 @@
 #include "iexamine.h"
 #include "imgui/imgui.h"
 #include "input_context.h"
+#include "item.h"
+#include "item_location.h"
 #include "json.h"
 #include "json_loader.h"
 #include "map.h"
 #include "map_helpers.h"
 #include "map_helpers_tests.h"
+#include "player_activity.h"
 #include "player_helpers.h"
 #include "semantic_surface.h"
 #include "type_id.h"
@@ -61,13 +64,13 @@ struct fireplace_menu_observation {
 };
 
 fireplace_menu_observation examine_brazier_menu( avatar &you, const tripoint_bub_ms &brazier,
-        const bool choose_extinguish )
+        const std::string &selection = "" )
 {
     scoped_imgui_context imgui;
     semantic_surface_manager manager( "brazier-examine-test" );
     semantic_surface_manager_session session( manager );
     fireplace_menu_observation result;
-    manager.set_descriptor_observer( [&manager, &result, choose_extinguish](
+    manager.set_descriptor_observer( [&manager, &result, &selection](
     const semantic_surface_descriptor & descriptor ) {
         if( descriptor.kind != "menu" || descriptor.payload.find( "text" ) == descriptor.payload.end() ||
             descriptor.payload.at( "text" ) != "Select an action" ) {
@@ -84,8 +87,12 @@ fireplace_menu_observation examine_brazier_menu( avatar &you, const tripoint_bub
             return;
         }
         const semantic_action_descriptor *choice = nullptr;
-        if( choose_extinguish && result.extinguish_enabled ) {
-            choice = &*extinguish;
+        const auto requested = std::find_if( result.actions.begin(), result.actions.end(),
+        [&selection]( const semantic_action_descriptor & action ) {
+            return action.id == "menu.choose" && action.enabled && action.label == selection;
+        } );
+        if( requested != result.actions.end() ) {
+            choice = &*requested;
         } else {
             const auto cancel = std::find_if( descriptor.valid_actions.begin(),
             descriptor.valid_actions.end(), []( const semantic_action_descriptor & action ) {
@@ -153,21 +160,21 @@ TEST_CASE( "brazier semantic Examine uses the native fire menu and state",
     SECTION( "lit brazier with a bash-capable item offers and completes extinguishing" ) {
         you.i_add( item( itype_id( "screwdriver" ) ), false );
         REQUIRE( here.add_field( brazier, fd_fire, 1 ) );
-        const fireplace_menu_observation menu = examine_brazier_menu( you, brazier, true );
+        const fireplace_menu_observation menu = examine_brazier_menu( you, brazier, "Extinguish fire" );
         CHECK( menu.extinguish_advertised );
         CHECK( menu.extinguish_enabled );
         CHECK_FALSE( here.has_field_at( brazier, fd_fire ) );
     }
 
     SECTION( "unlit brazier has no extinguish choice" ) {
-        const fireplace_menu_observation menu = examine_brazier_menu( you, brazier, false );
+        const fireplace_menu_observation menu = examine_brazier_menu( you, brazier );
         CHECK_FALSE( menu.extinguish_advertised );
         CHECK_FALSE( here.has_field_at( brazier, fd_fire ) );
     }
 
     SECTION( "lit brazier without a bash-capable item disables extinguishing" ) {
         REQUIRE( here.add_field( brazier, fd_fire, 1 ) );
-        const fireplace_menu_observation menu = examine_brazier_menu( you, brazier, false );
+        const fireplace_menu_observation menu = examine_brazier_menu( you, brazier );
         const auto disabled = std::find_if( menu.actions.begin(), menu.actions.end(),
         []( const semantic_action_descriptor & action ) {
             return action.id == "menu.choose" && action.label == "Extinguish fire (bashing item required)";
@@ -176,6 +183,60 @@ TEST_CASE( "brazier semantic Examine uses the native fire menu and state",
         CHECK_FALSE( disabled->enabled );
         CHECK( here.has_field_at( brazier, fd_fire ) );
     }
+}
+
+TEST_CASE( "brazier Examine lights the fire with an available lighter",
+           "[semantic_surface][harness][brazier][firestarter]" )
+{
+    clear_avatar();
+    clear_map();
+    avatar &you = get_avatar();
+    map &here = get_map();
+    const tripoint_bub_ms brazier = you.pos_bub( here ) + tripoint::east;
+    here.furn_set( brazier, furn_id( "f_brazier" ) );
+    here.add_item_or_charges( brazier, item( itype_id( "2x4" ) ) );
+    REQUIRE( here.is_flammable( brazier ) );
+    REQUIRE_FALSE( here.has_field_at( brazier, fd_fire ) );
+
+    const itype_id lighter( "lighter" );
+    item *source = nullptr;
+    SECTION( "a lighter in a pocket alongside an empty one" ) {
+        REQUIRE( you.wear_item( item( itype_id( "jeans" ) ), false ) );
+        you.i_add( tool_with_ammo( lighter, 0 ) );
+        item_location loc = you.i_add( tool_with_ammo( lighter, 5 ) );
+        REQUIRE( loc.has_parent() );
+        source = &*loc;
+    }
+    SECTION( "a lighter on a nearby tile" ) {
+        source = &here.add_item_or_charges( you.pos_bub( here ) + tripoint::west,
+                                            tool_with_ammo( lighter, 5 ) );
+    }
+    SECTION( "an empty carried lighter and a full one in the brazier cannot light it" ) {
+        REQUIRE( you.wear_item( item( itype_id( "jeans" ) ), false ) );
+        item_location empty = you.i_add( tool_with_ammo( lighter, 0 ) );
+        REQUIRE( empty->ammo_remaining() == 0 );
+        here.add_item_or_charges( brazier, tool_with_ammo( lighter, 5 ) );
+    }
+
+    const fireplace_menu_observation menu = examine_brazier_menu( you, brazier, "Start a fire" );
+    const auto light = std::find_if( menu.actions.begin(), menu.actions.end(),
+    []( const semantic_action_descriptor & action ) {
+        return action.id == "menu.choose" && action.label.find( "Start a fire" ) == 0;
+    } );
+    REQUIRE( light != menu.actions.end() );
+    REQUIRE( light->enabled == ( source != nullptr ) );
+    if( !source ) {
+        CHECK( you.activity.is_null() );
+        CHECK_FALSE( here.has_field_at( brazier, fd_fire ) );
+        return;
+    }
+    for( int turns = 0; !you.activity.is_null() && turns < 1000; ++turns ) {
+        you.set_moves( you.get_speed() );
+        you.activity.do_turn( you );
+    }
+    REQUIRE( you.activity.is_null() );
+    CHECK( here.has_field_at( brazier, fd_fire ) );
+    CHECK( source->ammo_remaining() == 4 );
 }
 
 TEST_CASE( "native Examine direction selection cannot reach a non-adjacent brazier",
