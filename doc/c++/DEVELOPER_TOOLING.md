@@ -142,9 +142,10 @@ Routine dev pushes do not launch the large general/Windows matrices or
 duplicate the local lint jobs. The full matrices remain available for manual
 diagnosis; contributor PR checks and the security schedule stay in place.
 For a release, use the existing Experimental Release workflow with the full
-commit SHA and target `dev` for an **artifact-only rehearsal**, then smoke-test
-its Windows, Linux, and macOS artifacts. This workflow remains separate from
-local checks, branch mirroring, and publishing.
+commit SHA on `master`. Manually dispatch the workflow from `master` with
+`target_branch=master` and `rehearsal_sha` set to that SHA. Smoke-test the
+Windows, Linux, and macOS artifacts before publishing. Pushing to `dev` updates
+the mirror. Neither a `dev` nor a `master` push starts the rehearsal.
 
 For just the changed-source checks without the test fixtures:
 

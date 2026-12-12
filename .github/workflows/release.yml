@@ -42,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: Branch to build and release
+        description: Build master artifacts only or publish a port prerelease
         required: true
         type: choice
         options:
@@ -50,9 +50,10 @@ on:
           - port/cdda-0.H
           - port/cdda-0.I
           - port/ctlg-master
-          - dev
+          - master
+        default: master
       rehearsal_sha:
-        description: Full immutable commit SHA for artifact-only dev rehearsal (leave empty for port releases)
+        description: Full immutable commit SHA for artifact-only master rehearsal (leave empty for port releases)
         required: false
         default: ""
         type: string
@@ -98,19 +99,19 @@ jobs:
         run: |
           set -eu
           branch="${TARGET_REF}"
-          if [ "$branch" = dev ]; then
+          if [ "$branch" = master ]; then
             if [ "$EVENT_NAME" != workflow_dispatch ] || ! [[ "$REHEARSAL_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-              echo 'dev rehearsal requires a full lowercase commit SHA on manual dispatch' >&2
+              echo 'master rehearsal requires a full lowercase commit SHA on manual dispatch' >&2
               exit 1
             fi
           elif [ -n "$REHEARSAL_SHA" ]; then
-            echo 'rehearsal_sha is only valid for dev; refusing port release' >&2
+            echo 'rehearsal_sha is only valid for master; refusing port release' >&2
             exit 1
           fi
           case "$branch" in
-            dev)
-              branch_display="dev artifact rehearsal"
-              branch_key="dev-rehearsal"
+            master)
+              branch_display="master artifact rehearsal"
+              branch_key="master-rehearsal"
               source_tar="cataclysmdda-0.J.tar.gz"
               source_zip="cataclysmdda-0.J.zip"
               use_sdl3="true"
@@ -187,7 +188,7 @@ jobs:
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || (steps.metadata.outputs.target_ref == 'dev' && github.event.inputs.rehearsal_sha) || steps.metadata.outputs.target_ref }}
+          ref: ${{ github.event_name == 'push' && github.sha || (steps.metadata.outputs.target_ref == 'master' && github.event.inputs.rehearsal_sha) || steps.metadata.outputs.target_ref }}
           fetch-tags: true
           persist-credentials: false
 
@@ -200,15 +201,15 @@ jobs:
         run: |
           set -eu
           target_sha="$(git rev-parse HEAD)"
-          if [ "$TARGET_REF" = dev ]; then
+          if [ "$TARGET_REF" = master ]; then
             if [ "$target_sha" != "$REHEARSAL_SHA" ]; then
               echo "Resolved checkout does not match requested rehearsal SHA" >&2
               exit 1
             fi
-            comparison="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${REHEARSAL_SHA}...dev" --jq .status)"
+            comparison="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${REHEARSAL_SHA}...master" --jq .status)"
             case "$comparison" in
               ahead|identical) ;;
-              *) echo "Requested SHA is not on the dev history: $comparison" >&2; exit 1 ;;
+              *) echo "Requested SHA is not on the master history: $comparison" >&2; exit 1 ;;
             esac
           fi
           echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
@@ -664,7 +665,7 @@ jobs:
             Write-Host 'msbuild failed; retrying once after a short backoff in case vcpkg download flaked out.'
             Start-Sleep -Seconds 20
           }
-          if( '${{ needs.release.outputs.target_ref }}' -eq 'dev' ) {
+          if( '${{ needs.release.outputs.target_ref }}' -eq 'master' ) {
             .\build-scripts\windist.ps1
           } elseif( '${{ needs.release.outputs.use_sdl3 }}' -eq 'true' ) {
             .\build-scripts\windist.ps1 -SDL3
@@ -718,7 +719,7 @@ jobs:
         shell: bash
         run: |
           catalogue_args=()
-          if [ '${{ needs.release.outputs.target_ref }}' = dev ]; then
+          if [ '${{ needs.release.outputs.target_ref }}' = master ]; then
             catalogue_args=(--catalogue maintained)
           fi
           python tools/openclaw_harness/verify_release_asset.py \
@@ -737,7 +738,7 @@ jobs:
 
   publish:
     name: Publish verified prerelease
-    # A dev rehearsal is artifacts-only even if any other input is changed.
+    # A master rehearsal is artifacts-only even if any other input is changed.
     if: ${{ contains(fromJSON('["port/cdda-master", "port/cdda-0.H", "port/cdda-0.I", "port/ctlg-master"]'), needs.release.outputs.target_ref) && !github.event.inputs.rehearsal_sha }}
     needs:
       - release

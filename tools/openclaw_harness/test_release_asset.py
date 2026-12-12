@@ -48,9 +48,27 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertIn("Unexpected HTTP $status", workflow)
         self.assertIn('release_version="${commit_sha:0:11}"', workflow)
         self.assertIn('echo "CAOL_RELEASE_VERSION=$release_version" >> "$GITHUB_ENV"', workflow)
-        self.assertIn("if [ '${{ needs.release.outputs.target_ref }}' = dev ]; then", workflow)
+        self.assertIn("if [ '${{ needs.release.outputs.target_ref }}' = master ]; then", workflow)
         self.assertIn("catalogue_args=(--catalogue maintained)", workflow)
         self.assertIn('"${catalogue_args[@]}"', workflow)
+
+    def test_master_rehearsal_is_manual_and_cannot_publish(self) -> None:
+        workflows = REPO_ROOT / ".github" / "workflows"
+        workflow = (workflows / "release.yml").read_text(encoding="utf-8")
+        triggers, jobs = workflow.split("\njobs:", 1)
+        pushes, manual = triggers.split("  workflow_dispatch:", 1)
+        self.assertNotRegex(pushes, r"(?m)^\s*- (master|dev)\s*$")
+        self.assertIn("          - master\n        default: master", manual)
+        self.assertNotIn("          - dev\n", manual)
+        self.assertIn('if [ "$branch" = master ]; then', jobs)
+        self.assertIn('"$EVENT_NAME" != workflow_dispatch', jobs)
+        self.assertIn('"$target_sha" != "$REHEARSAL_SHA"', jobs)
+        self.assertIn("compare/${REHEARSAL_SHA}...master", jobs)
+        publish = jobs.split("\n  publish:", 1)[1].split("\n    needs:", 1)[0]
+        self.assertIn("!github.event.inputs.rehearsal_sha", publish)
+        self.assertNotIn('"master"', publish)
+        mirror = (workflows / "mirror-dev.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [dev]", mirror)
 
     def test_release_note_generator_fails_hard(self) -> None:
         script = (REPO_ROOT / "build-scripts" / "generate-release-notes.js").read_text(encoding="utf-8")
