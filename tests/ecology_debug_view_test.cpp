@@ -704,9 +704,10 @@ TEST_CASE( "ecology_view_reads_migo_leases_without_mutating_them",
     migo_tower::world_state towers;
     population.sites.emplace_back();
     auto &site = population.sites.back();
-    site.id = "tower-a";
+    site.tower = GENERATE( true, false );
+    CAPTURE( site.tower );
+    site.id = site.tower ? "tower-a" : "camp-a";
     site.anchor = tripoint_abs_omt( 10, 20, 0 );
-    site.tower = true;
     site.seed_committed = true;
     site.members.emplace_back();
     auto &member = site.members.back();
@@ -745,10 +746,17 @@ TEST_CASE( "ecology_view_reads_migo_leases_without_mutating_them",
     } );
     REQUIRE( dispatched != view.entities.end() );
     const std::string id = dispatched->id;
+    const auto home = std::find_if( view.entities.begin(), view.entities.end(), [&]( const auto &row ) {
+        return row.omt == site.anchor;
+    } );
+    REQUIRE( home != view.entities.end() );
+    const std::string home_id = home->id;
+    CHECK( home_id == ( site.tower ? "migo/tower/7:tower-a" : "migo/camp/6:camp-a" ) );
     CHECK( dispatched->omt == tripoint_abs_omt( 12, 20, 0 ) );
     request.selected_id = id;
     view = ecology_debug::query_bandit_ecology( humans, request );
     REQUIRE( view.selected );
+    CHECK( view.selected->source_camp_id == home_id );
     REQUIRE( tower.operation->sweep.pending() );
     CHECK( view.selected->target == project_to<coords::omt>( *tower.operation->sweep.pending() ) );
     CHECK( view.selected->signal_source == tower.operation->source.source_omt );
@@ -763,6 +771,7 @@ TEST_CASE( "ecology_view_reads_migo_leases_without_mutating_them",
     const auto reloaded = ecology_debug::query_bandit_ecology( humans, request );
     REQUIRE( reloaded.selected );
     CHECK( reloaded.selected->entity_id == id );
+    CHECK( reloaded.selected->source_camp_id == home_id );
     request.migo_population = &population;
     request.migo_towers = &towers;
     member.current_position = project_to<coords::ms>( tripoint_abs_omt( 13, 20, 0 ) );

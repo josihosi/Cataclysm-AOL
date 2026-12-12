@@ -583,11 +583,7 @@ view_snapshot query_bandit_ecology( const bandit_live_world::world_state &world,
     // members get stable markers because a dispatch can split across positions.
     if( request.filters.migos && request.migo_population ) {
         for( const migo_population::site_record &site : request.migo_population->sites ) {
-            if( !site.tower ) {
-                continue;
-            }
-            const migo_tower::site_state *tower = request.migo_towers ?
-                                                  request.migo_towers->find( site.id ) : nullptr;
+            const auto *home = request.migo_towers ? request.migo_towers->find( site.id ) : nullptr;
             auto retain_migo = [&]( mobile_entity_read row ) {
                 candidate_read candidate;
                 candidate.kind = row.kind;
@@ -601,13 +597,15 @@ view_snapshot query_bandit_ecology( const bandit_live_world::world_state &world,
                 }
             };
             const std::string site_key = std::to_string( site.id.size() ) + ":" + site.id;
+            const std::string home_id = ( site.tower ? "migo/tower/" : "migo/camp/" ) + site_key;
             if( request.filters.camps ) {
                 mobile_entity_read row;
-                row.id = "migo/tower/" + site_key;
+                row.id = home_id;
+                // Both homes share the existing M marker and observer category.
                 row.kind = entity_kind::migo_tower;
                 row.faction = entity_faction::migo;
                 row.omt = site.anchor;
-                row.state = tower && tower->operation && !tower->operation->resolved ?
+                row.state = home && home->operation && !home->operation->resolved ?
                             "operation active" : "no active operation";
                 row.population = site.living_count();
                 row.loaded = std::any_of( site.members.begin(), site.members.end(),
@@ -617,11 +615,11 @@ view_snapshot query_bandit_ecology( const bandit_live_world::world_state &world,
                 } );
                 retain_migo( std::move( row ) );
             }
-            if( !request.filters.dispatches || !tower || !tower->operation ||
-                tower->operation->resolved ) {
+            if( !request.filters.dispatches || !home || !home->operation ||
+                home->operation->resolved ) {
                 continue;
             }
-            const migo_tower::operation_record &operation = *tower->operation;
+            const migo_tower::operation_record &operation = *home->operation;
             for( const migo_tower::operation_member &participant : operation.members ) {
                 const migo_population::member_record *member = site.find( participant.member_id );
                 if( participant.settled || participant.returned || !member || member->hp <= 0 ||
@@ -635,7 +633,7 @@ view_snapshot query_bandit_ecology( const bandit_live_world::world_state &world,
                 row.id = "migo/dispatch/" + site_key + "/" +
                          std::to_string( operation.generation ) + "/" +
                          std::to_string( participant.member_id.size() ) + ":" + participant.member_id;
-                row.source_id = "migo/tower/" + site_key;
+                row.source_id = home_id;
                 row.kind = entity_kind::migo_dispatch;
                 row.faction = entity_faction::migo;
                 row.omt = project_to<coords::omt>( *member->current_position );

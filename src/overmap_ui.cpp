@@ -1299,7 +1299,7 @@ void overmap_sidebar::draw_ecology()
         draw_sidebar_text( _( "b bandit dispatch" ), c_yellow );
         draw_sidebar_text( _( "c cannibal dispatch" ), c_pink );
         draw_sidebar_text( _( "? dispatch checkpoint/destination; current position unknown" ), c_yellow );
-        draw_sidebar_text( _( "M Mi-go tower" ), c_magenta );
+        draw_sidebar_text( _( "M Mi-go tower or camp" ), c_magenta );
         draw_sidebar_text( _( "m Mi-go dispatch member" ), c_pink );
         print_hint( "ECOLOGY_FILTER", c_light_blue );
         print_hint( "ECOLOGY_FACTION_FILTER", c_light_blue );
@@ -1335,7 +1335,8 @@ void overmap_sidebar::draw_ecology()
     draw_sidebar_text( string_format( "%s  %s", selected_marker->alias, selected_marker->id ),
                        c_white );
     draw_sidebar_text( string_format( _( "%s / %s / %s" ),
-                                      ecology_debug::to_string( selected_marker->kind ),
+                                      selected_marker->kind == ecology_debug::entity_kind::migo_tower ?
+                                      _( "Mi-go site" ) : ecology_debug::to_string( selected_marker->kind ),
                                       selected_marker->owner,
                                       selected_marker->loaded ? _( "loaded" ) : _( "unloaded" ) ),
                        c_light_gray );

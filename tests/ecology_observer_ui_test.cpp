@@ -367,8 +367,9 @@ TEST_CASE( "ecology overmap facts follow gated canonical migo projection",
     migo_tower::world_state towers;
     population.sites.emplace_back();
     auto &site = population.sites.back();
-    site.id = "ui-tower";
-    site.tower = true;
+    site.tower = GENERATE( true, false );
+    CAPTURE( site.tower );
+    site.id = site.tower ? "ui-tower" : "ui-camp";
     site.anchor = tripoint_abs_omt( 12, 15, 0 );
     site.members.emplace_back();
     auto &member = site.members.back();
@@ -393,6 +394,11 @@ TEST_CASE( "ecology overmap facts follow gated canonical migo projection",
     request.migo_towers = &towers;
     auto view = ecology_debug::query_bandit_ecology( humans, request );
     REQUIRE( view.entities.size() == 2 );
+    const auto home = std::find_if( view.entities.begin(), view.entities.end(), [&]( const auto &row ) {
+        return row.omt == site.anchor;
+    } );
+    REQUIRE( home != view.entities.end() );
+    CHECK( overmap_ui::ecology_marker_display( home->kind ).first == "M" );
     const auto dispatch = std::find_if( view.entities.begin(),
     view.entities.end(), []( const auto & row ) {
         return row.kind == ecology_debug::entity_kind::migo_dispatch;
