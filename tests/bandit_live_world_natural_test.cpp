@@ -68,6 +68,7 @@
 #include "semantic_surface.h"
 #include "sounds.h"
 #include "talker.h"
+#include "units.h"
 #include "vehicle.h"
 #include "vpart_position.h"
 #include "weather.h"
@@ -3104,6 +3105,7 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
     }
 #endif
 
+    restore_on_out_of_scope restore_temperature( get_weather().forced_temperature );
     if( split ) {
         REQUIRE( radio_meeting::recruit_bandit_under_cover( player, *speaker ) );
         radio_meeting::note_bandit_conversation_closed( player, *speaker );
@@ -3133,6 +3135,9 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
             // The first lookout can trigger the demand while the other is still
             // walking to the temporary guard post beside the speaker.
             REQUIRE( second->get_guard_post() );
+            // Later turns recompute body temperature. Keep the route test
+            // independent of the lookout's clothing and need for shelter.
+            get_weather().forced_temperature = units::from_celsius( 21 );
             second->set_all_parts_temp_conv( BODYTEMP_NORM );
             second->set_all_parts_temp_cur( BODYTEMP_NORM );
             run_npc_turn( *second );
