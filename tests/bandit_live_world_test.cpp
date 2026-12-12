@@ -91834,3 +91834,9 @@ TEST_CASE( "fresh returned bandit signal renews only its settled zero claim",
             reads ).scheduler_replay_suppressed );
     CHECK( serialize_world( world ) == committed );
 }
+
+#include "bubble_edge.inc"
+
+#include "bubble_long.inc"
+
+#include "bubble_interrupt.inc"

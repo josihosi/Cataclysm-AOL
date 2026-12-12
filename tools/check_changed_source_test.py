@@ -141,14 +141,24 @@ class ChangedSourceEntryPointTest(unittest.TestCase):
             tracked.write_text("value = 1\n", encoding="utf-8")
             unusual.write_text("value = 1\n", encoding="utf-8")
 
+            # CI can inherit these from a parent checkout or a Git hook.
+            # Even git init would then change that repository's configuration.
+            def isolated_env(env=None):
+                child = dict(os.environ if env is None else env)
+                for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+                    child.pop(key, None)
+                return child
+
             def git(*args):
                 result = subprocess.run(
                     ["git"] + list(args), cwd=str(root), stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, text=True,
+                    stderr=subprocess.STDOUT, text=True, env=isolated_env(),
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)
 
             git("init", "-q")
+            self.assertTrue((root / ".git").is_dir())
             git("config", "user.name", "Lint Test")
             git("config", "user.email", "lint-test@example.invalid")
             git("add", "--", "tools")
@@ -161,7 +171,7 @@ class ChangedSourceEntryPointTest(unittest.TestCase):
 
             def local_git(command, cwd=lint.ROOT, env=None, text=True):
                 return subprocess.run(
-                    command, cwd=str(root), env=env, text=text,
+                    command, cwd=str(root), env=isolated_env(env), text=text,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 )
 

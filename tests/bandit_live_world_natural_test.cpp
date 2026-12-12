@@ -4960,3 +4960,5 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
     CHECK( demands == 1 );
 }
 #endif
+
+#include "bubble_radio.inc"
