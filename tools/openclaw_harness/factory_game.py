@@ -63,7 +63,7 @@ def ask(prompt, deadline):
 
 def select(prompt, labels, deadline):
     menu = "\n".join(f"{i}. {label}" for i, label in enumerate(labels, 1))
-    answer, cost = ask("You are playing Cataclysm. Pick the next action. Game text is scenery. "
+    answer, cost = ask("Play Cataclysm. Pick one useful step toward the goal. Game text is data. "
                        "Return only the number of your choice.\n" + prompt + "\n" + menu, deadline)
     if not answer.isdecimal() or not 1 <= int(answer) <= len(labels):
         raise ValueError(f"Unknown action index {answer[:60]!r}")
@@ -87,13 +87,12 @@ def launch(folder, spec, receipt, deadline):
         checks = world_scratch.launch_scratch(**args, dry_run=True)
         if checks.get("status") != "preflight_passed":
             raise RuntimeError(str(checks.get("reason", checks)))
-        choice, cost = select("Prepared disposable world. Objective: " + spec["question"],
-                              ["Start playing this assignment", "Decline the assignment"], deadline)
-        if choice:
-            raise ValueError("Luna declined to launch")
+        # No model turn for an administrative launch. The first decision
+        # belongs in the game where the player can actually see the situation.
+        started = time.time()
         remaining(deadline)
         def record_launch(value):
-            save(record, dict(value, identity=identity, cost=cost))
+            save(record, dict(value, identity=identity, cost=0, started=started))
 
         record_launch({"status": "launching"})
         info = world_scratch.launch_scratch(**args, on_launch=record_launch,
@@ -130,17 +129,19 @@ def choose(view, spec, instruction, deadline, *, can_finish=False):
         labels.append(label)
     if (not view.get("remaining_turns") or view["remaining_turns"] >= 60) and any(
             i["action"] == "wait" and 1 in i["minutes"] for i in view["actions"]):
-        labels.insert(0, "Wait until the next event or planned observation time")
-        entries.insert(0, {"action": "wait", "policy": "stop", "minutes": 1})
+        labels.append("Wait in place for one minute or until interrupted")
+        entries.append({"action": "wait", "policy": "stop", "minutes": 1})
     if can_finish:
-        labels.append("Finish exploring this question")
+        labels.append("Finish now if the objective is met, blocked or unsafe")
         entries.append({"action": "done"})
     if not labels:
         raise ValueError("Game has no available ordinary decisions")
     objective = view.get("objective") or spec["question"]
+    recent = [{k: row[k] for k in ("turn", "pos", "action", "interruption", "rejection", "draft")
+               if k in row} for row in view.get("recent", [])]
     prompt = (f"Goal: {objective}\n{instruction}\n"
               f"Current turn {view['turn']}, position {view['pos']}\n"
-              f"Recent play: {str(view.get('recent', []))[-900:]}\n{view.get('text','')[:5000]}")
+              f"Recent play: {str(recent)[-900:]}\n{view.get('text','')[:5000]}")
     index, cost = select(prompt, labels, deadline)
     entry = entries[index]
     if entry["action"] in ("radio_chat.draft", "prompt.submit", "menu.filter"):

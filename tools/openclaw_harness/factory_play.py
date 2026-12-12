@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from factory_game import choose, key, launch, load, remaining, save
+from factory_game import choose, key, launch, load, remaining, save, select
 from factory_session import FactorySession
 from play_cli import session_lock
 
@@ -66,6 +66,17 @@ def next_choice(spec, trace, view, deadline):
             return choose(view, spec, "The wait is still running. Observe to continue or pause to cancel.",
                           deadline)
         return choose(view, spec, "Decide how to handle the interruption.", deadline)
+    if len(trace) == 1 and (spec.get("scouts") or spec.get("challenge") == "wait"):
+        # Choose whether to delegate the routine from an actual game frame.
+        # The controller still owns the route, interruption policy and clock.
+        choice, cost = select(f"Goal: {view['objective']}\n{view['text'][:4800]}",
+                              ["Begin the assigned routine until interrupted",
+                               "Stop now because of an immediate danger on this square"], deadline)
+        if choice:
+            return {"action": "done"}, cost
+        first = ({"action": "world.move." + spec["walk"][0]} if mode == "scout_walk"
+                 else wait_action(spec["turns"], view, spec))
+        return first, cost
     if mode == "scout_walk":
         route = spec["walk"]
         steps = 0
@@ -101,7 +112,8 @@ def next_choice(spec, trace, view, deadline):
             return None, 0
         instruction = "Spend one turn on this square using world.pause."
     else:
-        instruction = "Play freely toward the goal. Finish when you have learned what you can."
+        instruction = (f"You started at {start['pos']}. Choose your own approach. "
+                       "Use the visible map. If an action made no progress, try a different approach.")
     return choose(view, spec, instruction, deadline, can_finish=mode == "explore" and len(trace)>1)
 
 
@@ -134,9 +146,11 @@ def outcome(spec, trace):
         if (actual != spec["walk"] or points[-1] != points[0]
                 or not any(p != points[0] for p in points)):
             return "interrupted", "Prescribed walk did not finish"
-    if spec["mode"] == "return":
+    if spec["mode"] == "return" or spec.get("visit_and_return"):
         if any(max(abs(a-b) for a,b in zip(p,q))>1 for p,q in zip(points, points[1:])):
             return "inconclusive", "Unexpected position gap"
+        if spec.get("visit_and_return") and spec["visit_and_return"] not in points:
+            return "inconclusive", "No recorded visit to the requested point"
         if elapsed > 0 and points[-1] == points[0] and any(p != points[0] for p in points):
             return "pass", f"Walked away and back to {points[0]} in {elapsed} turns"
     return "inconclusive", f"Observed {elapsed} turns. No verified terminal condition."
@@ -203,6 +217,35 @@ def native_wait_started(session, before, view, request, receipt, deadline):
     raise ValueError("No native wait in progress during handoff")
 
 
+def native_wait_end(session, view, request, started, other_end):
+    """Prove the game was still advancing after B, independent of bridge latency."""
+    if (view.get("request_id") != request or started.get("request") != request
+            or not view.get("frame") or type(view.get("turn")) is not int):
+        return None
+    owner = load(session.session / "game-process.json")
+    log = owner["log_paths"]["native_semantic_events"]
+    if log["scope"] != "run_bound" or owner["run_id"] != view["run_id"]:
+        raise ValueError("Wrong native trace")
+    later = None
+    with Path(log["path"]).open("rb") as events:
+        for line in events:
+            if not line.endswith(b"\n") or not line.startswith(b"openclaw_harness_semantic_step: {"):
+                continue
+            event = json.loads(line.partition(b": ")[2])
+            if (event.get("event") != "surface_descriptor" or event.get("run_id") != view["run_id"]
+                    or event.get("wall_time", 0) * 1_000_000 <= other_end):
+                continue
+            turn = event.get("game_turn")
+            if type(turn) is not int:
+                continue
+            if started["turn"] < turn < view["turn"]:
+                later = dict(turn=turn, at=event["wall_time"])
+            if (turn == view["turn"] and event.get("frame_id") == view["frame"]
+                    and later and event["wall_time"] >= later["at"]):
+                return dict(progress=later, turn=turn, at=event["wall_time"])
+    return None
+
+
 def challenge(session, folder, role, view, action, deadline):
     """Observe actual overlap. File barriers coordinate players, never the game clocks."""
     base = folder.parent
@@ -216,7 +259,8 @@ def challenge(session, folder, role, view, action, deadline):
         save(base / "other.json", dict(start=began, end=time.time_ns(), sample=sample(result),
                                        game=identity(session)))
         return result
-    until(base / "prepared.json", deadline)
+    if (until(base / "prepared.json", deadline) or {}).get("aborted"):
+        raise ValueError("The other player stopped before handoff")
     before = identity(session)
     started_ms = time.time_ns() // 1000000
     wait = session.reply(view["ticket"], action, 0)
@@ -242,7 +286,9 @@ def challenge(session, folder, role, view, action, deadline):
     other = until(base / "other.json", min(deadline, time.time()+40))
     live = not receipt.exists() and identity(session) == before
     result = settle(session, session.ready(.05), deadline)
-    evidence = dict(native=native, delivery=takeover["delivery"], request=request, still_pending=live, other=other,
+    end = native_wait_end(session, result, request, native, other["end"])
+    evidence = dict(native=native, native_end=end, delivery=takeover["delivery"],
+                    request=request, still_pending=live, other=other,
                     original=before, after=identity(session), stale_rejected=True, result=sample(result))
     save(base / "handoff.json", evidence)
     return result
@@ -288,7 +334,10 @@ def perform(folder, config, spec, session, launch_info):
             progress.setdefault("conversation", []).append(
                 dict(turn=view["turn"], visible=view.get("text", "")[:5000], choice=action))
         if action is None or action["action"] == "done":
-            if action and spec["mode"] == "stationary":
+            if role and len(trace) == 1:
+                save(folder.parent / ("active.json" if role == "wait" else "prepared.json"),
+                     {"aborted": True})
+            if action and spec["mode"] in ("stationary", "scout_walk"):
                 progress["ended_early"] = view["turn"]
             progress["done"] = True
             save(path, progress)
@@ -311,6 +360,7 @@ def perform(folder, config, spec, session, launch_info):
     if "ended_early" in progress:
         result, evidence = "interrupted", f"Luna ended the watch at turn {progress['ended_early']}"
     findings = []
+    measured = None
     if spec.get("scouts"):
         from factory_scout import observe
         facts = observe(folder / "scout.jsonl", spec["mode"], spec["turns"], live=True)
@@ -318,15 +368,22 @@ def perform(folder, config, spec, session, launch_info):
         # A physical arrival can resolve the question early. Keep the two
         # independent sources of evidence aligned, including the player's clock.
         player_ok = (result == "pass" or evidence.startswith("Observed "))
-        if (player_ok and facts.get("turns", 0) <= trace[-1]["turn"] - trace[0]["turn"]
-                and (not facts.get("start") or facts["start"]["turn"] == trace[0]["turn"])):
+        elapsed = trace[-1]["turn"] - trace[0]["turn"] if player_ok else 0
+        start = facts.get("start") or {}
+        if player_ok:
+            result, evidence = "inconclusive", "Scout observations do not cover the player's watch"
+        if (player_ok and start.get("turn") == trace[0]["turn"]
+                and start.get("player") == trace[0]["pos"]
+                and (facts["turns"] == elapsed == spec["turns"]
+                     or facts.get("arrived") and 0 < facts["turns"] <= elapsed <= spec["turns"])):
+            measured = facts.get("sample")
             if spec.get("discovery"):
                 from factory_objectives import flight
                 result, evidence, findings = flight(spec, folder / "scout.jsonl", facts)
             else:
                 result, evidence = facts["outcome"], facts["evidence"]
                 findings = [dict(f, case=spec["id"]) for f in facts.get("findings", [])]
-    return dict(sample=facts.get("sample") if spec.get("scouts") else None,
+    return dict(sample=measured,
                 case=spec["id"], session=launch_info["native_run_id"], outcome=result,
                 evidence=evidence, findings=findings, start=trace[0], end=trace[-1],
                 game=identity(session), actions=len(trace)-1, decisions=progress["decisions"],
@@ -354,12 +411,19 @@ def worker(folder):
             playable = time.time()
             try:
                 result = perform(folder, config, spec, controller, info)
+            except ValueError as exc:
+                # A rejected decision is terminal for this attempt. Ambiguous
+                # transport errors stay reconnectable on the original request.
+                state = controller.state()
+                result = dict(case=spec["id"], session=info["native_run_id"],
+                              outcome="interrupted", evidence=f"Invalid decision or observation: {exc}",
+                              end=sample(state), pending=state.get("pending"))
             except (TimeoutError, subprocess.TimeoutExpired):
                 state = controller.state()
                 result = dict(case=spec["id"], session=info["native_run_id"],
                               outcome="interrupted", evidence="Campaign deadline reached",
                               end=sample(state), pending=state.get("pending"))
-            result.update(started=began, playable=playable, ended=time.time())
+            result.update(started=info.get("started", began), playable=playable, ended=time.time())
             save(target, result)
         result = load(target)
         close = controller.close(result["evidence"][:500], wait_seconds=60)
@@ -449,7 +513,7 @@ def campaign(folder, request, receipt, slots=2):
             a = handoff["original"]
             b = handoff["other"]["game"]
             active = load(folder / "active.json")
-            result["handoff"] = (handoff.get("native") is not None
+            result["handoff"] = (handoff.get("native") is not None and bool(handoff.get("native_end"))
                 and handoff["delivery"] == "active" and handoff["still_pending"]
                 and handoff["native"]["at"] * 1_000_000 <= active["at"] <= handoff["other"]["start"]
                 and all(r.get("closed") and r["outcome"] == "pass" for r in results)

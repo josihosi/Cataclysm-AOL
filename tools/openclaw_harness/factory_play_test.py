@@ -107,7 +107,7 @@ class PlayerTest(FolderTest):
                                                     session_descriptor={"run_id": "native-a"}))
             attached = start()
             self.assertEqual(start(), attached)
-            self.assertEqual((attached["native_run_id"], attached["cost"]), ("native-a", 11))
+            self.assertEqual((attached["native_run_id"], attached["cost"]), ("native-a", 0))
             self.assertTrue(all(call.kwargs["terminal"] for call in invoked.call_args_list))
             with self.assertRaises(ValueError):
                 game.launch(self.root, dict(self.spec, turns=61), self.receipt, self.deadline)
@@ -115,7 +115,7 @@ class PlayerTest(FolderTest):
             with self.assertRaises(ValueError):
                 start()
             self.assertEqual(invoked.call_count, 2)
-            decide.assert_called_once()
+            decide.assert_not_called()
 
     def test_missing_handle_or_different_bridge_never_relaunches(self):
         with patch.object(scratch, "launch_scratch", side_effect=[
@@ -390,7 +390,8 @@ class PilotTest(FolderTest):
                 after = dict(before, turn=start + count - 1, arrived=True)
                 facts = dict(start=before, last=after, turns=count, outcome="pass", arrived=True,
                              sample={"before": before, "after": after}, findings=[], evidence="Arrived")
-                with patch("factory_scout.observe", return_value=facts), \
+                session.ready.return_value.update(objective=self.spec["question"], text="Visible road")
+                with patch.object(play, "select", return_value=(0, 7)), patch("factory_scout.observe", return_value=facts), \
                         patch.object(play, "identity", return_value=[12, 14, "run-a", "profile-a"]):
                     result = play.perform(folder, {"deadline": self.deadline}, dict(self.spec, scouts=True),
                                           session, dict(native_run_id="run-a", cost=3))
