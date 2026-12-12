@@ -17,6 +17,8 @@
 #include "map.h"
 #include "mapbuffer.h"
 #include "mapdata.h"
+#include "migo_population_native.h"
+#include "migo_tower_ai.h"
 #include "monster.h"
 #include "mtype.h"
 #include "npc.h"
@@ -69,8 +71,8 @@ struct view_bounds {
     }
 };
 
-// Borrow existing geometry. Only a same-level ingress may estimate its
-// offscreen approach from the OMTs on the already selected travel edge.
+// Borrow existing geometry. Same-level ingress and departure can plan
+// through missing offscreen terrain inside an explicit approach area.
 class navigation_view : public map
 {
         struct binding {
@@ -122,8 +124,8 @@ class navigation_view : public map
                         }
                         if( usable ) {
                             available.insert( p );
-                        } else if( !sm && loaded &&
-                                   !loaded->inbounds( project_to<coords::ms>( p ) ) &&
+                        } else if( eligible && !sm && !approach.empty() &&
+                                   !( loaded ? *loaded : get_map() ).inbounds( project_to<coords::ms>( p ) ) &&
                                    approach.count( project_to<coords::omt>( p ) ) != 0 &&
                                    MAPBUFFER.vehicle_parts_at( p ).empty() ) {
                             if( !estimated_ground ) {
@@ -783,7 +785,27 @@ step_read read_step( const monster &body, const tripoint_abs_ms &goal,
             remote = slot.view.get();
         } else {
             raid_perf_scope build_scope( raid_perf_stage::physical_navigation_view_build );
-            owned = std::make_unique<navigation_view>( window );
+            std::set<tripoint_abs_omt> approach;
+            const auto *intent = body.migo_intent();
+            if( allow_partial_approach && origin.z() == 0 && goal.z() == 0 &&
+                intent && intent->phase == migo_tower::member_phase::outbound ) {
+                const auto cell = project_to<coords::omt>( origin );
+                const auto site = migo_population::geometry_at( body.population_identity().site_anchor );
+                if( site && std::any_of( site->parts.begin(), site->parts.end(), [&]( const auto &part ) {
+                    return rl_dist( cell.xy(), part.xy() ) <= 1;
+                } ) ) {
+                    for( int x = -1; x <= 1; ++x ) {
+                        for( int y = -1; y <= 1; ++y ) {
+                            approach.insert( cell + point( x, y ) );
+                        }
+                    }
+                    approach.insert( project_to<coords::omt>( aim ) );
+                    for( const auto &part : site->parts ) {
+                        approach.erase( part );
+                    }
+                }
+            }
+            owned = std::make_unique<navigation_view>( window, false, nullptr, approach );
             remote = owned.get();
         }
         here = remote;
@@ -901,6 +923,23 @@ step_read read_step( const monster &body, const tripoint_abs_ms &goal,
                 retained->clear();
             }
         }
+    }
+    if( route.empty() && remote && remote->routable( aim ) && !remote->known( aim ) ) {
+        // Estimate only the direction around the walls. Never spend a step
+        // or retain a path on an estimated square.
+        route = native_route( here->get_bub( aim ), [&]( const tripoint_bub_ms & p ) {
+            return known( p ) ? avoid( p ) : !remote->routable( here->get_abs( p ) );
+        } );
+        const auto limit = std::find_if_not( route.begin(), route.end(), known );
+        if( limit != route.end() && limit == route.begin() ) {
+            const auto next = here->get_abs( *limit );
+            if( next.z() == origin.z() && rl_dist( origin, next ) == 1 ) {
+                out.missing_geometry = next;
+            }
+            out.reason = "segment_geometry_unknown";
+            return finish();
+        }
+        route.erase( limit, route.end() );
     }
     if( route.empty() && origin.z() != goal.z() ) {
         const int dz = goal.z() > origin.z() ? 1 : -1;

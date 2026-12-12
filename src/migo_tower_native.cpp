@@ -2008,6 +2008,90 @@ coarse_step_read prepare_coarse_step( monster &body, int active_turns, int curre
     return result;
 }
 
+// The next overmap edge can point through the back wall. Find ground-floor
+// exits in the actual structure, including the other half of an encampment.
+static std::vector<tripoint_abs_ms> departure_exits( const migo_population::site_geometry &geometry,
+        const tripoint_abs_ms &origin )
+{
+    const ter_id closed = ter_str_id( "t_resin_hole_c" ).id();
+    const ter_id open = ter_str_id( "t_resin_hole_o" ).id();
+    const ter_id broken = ter_str_id( "t_resin_hole" ).id();
+    const auto portal = [&]( const ter_id &id ) {
+        return id == closed || id == open || id == broken;
+    };
+    mapbuffer::existing_submap_reader existing( MAPBUFFER );
+    const auto terrain = [&]( const tripoint_abs_ms &p ) -> std::optional<ter_id> {
+        const auto split = project_remain<coords::sm>( p );
+        const submap *sm = existing.lookup( tripoint_abs_sm( split.quotient, p.z() ) );
+        if( !sm ) {
+            return std::nullopt;
+        }
+        return sm->get_ter( split.remainder );
+    };
+    const auto interior = [&]( const ter_id &id ) {
+        return id->has_flag( ter_furn_flag::TFLAG_INDOORS ) || portal( id ) ||
+               id->has_flag( ter_furn_flag::TFLAG_GOES_UP ) || id->has_flag( ter_furn_flag::TFLAG_GOES_DOWN );
+    };
+    const auto from = terrain( origin );
+    if( !from || !interior( *from ) ) {
+        return {};
+    }
+    std::vector<tripoint_abs_ms> exits;
+    std::vector<tripoint_abs_ms> frontier;
+    const auto inspect = [&]( const tripoint_abs_ms &door ) {
+        for( const point &offset : four_adjacent_offsets ) {
+            const auto outside = door + offset;
+            const auto t = terrain( outside );
+            if( t && ( *t )->movecost > 0 && !interior( *t ) ) {
+                exits.push_back( outside );
+            } else if( !t && !inside( geometry, outside ) ) {
+                // Reach a perimeter door before asking the movement owner
+                // to load and recheck the adjacent ground beyond it.
+                frontier.push_back( origin == door ? outside : door );
+            }
+        }
+    };
+    for( const auto &part : geometry.parts ) {
+        for( const auto &offset : { point( 0, 0 ), point( 1, 0 ), point( 0, 1 ), point( 1, 1 ) } ) {
+            const auto pos = project_to<coords::sm>( part ) + offset;
+            const submap *sm = existing.lookup( pos );
+            if( !sm ) {
+                continue;
+            }
+            for( int x = 0; x < SEEX; ++x ) {
+                for( int y = 0; y < SEEY; ++y ) {
+                    if( portal( sm->get_ter( point_sm_ms( x, y ) ) ) ) {
+                        inspect( project_to<coords::ms>( pos ) + point( x, y ) );
+                    }
+                }
+            }
+        }
+    }
+    exits.insert( exits.end(), frontier.begin(), frontier.end() );
+    return exits;
+}
+
+static std::optional<physical_navigation::step_read> departure_step(
+    monster &body, migo_population::representation owner, const tripoint_abs_ms &goal )
+{
+    const auto origin = body.pos_abs();
+    if( origin.z() != 0 || goal.z() != 0 ) {
+        return std::nullopt;
+    }
+    const auto geometry = migo_population::geometry_at( body.population_identity().site_anchor );
+    if( !geometry || !inside( *geometry, origin ) || inside( *geometry, goal ) ) {
+        return std::nullopt;
+    }
+    for( const auto &exit : departure_exits( *geometry, origin ) ) {
+        const auto step = read_owned_step( body, exit, owner );
+        if( step.next != physical_navigation::action::none || step.missing_geometry ) {
+            remember_prepare_step( body, owner, exit, step );
+            return step;
+        }
+    }
+    return std::nullopt;
+}
+
 physical_navigation::step_read prepare_step( monster &body, migo_population::representation owner,
         const std::optional<tripoint_abs_ms> &transit_waypoint )
 {
@@ -2178,6 +2262,12 @@ physical_navigation::step_read prepare_step( monster &body, migo_population::rep
         raid_perf_scope scope( owner == migo_population::representation::local ?
                                raid_perf_stage::migo_local_prepare_navigation :
                                raid_perf_stage::migo_abstract_prepare_navigation );
+        if( intent.phase == member_phase::outbound ) {
+            if( const auto step = departure_step( body, owner, *goal ) ) {
+                intent.waypoint = step->position;
+                return *step;
+            }
+        }
         result = read_owned_step( body, transit_waypoint.value_or( *goal ), owner, nullptr, true );
     }
     remember_prepare_step( body, owner, transit_waypoint.value_or( *goal ), result );

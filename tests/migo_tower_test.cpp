@@ -6660,6 +6660,155 @@ TEST_CASE( "remote navigation retains a full margin behind an unaligned origin",
     CHECK( reopened.next != physical_navigation::action::none );
 }
 
+TEST_CASE( "Mi-go leave a structure through a rear portal before travelling overland",
+           "[migo_tower][native][migo_departure]" )
+{
+    const bool camp = GENERATE( false, true );
+    const int rotation = GENERATE( 0, 1, 2, 3 );
+    const bool perimeter = GENERATE( false, true );
+    CAPTURE( camp, rotation, perimeter );
+    const auto old_turn = calendar::turn;
+    auto &global = overmap_buffer.global_state;
+    const auto old_populations = global.migo_populations;
+    const auto old_towers = global.migo_towers;
+    global.migo_populations.clear();
+    global.migo_towers.clear();
+    const auto base = get_avatar().pos_abs_omt() + point( 18, 18 );
+    const int width = camp ? 48 : 24;
+    const auto at = [&]( int x, int y ) {
+        return project_to<coords::ms>( base ) + point( x, y ).rotate( rotation, point( width, 24 ) );
+    };
+    const auto anchor = project_to<coords::omt>( at( 0, 0 ) );
+    const auto start = at( camp ? 26 : 20, 2 );
+    const int rear = perimeter ? 23 : 22;
+    const auto door = at( 5, rear );
+    const auto direction = point::north.rotate( rotation );
+    const auto goal = start + direction * 120;
+    const auto target = project_to<coords::omt>( goal );
+    auto &owner = overmap_buffer.get( project_to<coords::om>( base ).xy() );
+    std::map<tripoint_abs_omt, oter_id> old_terrain;
+    std::string id;
+    on_out_of_scope cleanup( [&]() {
+        for( const auto &entry : owner.horde_entities() ) {
+            if( entry.second->monster_data && !id.empty() &&
+                entry.second->monster_data->population_identity().site_id == id ) {
+                owner.release_monster_payload( entry.first, "rear-exit" );
+            }
+        }
+        global.migo_populations = old_populations;
+        global.migo_towers = old_towers;
+        for( const auto &entry : old_terrain ) {
+            overmap_buffer.ter_set( entry.first, entry.second );
+        }
+        MAPBUFFER.clear_outside_reality_bubble();
+        set_time( old_turn );
+    } );
+    for( int x = -6; x <= 7; ++x ) {
+        for( int y = -6; y <= 7; ++y ) {
+            const auto p = base + point( x, y );
+            old_terrain.emplace( p, overmap_buffer.ter( p ) );
+            overmap_buffer.ter_set( p, oter_str_id( "field" ) );
+        }
+    }
+    const std::string facing = std::array<std::string, 4>{{ "north", "east", "south", "west" }}[rotation];
+    overmap_buffer.ter_set( anchor, oter_str_id( ( camp ? "mi-go_camp1_" :
+                            "mi-go_scout_tower_1_" ) + facing ) );
+    if( camp ) {
+        overmap_buffer.ter_set( project_to<coords::omt>( start ), oter_str_id( "mi-go_camp2_" + facing ) );
+    }
+    const auto geometry = migo_population::geometry_at( anchor );
+    REQUIRE( geometry );
+    id = geometry->id;
+    for( const auto &part : geometry->parts ) {
+        for( int x = 0; x < 2; ++x ) {
+            for( int y = 0; y < 2; ++y ) {
+                const auto p = project_to<coords::sm>( part ) + point( x, y );
+                REQUIRE_FALSE( MAPBUFFER.lookup_submap_existing( p ) );
+                auto sm = std::make_unique<submap>();
+                sm->set_all_ter( ter_str_id( "t_grass" ) );
+                REQUIRE( MAPBUFFER.add_submap( p, sm ) );
+            }
+        }
+    }
+    const auto put = []( const tripoint_abs_ms &p, const char *ter ) {
+        const auto split = project_remain<coords::sm>( p );
+        MAPBUFFER.lookup_submap_cached( tripoint_abs_sm( split.quotient, p.z() ) )->set_ter(
+            split.remainder, ter_str_id( ter ) );
+    };
+    // Only the footprint exists. The preferred northbound edge is behind a
+    // wall and the real door lies beyond the direct route's search margin.
+    for( int x = 1; x < width - 1; ++x ) {
+        for( int y = 1; y <= rear; ++y ) {
+            const bool wall = x == 1 || x == width - 2 || y == 1 || y == rear;
+            put( at( x, y ), wall ? "t_wall_resin" : "t_floor_resin" );
+        }
+    }
+    migo_population::site_record population;
+    population.id = id;
+    population.anchor = anchor;
+    migo_population::member_record member;
+    member.token = {id, "rear-exit", 1, anchor};
+    member.type = mtype_id( "mon_mi_go" );
+    member.home = start;
+    member.owner = migo_population::representation::abstract;
+    member.assignment = migo_population::duty::dispatched;
+    member.hp = member.type->hp;
+    REQUIRE( population.commit_seed( {member}, std::nullopt, "", 0, true, false ) );
+    global.migo_populations.sites.push_back( population );
+    migo_tower::site_state site;
+    site.site_id = id;
+    site.anchor = anchor;
+    site.operation.emplace();
+    site.operation->generation = 1;
+    site.operation->source.source_omt = target;
+    site.operation->sweep.candidates = {{goal}};
+    site.operation->members = {{member.token.member_id, false, false, start}};
+    site.operation->overdue_after_active = 100000;
+    global.migo_towers.sites.push_back( site );
+    monster payload( member.type );
+    payload.population_identity() = member.token;
+    payload.set_pos_abs_only( start );
+    payload.set_moves( 0 );
+    migo_tower::member_intent intent;
+    intent.generation = 1;
+    intent.home = start;
+    payload.set_migo_intent( intent );
+    REQUIRE( owner.retain_monster_payload( start, payload ) );
+    migo_tower::refresh_activation( to_turn<int>( calendar::turn ) );
+    overmap_buffer.move_hordes();
+    bool crossed_door = false;
+    bool cleared_site = false;
+    auto previous = start;
+    for( int turn = 1; turn <= 135; ++turn ) {
+        if( turn == 6 ) {
+            put( door, "t_resin_hole_c" );
+        }
+        calendar::turn += 1_turns;
+        migo_tower::service_operations( to_turn<int>( calendar::turn ), 1 );
+        overmap_buffer.move_hordes();
+        const auto *home = global.migo_populations.find( id );
+        REQUIRE( home );
+        const auto *resident = home->find( member.token.member_id );
+        REQUIRE( resident );
+        REQUIRE( resident->current_position );
+        const auto current = *resident->current_position;
+        CAPTURE( turn, previous, current, door );
+        REQUIRE( rl_dist( previous, current ) <= 1 );
+        if( turn < 6 ) {
+            CHECK( current == start );
+        }
+        crossed_door |= current == door;
+        if( ( current.x() - start.x() ) * direction.x + ( current.y() - start.y() ) * direction.y >= 3 ) {
+            cleared_site = true;
+            break;
+        }
+        previous = current;
+    }
+    CAPTURE( previous );
+    CHECK( crossed_door );
+    CHECK( cleared_site );
+}
+
 TEST_CASE( "physical departure can initially move away from a distant target",
            "[migo_tower][physical_navigation][tower_departure]" )
 {
