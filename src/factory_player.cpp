@@ -151,10 +151,13 @@ std::vector<distraction> targets( avatar &player )
     return result;
 }
 
+// GCC diagnoses glibc's function attributes on decltype( &std::fclose ) as a template argument.
+using file_handle = std::unique_ptr<std::FILE, int ( * )( std::FILE * )>;
+
 // Only a successfully written scratch setup receipt arms this in-memory watch.
 // A fresh game (even a reload in the same process) clears it.
 struct damage_watch {
-    std::unique_ptr<std::FILE, decltype( &std::fclose )> trace{ nullptr, &std::fclose };
+    file_handle trace{ nullptr, &std::fclose };
     std::string run_id;
     character_id avatar_id;
     int release_turn = 0;
@@ -281,7 +284,7 @@ void setup()
     }
     // A scratch attempt owns one fresh receipt. A reload must never replay
     // interventions, and a pre-existing path must never be overwritten.
-    const std::unique_ptr<std::FILE, decltype( &std::fclose )> file(
+    const file_handle file(
         std::fopen( path, "wbx" ), &std::fclose );
     if( !file ) {
         return;
