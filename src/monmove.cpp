@@ -770,6 +770,7 @@ struct writhing_stalker_pressure_position {
 struct writhing_stalker_pressure_memory {
     writhing_stalker::actor_identity target = 0;
     int turn = -1;
+    bool had_pressure = false;
     std::vector<writhing_stalker_pressure_position> qualified;
     std::vector<writhing_stalker_pressure_sample> samples;
 };
@@ -804,9 +805,9 @@ static void writhing_stalker_prune_pressure_memories( const int now_turn )
 static bool writhing_stalker_watches( const monster &stalker, const Creature &target,
                                      scout_observation::site_reader &reader );
 
-static const std::vector<writhing_stalker_pressure_position> &writhing_stalker_observe_pressure(
-    const monster &stalker,
-    map &here, const Creature &target, scout_observation::site_reader *reader = nullptr )
+static const writhing_stalker_pressure_memory &writhing_stalker_observe_pressure(
+    const monster &stalker, map &here, const Creature &target,
+    scout_observation::site_reader *reader = nullptr )
 {
     const int now = to_turn<int>( calendar::turn );
     writhing_stalker_prune_pressure_memories( now );
@@ -819,8 +820,9 @@ static const std::vector<writhing_stalker_pressure_position> &writhing_stalker_o
                                stalker.get_identity(), writhing_stalker_pressure_memory{} ).first;
     writhing_stalker_pressure_memory &memory = memory_it->second;
     if( memory.target == target.get_identity() && memory.turn == now ) {
-        return memory.qualified;
+        return memory;
     }
+    memory.had_pressure = memory.target == target.get_identity() && !memory.qualified.empty();
     memory.target = target.get_identity();
     memory.turn = now;
     memory.qualified.clear();
@@ -874,15 +876,13 @@ static const std::vector<writhing_stalker_pressure_position> &writhing_stalker_o
                                         other.pos_abs() } );
         }
     }
-    return memory.qualified;
+    return memory;
 }
 
 int writhing_stalker::observed_zombie_pressure( const monster &stalker, map &here,
         const Creature &target )
 {
-    int pressure = 0;
-    pressure = static_cast<int>( writhing_stalker_observe_pressure( stalker, here, target ).size() );
-    return pressure;
+    return static_cast<int>( writhing_stalker_observe_pressure( stalker, here, target ).qualified.size() );
 }
 
 void writhing_stalker::reset_transient_pressure_history()
@@ -926,7 +926,7 @@ static int writhing_stalker_allied_support_nearby( const monster &stalker, map &
 }
 
 static const std::string
-writhing_stalker_bad_loiter_key( "caol_writhing_stalker_bad_loiter_count" );
+writhing_stalker_loiter_since( "caol_writhing_stalker_loiter_since" );
 static const std::string
 writhing_stalker_counterpressure_count_key( "caol_writhing_stalker_counterpressure_count" );
 static const std::string
@@ -972,17 +972,22 @@ static bool writhing_stalker_counterpressure_recent( const monster &stalker )
            to_turn<int>( calendar::turn ) - last_turn <= 3;
 }
 
-static int writhing_stalker_bad_loiter_count( const monster &stalker )
+// A strike plan owns the rush only until the first actual attack (hit or miss).
+static bool writhing_stalker_rushing( const writhing_stalker::persistent_state &state )
 {
-    return writhing_stalker_int_value( stalker, writhing_stalker_bad_loiter_key );
+    return state.phase == writhing_stalker::lifecycle_phase::attacking &&
+           state.attempts_spent == 0;
 }
 
-static void writhing_stalker_set_bad_loiter_count( monster &stalker, const int loiter_count )
+static void writhing_stalker_break_contact( monster &stalker, const int now_turn )
 {
-    if( loiter_count <= 0 ) {
-        stalker.remove_value( writhing_stalker_bad_loiter_key );
-    } else {
-        stalker.set_value( writhing_stalker_bad_loiter_key, loiter_count );
+    stalker.remove_value( writhing_stalker_loiter_since );
+    auto &state = stalker.writhing_stalker_state();
+    if( writhing_stalker_rushing( state ) ) {
+        state.phase = writhing_stalker::lifecycle_phase::shadowing;
+        state.phase_entered_turn = now_turn;
+        state.has_committed_waypoint = false;
+        stalker.unset_dest();
     }
 }
 
@@ -1050,7 +1055,7 @@ void writhing_stalker::record_counterpressure_attempt( monster &stalker,
 }
 
 static writhing_stalker::live_context writhing_stalker_live_context( monster &stalker,
-        map &here, Creature &target, const bool sees_target,
+        map &here, Creature &target, const bool sees_target, const int zombie_pressure,
         scout_observation::site_reader &reader )
 {
     writhing_stalker::live_context ctx;
@@ -1105,8 +1110,7 @@ static writhing_stalker::live_context writhing_stalker_live_context( monster &st
     ctx.forced_no_cover = ctx.direct_open_route_available && !ctx.cover_route_available &&
                           !ctx.edge_route_available;
     ctx.open_exposure = ctx.forced_no_cover;
-    ctx.zombie_pressure = static_cast<int>( writhing_stalker_observe_pressure( stalker, here, target,
-                                          &reader ).size() );
+    ctx.zombie_pressure = zombie_pressure;
     ctx.allied_support_nearby = writhing_stalker_allied_support_nearby( stalker, here, target, reader );
     ctx.quiet_side_cutoff_available = ctx.zombie_pressure > 0 &&
                                       ( ctx.cover_route_available || ctx.edge_route_available );
@@ -1118,7 +1122,6 @@ static writhing_stalker::live_context writhing_stalker_live_context( monster &st
     ctx.night_outside_reachable_target = !ctx.target_in_bright_exposure &&
                                          here.is_outside( target_pos ) &&
                                          ctx.direct_open_route_available;
-    ctx.bad_position_loiter_turns = writhing_stalker_bad_loiter_count( stalker );
 
     if( Character *target_character = target.as_character() ) {
         ctx.player_bleeding = target_character->has_effect( effect_bleed );
@@ -1161,7 +1164,7 @@ static tripoint_abs_ms writhing_stalker_shadow_destination( monster &stalker, ma
     const tripoint_bub_ms target_pos = target.pos_bub();
     std::vector<writhing_stalker::relative_point> zombies;
     for( const writhing_stalker_pressure_position &other : writhing_stalker_observe_pressure( stalker,
-            here, target ) ) {
+            here, target ).qualified ) {
         const tripoint_bub_ms local_position = here.get_bub( other.position );
         if( here.inbounds( local_position ) ) {
             zombies.push_back( writhing_stalker::relative_point{ local_position.x() - target_pos.x(),
@@ -1353,6 +1356,9 @@ static void writhing_stalker_record_live_evidence( monster &stalker, const Creat
 {
     writhing_stalker::persistent_state &state = stalker.writhing_stalker_state();
     const Character *character = target.as_character();
+    if( !character || state.observed_character_id != character->getID().get_value() ) {
+        writhing_stalker_break_contact( stalker, to_turn<int>( calendar::turn ) );
+    }
     const bool changed = !state.has_pursuit_memory || state.last_observed_position != target.pos_abs() ||
                          state.evidence_target != target.get_identity();
     const auto previous_heading = state.heading;
@@ -1732,6 +1738,7 @@ static bool apply_writhing_stalker_no_target_plan( monster &stalker, map &here )
     writhing_stalker::persistent_state &state = stalker.writhing_stalker_state();
     const int now_turn = to_turn<int>( calendar::turn );
     writhing_stalker::advance_active_work( stalker, now_turn );
+    writhing_stalker_break_contact( stalker, now_turn );
     const bool sound_owns_navigation = stalker.provocative_sound && stalker.wandf > 0 &&
                                        stalker.wander_pos != stalker.pos_abs() &&
                                        state.phase != writhing_stalker::lifecycle_phase::retreating &&
@@ -1944,6 +1951,7 @@ static bool apply_writhing_stalker_plan_impl( monster &stalker, map &here, Creat
             bandit_live_world_probe::record_live_transition_event( std::move( event ) );
         }
         if( best != origin ) {
+            stalker.remove_value( writhing_stalker_loiter_since );
             state.phase = writhing_stalker::lifecycle_phase::retreating;
             state.phase_entered_turn = now_turn;
             state.has_committed_waypoint = false;
@@ -1966,8 +1974,21 @@ static bool apply_writhing_stalker_plan_impl( monster &stalker, map &here, Creat
         return true;
     }
     const auto perf_started = std::chrono::steady_clock::now();
-    const writhing_stalker::live_context ctx = writhing_stalker_live_context( stalker, here, target,
-            visible, *reader );
+    const auto &pressure = writhing_stalker_observe_pressure( stalker, here, target, &*reader );
+    writhing_stalker::live_context ctx = writhing_stalker_live_context( stalker, here, target,
+                                        visible, static_cast<int>( pressure.qualified.size() ), *reader );
+    // Zombies can still be aiming at the prey's previous square after a step.
+    // Only treat lost pressure on stationary prey as the distraction ending.
+    const bool lost_distraction = pressure.had_pressure && ctx.zombie_pressure == 0 &&
+                                  state.heading == tripoint_rel_ms::zero;
+    const bool can_loiter = character && ctx.night_outside_reachable_target &&
+                            !ctx.stalker_in_bright_exposure && ctx.allied_support_nearby == 0 &&
+                            !ctx.stalker_hurt && !ctx.on_cooldown && ctx.burst_strikes == 0 &&
+                            state.heading == tripoint_rel_ms::zero;
+    const diag_value *since = stalker.maybe_get_value( writhing_stalker_loiter_since );
+    if( can_loiter && since ) {
+        ctx.bad_position_loiter_turns = std::max( 0, now_turn - static_cast<int>( since->dbl() ) );
+    }
     writhing_stalker::live_response response = writhing_stalker::evaluate_live_response( ctx );
     bool attacking_target = false;
     for( const monster &other : g->all_monsters() ) {
@@ -1979,13 +2000,31 @@ static bool apply_writhing_stalker_plan_impl( monster &stalker, map &here, Creat
         }
     }
     reader.reset();
-    const bool opening = ( !ctx.target_in_bright_exposure && !ctx.stalker_in_bright_exposure &&
-                           ctx.allied_support_nearby == 0 ) || attacking_target;
+    const bool dark_solitude = !ctx.target_in_bright_exposure && !ctx.stalker_in_bright_exposure &&
+                               ctx.allied_support_nearby == 0;
+    const bool opening = dark_solitude || attacking_target;
     if( !opening && ( response.next == writhing_stalker::decision::strike ||
                      response.writeback_intent == writhing_stalker::handoff_intent::committed_ambush ) ) {
         response.next = writhing_stalker::decision::shadow;
         response.writeback_intent = writhing_stalker::handoff_intent::shadowing;
         response.reason = "live_watch_no_current_opening";
+    }
+    // Spotting the Stalker as it closes is expected. Keep the original start
+    // turn even if the visible prey moves or the planner runs twice in one turn.
+    if( character && writhing_stalker_rushing( state ) && !ctx.on_cooldown ) {
+        constexpr int rush_turns = 10;
+        const bool expired = now_turn - state.phase_entered_turn >= rush_turns;
+        if( expired || ctx.stalker_hurt || ( !ctx.direct_open_route_available &&
+                !writhing_stalker_can_reach_attacker( stalker, here, *character ) ) ) {
+            response.next = writhing_stalker::decision::withdraw;
+            response.writeback_intent = writhing_stalker::handoff_intent::spent_disengage;
+            response.reason = expired ? "live_rush_expired" : "live_rush_interrupted";
+            state.has_committed_waypoint = false;
+        } else if( dark_solitude && !lost_distraction ) {
+            response.next = writhing_stalker::decision::strike;
+            response.writeback_intent = writhing_stalker::handoff_intent::committed_ambush;
+            response.reason = "live_finish_first_rush";
+        }
     }
     const auto perf_done = std::chrono::steady_clock::now();
     const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>( perf_done -
@@ -2015,10 +2054,16 @@ static bool apply_writhing_stalker_plan_impl( monster &stalker, map &here, Creat
                                 << " cooldown=" << ( ctx.on_cooldown ? "yes" : "no" )
                                 << " eval_us=" << elapsed_us << '\n';
 
-    if( response.next == writhing_stalker::decision::hold && ctx.night_outside_reachable_target ) {
-        writhing_stalker_set_bad_loiter_count( stalker, ctx.bad_position_loiter_turns + 1 );
-    } else if( response.next != writhing_stalker::decision::hold ) {
-        writhing_stalker_set_bad_loiter_count( stalker, 0 );
+    // The Stalker may circle stationary prey without ever selecting "hold".
+    // Replanning in the same world turn must not advance the loiter timer.
+    if( can_loiter && ( response.next == writhing_stalker::decision::hold ||
+                        ( response.next == writhing_stalker::decision::shadow &&
+                          ctx.distance_to_target <= 3 && is_night( calendar::turn ) ) ) ) {
+        if( !since ) {
+            stalker.set_value( writhing_stalker_loiter_since, now_turn );
+        }
+    } else if( since ) {
+        stalker.remove_value( writhing_stalker_loiter_since );
     }
 
     switch( response.next ) {

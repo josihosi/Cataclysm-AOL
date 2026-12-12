@@ -6782,3 +6782,158 @@ TEST_CASE( "stalker_abstract_expired_light_keeps_arrival_and_finite_search_sched
         CHECK( bytes( *owner->monster_data ) == retired );
     }
 }
+
+TEST_CASE( "stalker_follows_a_visible_step_during_one_short_ambush",
+           "[writhing_stalker][stalker_ambush][monster]" )
+{
+    clear_map_without_vision();
+    clear_npcs();
+    restore_on_out_of_scope restore_time( calendar::turn );
+    set_time( calendar::turn_zero + 1_days );
+    scoped_weather_override weather( weather_type_id( "clear" ) );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    const tripoint_bub_ms center( 65, 65, 0 );
+    prepare_writhing_stalker_arena( here, center );
+    for( const auto &p : here.points_in_radius( center, 18 ) ) {
+        here.ter_set( p, ter_id( "t_grass" ) );
+        here.furn_clear( p );
+        here.clear_fields( p );
+    }
+    here.ter_set( center + point::north, ter_id( "t_wall" ) );
+    you.setpos( here, center );
+    refresh_writhing_stalker_arena( here );
+    monster &stalker = spawn_new_stalker_fixture( center + point::east * 3 );
+    stalker.anger = 100;
+    stalker.aggro_character = true;
+    const auto &state = stalker.writhing_stalker_state();
+    using writhing_stalker::lifecycle_phase;
+    const auto start = state.attempt_sequence;
+    const auto step = [&]() {
+        stalker.set_moves( 100 );
+        stalker.move();
+        set_time( calendar::turn + 1_turns );
+    };
+    const auto expect_attempt = [&]() {
+        for( int i = 0; i < 10 && state.attempt_sequence == start; ++i ) {
+            stalker.plan();
+            step();
+        }
+        REQUIRE( state.attempt_sequence == start + 1 );
+        CHECK( state.attempts_spent == 1 );
+        stalker.plan();
+        CHECK( state.phase != lifecycle_phase::attacking );
+    };
+
+    SECTION( "a healthy lone survivor at night gets a real attempt" ) {
+        expect_attempt();
+    }
+    SECTION( "replanning and approaching a shadow do not trigger a free attack" ) {
+        for( int i = 0; i < 12; ++i ) {
+            stalker.plan();
+            REQUIRE( state.phase != lifecycle_phase::attacking );
+        }
+        set_time( calendar::turn + 1_turns );
+        stalker.plan();
+        REQUIRE( state.phase != lifecycle_phase::attacking );
+        set_time( calendar::turn + 1_turns );
+        you.setpos( here, center + point::east );
+        refresh_writhing_stalker_arena( here );
+        stalker.plan();
+        CHECK( state.phase != lifecycle_phase::attacking );
+        CHECK( state.attempt_sequence == start );
+    }
+    SECTION( "injury overrides a nighttime opening even after two turns" ) {
+        stalker.plan();
+        set_time( calendar::turn + 2_turns );
+        stalker.set_hp( 1 );
+        stalker.plan();
+        CHECK( state.phase == lifecycle_phase::retreating );
+        CHECK( state.attempt_sequence == start );
+    }
+    SECTION( "a moving target stays in the same ambush once it spots the Stalker" ) {
+        for( const point &offset : { point::south, point::south_west } ) {
+            monster &z = spawn_test_monster( mon_zombie.str(), center + offset );
+            z.aggro_character = true;
+            z.set_dest( you.pos_abs() );
+        }
+        REQUIRE_FALSE( you.sees( here, stalker ) );
+        stalker.plan();
+        REQUIRE( state.phase == lifecycle_phase::attacking );
+        const int began = state.phase_entered_turn;
+        REQUIRE( state.attempt_sequence == start );
+
+        SECTION( "getting spotted on the way in does not cancel the first swing" ) {
+            step();
+            REQUIRE( you.sees( here, stalker ) );
+            expect_attempt();
+        }
+        SECTION( "a step away and a reload preserve the original deadline" ) {
+            const bool already_moved = GENERATE( true, false );
+            if( already_moved ) {
+                step();
+            } else {
+                set_time( calendar::turn + 1_turns );
+            }
+            you.setpos( here, center + point::west );
+            refresh_writhing_stalker_arena( here );
+            REQUIRE( rl_dist( stalker.pos_abs(), you.pos_abs() ) == ( already_moved ? 3 : 4 ) );
+            REQUIRE( writhing_stalker::can_observe_actor( stalker, you ) );
+            stalker.plan();
+            REQUIRE( state.phase == lifecycle_phase::attacking );
+            REQUIRE( stalker.get_dest() == you.pos_abs() );
+            CHECK( state.phase_entered_turn == began );
+            stalker = round_trip_writhing_stalker( stalker );
+            expect_attempt();
+        }
+        SECTION( "replanning cannot spend or renew the ten world turns" ) {
+            for( int i = 0; i < 12; ++i ) {
+                stalker.plan();
+            }
+            set_time( calendar::turn + 9_turns );
+            stalker.plan();
+            REQUIRE( state.phase == lifecycle_phase::attacking );
+            CHECK( state.phase_entered_turn == began );
+            stalker = round_trip_writhing_stalker( stalker );
+            set_time( calendar::turn + 1_turns );
+            stalker.plan();
+            CHECK( state.phase == lifecycle_phase::retreating );
+            CHECK( state.cooldown_active( to_turn<int>( calendar::turn ) ) );
+            CHECK( state.attempt_sequence == start );
+        }
+        SECTION( "serious injury breaks off the rush" ) {
+            stalker.set_hp( 1 );
+            set_time( calendar::turn + 1_turns );
+            stalker.plan();
+            CHECK( state.phase == lifecycle_phase::retreating );
+            CHECK( state.attempt_sequence == start );
+        }
+        SECTION( "a visible but sealed target cannot sustain a rush" ) {
+            const auto origin = stalker.pos_bub();
+            for( const auto &p : here.points_in_radius( origin, 1 ) ) {
+                if( p != origin ) {
+                    here.ter_set( p, ter_id( "t_reinforced_glass" ) );
+                }
+            }
+            refresh_writhing_stalker_arena( here );
+            set_time( calendar::turn + 1_turns );
+            REQUIRE( writhing_stalker::can_observe_actor( stalker, you ) );
+            stalker.plan();
+            CHECK( state.phase == lifecycle_phase::retreating );
+            CHECK( state.attempt_sequence == start );
+        }
+        SECTION( "loss of sight ends the rush without learning a hidden step" ) {
+            here.ter_set( center + point::east, ter_id( "t_wall" ) );
+            you.setpos( here, center + point::west );
+            refresh_writhing_stalker_arena( here );
+            set_time( calendar::turn + 1_turns );
+            REQUIRE_FALSE( writhing_stalker::can_observe_actor( stalker, you ) );
+            stalker.plan();
+            CHECK( state.phase != lifecycle_phase::attacking );
+            CHECK( state.last_observed_position == here.get_abs( center ) );
+            CHECK( state.attempt_sequence == start );
+        }
+    }
+    clear_map_without_vision();
+    clear_avatar();
+}
