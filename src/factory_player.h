@@ -84,9 +84,11 @@ inline std::string visible_identity( avatar &player, const distraction &target )
             continue;
         }
         if( const npc *person = actor->as_npc() ) {
-            if( target.npc_id == 0 || target.npc_id != person->getID().get_value() ||
-                person->getID() == player.getID() || camp_member( *person ) ) {
+            if( target.npc_id == 0 || target.npc_id != person->getID().get_value() ) {
                 continue;
+            }
+            if( person->getID() == player.getID() || camp_member( *person ) ) {
+                throw std::runtime_error( "Protected player, camp or outing member: " + target.name );
             }
         } else if( !actor->as_monster() || target.npc_id != 0 ) {
             continue;
@@ -97,7 +99,7 @@ inline std::string visible_identity( avatar &player, const distraction &target )
         match = harness_creature_identity( *actor );
     }
     if( match.empty() ) {
-        throw std::runtime_error( "No eligible visible setup target with that identity and position" );
+        throw std::runtime_error( "No matching visible setup target: " + target.name );
     }
     // The native handler selects by identity alone. Reject an ambiguous
     // identity even if just one instance matched the expected coordinates.

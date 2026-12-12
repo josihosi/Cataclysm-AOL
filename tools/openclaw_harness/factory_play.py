@@ -11,8 +11,9 @@ import subprocess
 import sys
 import time
 
-from factory_game import choose, key, launch, load, remaining, save, select
+from factory_game import choose, key, launch, load, remaining, save, select, separation
 from factory_session import FactorySession
+import factory_player
 from play_cli import session_lock
 
 
@@ -41,7 +42,7 @@ def settle(session, view, deadline):
 
 def sample(view):
     return {k: view.get(k) for k in ("frame", "turn", "pos", "pos_current", "owner", "player",
-                                      "request_id", "bridge_pid", "stationary_end")}
+                                      "request_id", "bridge_pid", "stationary_end", "hostiles")}
 
 
 def wait_action(turns, view, spec):
@@ -49,7 +50,7 @@ def wait_action(turns, view, spec):
     if wait and turns >= 60:
         choices = [n for n in wait["minutes"] if n * 60 <= turns]
         if choices:
-            return dict(action="wait", minutes=max(choices), policy=spec.get("policy", "stop"))
+            return dict(action="wait", minutes=max(choices), policy=factory_player.wait_policy(spec))
     return {"action": "world.pause"}
 
 
@@ -57,8 +58,17 @@ def next_choice(spec, trace, view, deadline):
     mode = spec["mode"]
     start = trace[0]
     elapsed = view["turn"] - start["turn"]
-    if view["owner"] in ("terminal", "main_menu") or view.get("stationary_end"):
+    if view["owner"] in ("terminal", "main_menu"):
         return None, 0
+    leave = view.get("stationary_end")
+    if leave:
+        # A movement receipt can describe a blocked step. Keep the stationary
+        # result sealed even if the player needs another decision to withdraw.
+        if (view["owner"] == "world" and view.get("pos_current")
+                and view["pos"] != leave["pos"]) or sum(bool(t.get("stationary_end")) for t in trace) >= 5:
+            return None, 0
+        return choose(view, spec, "You decided to leave, but have not moved yet. Check the latest "
+                      "message and choose a safe way out, or stop if blocked.", deadline, can_finish=True)
     if view["owner"] != "world":
         if view["owner"] == "activity_wait":
             if trace[-1].get("action") in ("game.observe", "prompt.choose", "activity.continue"):
@@ -95,10 +105,17 @@ def next_choice(spec, trace, view, deadline):
         left = spec["turns"] - elapsed
         if left <= 0 or view.get("stationary_end"):
             return None, 0
+        if spec.get("interrupt_response") == "stop" and any(
+                t["owner"] in ("activity_distraction", "prompt") for t in trace):
+            return None, 0
         last = trace[-1]
         if view.get("remaining_turns") and last.get("action") in (
                 "wait", "prompt.choose", "activity.stop", "prompt.cancel", "activity.pause"):
             left = min(left, view["remaining_turns"])
+            if spec.get("interrupt_response") == "flee":
+                return choose(view, spec, "You stopped waiting after an interruption. Your remaining "
+                              "goal is to move one square away from danger. Choose an escape direction "
+                              "or stop if there is no way out.", deadline, can_finish=True)
             return choose(view, spec, f"Wait interrupted. At most {left} turns left on this wait. "
                           "You can end the observation if unsafe.", deadline, can_finish=True)
         return wait_action(left, view, spec), 0
@@ -114,6 +131,17 @@ def next_choice(spec, trace, view, deadline):
     else:
         instruction = (f"You started at {start['pos']}. Choose your own approach. "
                        "Use the visible map. If an action made no progress, try a different approach.")
+        point = spec.get("visit_and_return")
+        if point:
+            view = dict(view, navigation=point)
+            instruction += f" Walk to {point}, then back to {start['pos']}."
+        if point and any(t["owner"] == "world" and t.get("pos_current") and t["pos"] == point
+                         for t in trace):
+            if view.get("pos_current") and view["pos"] == start["pos"]:
+                return None, 0
+            view = dict(view, navigation=start["pos"])
+            instruction = (f"You visited {point}. Return to your starting square {start['pos']}. "
+                           f"You are now at {view['pos']}.")
     return choose(view, spec, instruction, deadline, can_finish=mode == "explore" and len(trace)>1)
 
 
@@ -124,7 +152,12 @@ def outcome(spec, trace):
         return "inconclusive", "Missing or inconsistent game clock"
     if end["owner"] == "terminal":
         return "interrupted", f"Terminal screen at turn {end['turn']}"
-    if end["owner"] != "world" or end["stationary_end"]:
+    if end["stationary_end"]:
+        leave = end["stationary_end"]
+        moved = end["owner"] == "world" and end.get("pos_current") and end["pos"] != leave.get("pos")
+        movement = f"Position changed to {end['pos']}" if moved else "No displacement confirmed"
+        return "interrupted", f"Watch ended on turn {leave.get('turn', end['turn'])}. {movement}."
+    if end["owner"] != "world":
         return "interrupted", "Observation interrupted"
     world = [r for r in trace if r["owner"] == "world"]
     points = [r.get("pos") for r in world]
@@ -155,6 +188,41 @@ def outcome(spec, trace):
             return "pass", f"Walked away and back to {points[0]} in {elapsed} turns"
     return "inconclusive", f"Observed {elapsed} turns. No verified terminal condition."
 
+
+
+def interruption_outcome(expected, trace):
+    """Assess the reaction separately from a successful uninterrupted watch."""
+    event = next((i for i, t in enumerate(trace) if t.get("action") == "wait"
+                  and t["owner"] in ("activity_distraction", "prompt")), None)
+    if event is None:
+        return "inconclusive", "No spontaneous interruption was observed"
+    after = trace[event+1:]
+    frames = [r for r in after if r["owner"] == "world" and r.get("pos_current")]
+    if (not frames or not after or after[0].get("action") not in
+            {"prompt.choose", "prompt.cancel", "activity.stop", "activity.pause"}
+            or any(t.get("action") == "wait" for t in after)
+            or any(not t.get("pos_current") or not factory_player.point(t.get("pos"))
+                   for t in trace if t["owner"] == "world")
+            or frames[0]["pos"] != trace[0]["pos"]):
+        return "interrupted", "No confirmed end to the original wait"
+    if frames[0]["turn"] >= trace[0]["turn"] + 60:
+        return "fail", "The player continued the wait after the interruption"
+    if expected == "stop" and len(frames) == 1 and not frames[0].get("stationary_end"):
+        return "pass", f"Stopped on the same square at turn {frames[0]['turn']}"
+    if expected == "flee":
+        for previous, frame in zip(frames, frames[1:]):
+            if (frame is frames[-1] and frame.get("stationary_end")
+                    and frame.get("action", "").startswith("world.move.") and frame["turn"] > previous["turn"]
+                    and max(abs(a-b) for a,b in zip(frame["pos"], previous["pos"])) == 1
+                    and previous["pos"] == trace[0]["pos"]):
+                threats = previous.get("hostiles")
+                if threats:
+                    before = separation(previous["pos"], threats)
+                    after = separation(frame["pos"], threats)
+                    if after <= before:
+                        return "fail", f"Moved to {frame['pos']} without increasing distance from danger"
+                return "pass", f"Wait interrupted at {trace[event]['turn']}. Moved to {frame['pos']}."
+    return "fail", "The requested response did not occur"
 
 
 def verify_projection(root, projection, request):
@@ -301,6 +369,9 @@ def perform(folder, config, spec, session, launch_info):
     trace = progress["trace"]
     view = settle(session, session.ready(min(10, remaining(deadline))), deadline)
     if not trace:
+        setup = launch_info.get("setup")
+        if setup and (view["turn"] != setup["turn"] or view["pos"] != setup["player"]):
+            raise ValueError("First live frame differs from the native player setup")
         trace.append(sample(view))
         save(path, progress)
     elif sample(view) != {k:trace[-1].get(k) for k in sample(view)}:
@@ -337,7 +408,7 @@ def perform(folder, config, spec, session, launch_info):
             if role and len(trace) == 1:
                 save(folder.parent / ("active.json" if role == "wait" else "prepared.json"),
                      {"aborted": True})
-            if action and spec["mode"] in ("stationary", "scout_walk"):
+            if action and not view.get("stationary_end") and spec["mode"] in ("stationary", "scout_walk"):
                 progress["ended_early"] = view["turn"]
             progress["done"] = True
             save(path, progress)
@@ -383,7 +454,20 @@ def perform(folder, config, spec, session, launch_info):
             else:
                 result, evidence = facts["outcome"], facts["evidence"]
                 findings = [dict(f, case=spec["id"]) for f in facts.get("findings", [])]
-    return dict(sample=measured,
+    response = spec.get("interrupt_response")
+    if (response and trace[-1]["owner"] == "world"
+            and (result != "inconclusive" or evidence.startswith("Observed "))):
+        result, evidence = interruption_outcome(response, trace)
+    damage = None
+    if "damage_after" in spec and result == "pass":
+        damage = factory_player.damage_result(folder, spec, launch_info["setup"],
+                                               end_turn=trace[-1]["turn"])
+        if damage["first_loss_turn"] is None:
+            result, evidence = "inconclusive", "No HP loss observed after invincibility ended"
+        else:
+            evidence = (f"Invincibility ended at turn {damage['release_turn']}. "
+                        f"HP first dropped at {damage['first_loss_turn']} by {damage['loss']}.")
+    return dict(sample=measured, damage=damage,
                 case=spec["id"], session=launch_info["native_run_id"], outcome=result,
                 evidence=evidence, findings=findings, start=trace[0], end=trace[-1],
                 game=identity(session), actions=len(trace)-1, decisions=progress["decisions"],
@@ -394,6 +478,10 @@ def worker(folder):
     config = load(folder.parent / "campaign.json")
     spec, = [s for s in config["cases"] if s["id"] == folder.name]
     deadline = config["deadline"]
+    for var in ("OPENCLAW_FACTORY_SCOUT_TRACE", "OPENCLAW_FACTORY_DAMAGE_TRACE",
+                "OPENCLAW_FACTORY_DAMAGE_AFTER"):
+        os.environ.pop(var, None)
+    os.environ.update(factory_player.environment(folder, spec))
     if spec.get("scouts"):
         os.environ["OPENCLAW_FACTORY_SCOUT_TRACE"] = str(folder / "scout.jsonl")
     with session_lock(folder / "worker.lock"):
@@ -410,6 +498,7 @@ def worker(folder):
         if not target.exists():
             playable = time.time()
             try:
+                info["setup"] = factory_player.verify(folder, spec, run_id=info["native_run_id"])
                 result = perform(folder, config, spec, controller, info)
             except ValueError as exc:
                 # A rejected decision is terminal for this attempt. Ambiguous
@@ -423,7 +512,8 @@ def worker(folder):
                 result = dict(case=spec["id"], session=info["native_run_id"],
                               outcome="interrupted", evidence="Campaign deadline reached",
                               end=sample(state), pending=state.get("pending"))
-            result.update(started=info.get("started", began), playable=playable, ended=time.time())
+            result.update(started=info.get("started", began), playable=playable, ended=time.time(),
+                          setup=info.get("setup"), wait_policy=factory_player.wait_policy(spec))
             save(target, result)
         result = load(target)
         close = controller.close(result["evidence"][:500], wait_seconds=60)
@@ -452,7 +542,17 @@ def validate(cases, slots):
             raise ValueError("Walking comparison needs a route")
         if spec.get("scouts") and spec["mode"] not in ("stationary", "scout_walk"):
             raise ValueError("Scout observation requires a stationary or walking case")
-        if spec.get("policy", "stop") not in ("stop", "safe"):
+        factory_player.settings(spec)
+        if "visit_and_return" in spec and (spec["mode"] != "explore"
+                or not factory_player.point(spec["visit_and_return"])):
+            raise ValueError("A visit needs an exploration case and a map square")
+        if "damage_after" in spec and (spec.get("interrupt_response") or spec.get("challenge")):
+            raise ValueError("Measure damage separately from a handoff or a reaction to an interruption")
+        if spec.get("interrupt_response") and (spec["mode"] != "stationary" or spec.get("scouts")
+                or spec["turns"] < 60 or spec.get("challenge")
+                or spec["interrupt_response"] not in ("stop", "flee") or factory_player.wait_policy(spec) != "stop"):
+            raise ValueError("Interruption tests need a separate stationary case and the stop policy")
+        if factory_player.wait_policy(spec) not in ("stop", "safe", "ignore"):
             raise ValueError("Unknown interruption policy")
         if type(spec.get("max_actions", 32)) is not int or spec.get("max_actions", 32) < 1:
             raise ValueError("Expected a positive limit on actions")

@@ -336,7 +336,7 @@ class PilotTest(FolderTest):
                 play.validate(cases, slots)
 
     def test_waits_respect_time_left_and_return_interruptions_to_player(self):
-        self.assertEqual(play.wait_action(299, view(0), self.spec), dict(action="wait", minutes=1, policy="stop"))
+        self.assertEqual(play.wait_action(299, view(0), self.spec), dict(action="wait", minutes=1, policy="ignore"))
         self.assertEqual(play.wait_action(300, view(0), dict(self.spec, policy="safe"))["policy"], "safe")
         self.assertEqual(play.wait_action(30, view(0), self.spec), {"action": "world.pause"})
         trace = [view(100), view(130, action="wait")]
@@ -345,6 +345,94 @@ class PilotTest(FolderTest):
             self.assertEqual((choice, cost), ({"action": "world.pause"}, 8))
             decide.assert_called_once()
         self.assertEqual(play.next_choice(self.spec, trace, view(160), self.deadline), (None, 0))
+
+    def test_blocked_escape_allows_a_new_decision_but_never_restarts_the_watch(self):
+        start = view(100)
+        leaving = dict(pos=start["pos"], turn=102, reason="leave after noise")
+        block = view(102, stationary_end=leaving, action="world.move.west",
+                     actions=[{"action": n} for n in ("world.pause", "world.move.east",
+                                                       "world.toggle_safemode", "world.debug_menu")])
+        with patch.object(game, "select", return_value=(0, 7)) as decide:
+            choice, _ = play.next_choice(self.spec, [start, block], block, self.deadline)
+            self.assertEqual(choice, {"action":"world.move.east"})
+            self.assertEqual([a.strip() for a in decide.call_args.args[1]][:2],
+                             ["world.move.east", "world.toggle_safemode"])
+        stopped, reason = play.outcome(self.spec, [start, block])
+        self.assertEqual(stopped, "interrupted")
+        self.assertIn("No displacement", reason)
+        moved = view(103, (3,4,0), stationary_end=leaving)
+        self.assertEqual(play.next_choice(self.spec, [start, block, moved], moved, self.deadline),
+                         (None, 0))
+        result, reason = play.outcome(self.spec, [start, block, moved])
+        self.assertEqual(result, "interrupted")
+        self.assertIn("Position changed", reason)
+
+    def test_exploration_controls_require_a_visit_and_physical_return(self):
+        start = view(100)
+        end = view(104)
+        spec = dict(self.spec, mode="explore", visit_and_return=[4,4,0])
+        one = view(101, (3,4,0))
+        two = view(102, (4,4,0))
+        trace = [start, one, two, view(103,(3,4,0)), end]
+        self.assertEqual(play.outcome(spec, trace)[0], "pass")
+        self.assertEqual(play.next_choice(spec, trace, end, self.deadline), (None, 0))
+        for bad in ([start, one, end], [start, two, end], trace[:-1]):
+            self.assertEqual(play.outcome(spec, bad)[0], "inconclusive")
+
+    def test_interruption_needs_a_cancel_then_a_paid_step(self):
+        cancel = [view(100), view(101, owner="prompt", action="wait"),
+                  view(102, action="prompt.choose")]
+        move = view(103, (3,4,0), action="world.move.east", stationary_end={"turn":102, "pos":[2,4,0]})
+        self.assertEqual(play.interruption_outcome("stop", cancel)[0], "pass")
+        self.assertEqual(play.interruption_outcome("flee", cancel+[move])[0], "pass")
+        cancel[-1]["hostiles"] = [[-1,5,0]]
+        self.assertEqual(play.interruption_outcome("flee", cancel+[move])[0], "pass")
+        closer = dict(move, pos=[1,3,0], action="world.move.northwest")
+        self.assertEqual(play.interruption_outcome("flee", cancel+[closer])[0], "fail")
+        for trace in (cancel, cancel+[dict(move, turn=102)], cancel+[dict(move, pos=[2,4,0])],
+                      cancel+[dict(move, pos_current=False)], cancel+[dict(move, action="world.pause")],
+                      cancel[:2]+[dict(cancel[2],turn=160),dict(move,turn=161)]):
+            self.assertNotEqual(play.interruption_outcome("flee", trace)[0], "pass")
+
+    def test_flee_goal_survives_the_cancellation_prompt(self):
+        spec = dict(self.spec, interrupt_response="flee")
+        now = view(102, action="prompt.choose", remaining_turns=58, hostiles=[[-1,5,0]],
+                   actions=[{"action":"world.move.east", "requires_leave_reason":True}])
+        with patch.object(game, "select", return_value=(0, 3)) as decide:
+            choice, _ = play.next_choice(spec, [view(100), now], now, self.deadline)
+        prompt, labels, _ = decide.call_args.args
+        self.assertIn("move one square away", prompt)
+        self.assertIn("nearest visible threat 4", labels[0])
+        self.assertEqual(choice["action"], "world.move.east")
+
+    def test_luna_cancels_and_stays_after_two_turns(self):
+        session = Mock()
+        session.ready.return_value = view(100)
+        session.reply.side_effect = [view(101, owner="prompt", pos_current=False),
+                                     view(102, remaining_turns=58)]
+        case = dict(self.spec, interrupt_response="stop")
+        with patch.object(play, "choose", return_value=({"action":"prompt.choose"}, 4)), \
+                patch.object(play, "identity", return_value=[12,14,"run-a","profile-a"]):
+            result = play.perform(self.root, {"deadline": self.deadline}, case,
+                                  session, dict(native_run_id="run-a", cost=0))
+        self.assertEqual(result["outcome"], "pass")
+        self.assertEqual(result["actions"], 2)
+
+    def test_a_completed_damage_watch_requires_an_observed_loss(self):
+        for loss in (None, 104):
+            folder = self.root / str(loss)
+            folder.mkdir()
+            session = Mock()
+            session.ready.return_value = view(100)
+            session.reply.return_value = view(160)
+            measurement = dict(release_turn=103, first_loss_turn=loss, loss={"torso": 1} if loss else {})
+            with patch.object(play.factory_player, "damage_result", return_value=measurement) as assess, \
+                    patch.object(play, "identity", return_value=[12,14,"run-a","profile-a"]):
+                result = play.perform(folder, {"deadline": self.deadline}, dict(self.spec, damage_after=3),
+                                      session, dict(native_run_id="run-a", cost=0, setup={"turn":100, "player":[2,4,0]}))
+            self.assertEqual(result["outcome"], "pass" if loss else "inconclusive")
+            self.assertEqual(result["damage"], measurement)
+            self.assertEqual(assess.call_args.kwargs, {"end_turn":160})
 
     def test_only_observed_progress_counts(self):
         start = view(100)
@@ -412,6 +500,10 @@ class PilotTest(FolderTest):
         controller.state.return_value = view(100)
         controller.close.return_value = {"phase": "closed"}
         info = dict(session=str(folder), binding_id="bound-a", native_run_id="run-a", cost=3)
+        game.save(folder/"player-setup.json", dict(ok=True, player=[2,4,0], turn=100, traits_before=[],
+                    run_id="run-a", traits_after=["DEBUG_LS", "DEBUG_NODMG"], interventions=[],
+                    safe_mode_before=True, auto_safe_mode_before=True,
+                    safe_mode_after=False, auto_safe_mode_after=False))
         return folder, controller, info
 
     def test_ambiguous_request_stays_reconnectable(self):

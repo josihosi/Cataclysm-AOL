@@ -5,7 +5,7 @@ native_run_id (status.json binding_id and session_descriptor.run_id).
 Use ready() to get/collect the current frame. Echo its ticket separately
 from the chosen action. A native choice has action and optional target
 (stable_id) and params (string map). A bounded wait has action="wait",
-minutes and policy="stop" or "safe". A stationary observer can flee with
+minutes and policy="stop", "safe" or "ignore". A stationary observer can flee with
 an explicit leave reason on a movement action, ending that observation.
 
 takeover() replaces the player without collecting input. end() seals play.
@@ -27,7 +27,8 @@ from gameplay_display import world_look
 
 _DURATIONS = {1: "1m", 5: "5m", 30: "30m", 60: "1h", 120: "2h",
               180: "3h", 360: "6h", 1440: "day"}
-_POLICIES = {"stop": "stop_on_interruption", "safe": "handle_classified_non_dangerous"}
+_POLICIES = {"stop": "stop_on_interruption", "safe": "handle_classified_non_dangerous",
+             "ignore": "ignore_danger_and_interruptions"}
 _QUIT = {"world": "world.save_quit", "main_menu": "main_menu.quit"}
 
 
@@ -43,6 +44,25 @@ def _position(facts):
     pos = facts.get("avatar", {}).get("absolute_ms")
     if isinstance(pos, list) and len(pos) == 3 and all(type(n) is int for n in pos):
         return pos
+
+
+def _visible_hostiles(facts):
+    """Expose only the positions already visible to the player in this frame."""
+    rows = facts.get("visible_entities", [])
+    if isinstance(rows, str):
+        try:
+            rows = json.loads(rows)
+        except ValueError:
+            return []
+    if not isinstance(rows, list):
+        return []
+    positions = []
+    for row in rows:
+        if isinstance(row, dict) and row.get("attitude") == "hostile":
+            pos = row.get("absolute_ms")
+            if isinstance(pos, list) and len(pos) == 3 and all(type(n) is int for n in pos):
+                positions.append(pos)
+    return positions
 
 
 def _situation(snapshot):
@@ -137,7 +157,7 @@ def _validate(action, choices):
         if (set(action) != {"action", "minutes", "policy"} or
                 type(action["minutes"]) is not int or action["minutes"] not in choice["minutes"]
                 or action["policy"] not in choice["policy"]):
-            raise ValueError("choose_available_minutes_and_explicit_safe_or_stop")
+            raise ValueError("choose_available_minutes_and_wait_policy")
         return
     params = action.get("params", {})
     if not isinstance(params, dict) or not all(_text(k) and isinstance(v, str)
@@ -406,6 +426,8 @@ class FactorySession:
                     ticket = {k: state[k] for k in ("game_id", "binding_id", "run_id",
                                                       "player", "decision", "frame")}
                     state.update(phase="ready", ticket=ticket)
+                    if snapshot["owner"] == "world":
+                        extra["hostiles"] = _visible_hostiles(snapshot["current"]["facts"])
                     extra.update(text=_situation(snapshot), actions=_choices(
                         snapshot, state, client.state.get("operation_availability", {})))
         _atomic_json(self.path, state)

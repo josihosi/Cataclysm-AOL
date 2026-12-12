@@ -28341,7 +28341,6 @@ bool game::do_turn()
     // Increment game turn
     const bool advancing_game_turn = !new_game;
     if( new_game ) {
-        factory_player::setup();
         factory_scout::observe( "start" );
         new_game = false;
         weather.on_game_start();
@@ -28349,7 +28348,6 @@ bool game::do_turn()
         gamemode->per_turn();
         calendar::turn += 1_turns;
     }
-    factory_player::observe_damage();
     openclaw_harness_turn_trace turn_trace( advancing_game_turn,
                                             to_turns<int>( calendar::turn - calendar::turn_zero ),
                                             to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) );
@@ -28366,6 +28364,13 @@ bool game::do_turn()
     if( npcs_dirty ) {
         load_npcs();
     }
+
+    // The loaded NPC roster only becomes available here. Resolve setup
+    // targets on the first turn before any timed events or player input.
+    if( !advancing_game_turn ) {
+        factory_player::setup();
+    }
+    factory_player::observe_damage();
 
     timed_event_manager &timed_events = get_timed_events();
     timed_events.process();

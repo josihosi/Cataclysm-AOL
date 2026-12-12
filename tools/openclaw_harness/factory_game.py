@@ -108,31 +108,55 @@ def launch(folder, spec, receipt, deadline):
     return load(record)
 
 
+def separation(point, threats):
+    return min(max(abs(a-b) for a,b in zip(point, threat)) for threat in threats)
+
+
 def choose(view, spec, instruction, deadline, *, can_finish=False):
     """Offer the native actions. Routine waits do not need a decision per minute."""
     entries, labels = [], []
+    goal = view.get("navigation")
+    threats = view.get("hostiles") if spec.get("interrupt_response") == "flee" else None
     for item in view["actions"]:
         name = item["action"]
         if name.startswith(("debug.", "world.debug", "main_menu.")) or name in {
                 "world.save_quit", "world.quicksave", "world.save", "world.quit"}:
             continue
-        if (spec["mode"] == "stationary" and name.startswith("world.move")
+        leaving = bool(view.get("stationary_end"))
+        if leaving and view["owner"] == "world" and not (
+                name.startswith("world.move.") or name == "world.toggle_safemode"):
+            continue
+        if (spec["mode"] == "stationary" and not leaving and name.startswith("world.move")
                 and not (view.get("remaining_turns") and item.get("requires_leave_reason"))):
             continue
         if name in ("world.wait", "wait"):
             continue
         entries.append({k: item[k] for k in ("action", "target", "params") if k in item})
         label = name + " " + str(item.get("label") or item.get("target") or "")
+        if (goal or threats) and view.get("pos_current") and name.startswith("world.move."):
+            direction = name.split(".")[-1]
+            dx = int("east" in direction) - int("west" in direction)
+            dy = int("south" in direction) - int("north" in direction)
+            if dx or dy:
+                x, y, z = view["pos"]
+                target = [x + dx, y + dy, z]
+                label = f"{direction} toward {target}"
+                if goal:
+                    label += f" (distance to goal {sum(abs(a-b) for a,b in zip(target,goal))})"
+                if threats:
+                    label += f" (distance from nearest visible threat {separation(target, threats)})"
         if item.get("requires_leave_reason"):
             label += " (leave the observation point for safety)"
             entries[-1]["leave"] = "Luna chose to leave for safety after an interruption"
         labels.append(label)
-    if (not view.get("remaining_turns") or view["remaining_turns"] >= 60) and any(
+    if (not view.get("stationary_end") and
+            (not view.get("remaining_turns") or view["remaining_turns"] >= 60)) and any(
             i["action"] == "wait" and 1 in i["minutes"] for i in view["actions"]):
         labels.append("Wait in place for one minute or until interrupted")
         entries.append({"action": "wait", "policy": "stop", "minutes": 1})
     if can_finish:
-        labels.append("Finish now if the objective is met, blocked or unsafe")
+        labels.append("Stop if escape is blocked" if spec.get("interrupt_response") == "flee"
+                      else "Finish now if the objective is met, blocked or unsafe")
         entries.append({"action": "done"})
     if not labels:
         raise ValueError("Game has no available ordinary decisions")
@@ -142,6 +166,11 @@ def choose(view, spec, instruction, deadline, *, can_finish=False):
     prompt = (f"Goal: {objective}\n{instruction}\n"
               f"Current turn {view['turn']}, position {view['pos']}\n"
               f"Recent play: {str(recent)[-900:]}\n{view.get('text','')[:5000]}")
+    if goal:
+        prompt += f"\nNext destination {goal}. Choose a step closer if clear. Current square {view['pos']}."
+    if threats:
+        prompt += (f"\nNearest visible danger is {separation(view['pos'], threats)} squares away. "
+                   "If you flee, choose a step that increases the distance.")
     index, cost = select(prompt, labels, deadline)
     entry = entries[index]
     if entry["action"] in ("radio_chat.draft", "prompt.submit", "menu.filter"):

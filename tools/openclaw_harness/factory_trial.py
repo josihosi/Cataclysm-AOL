@@ -63,13 +63,14 @@ def prepare(job, lite, build, world, seconds, budget=None):
     adapter = job / "play.json"
     save(adapter, dict(build=str(build), root=str(job / "games"), slots=2))
     case = dict(world=str(world), scouts=True, discovery=True, turns=600, max_actions=120,
-                policy="stop")
+                preset="observer", policy="ignore")
     cases = [dict(case, id="stationary", mode="stationary",
                   question="Observe whether both scouts reach their assigned lookout while you stay here."),
              dict(case, id="walking", mode="scout_walk", walk=["west","west","east","east"],
                   question="Walk two steps west and back, then wait to see whether both scouts reach the lookout.")]
     deps = [harness / name for name in ("factory_scout.py", "factory_build.py", "factory_session.py",
-                                        "factory_objectives.py", "factory_game.py", "world_scratch.py")]
+                                        "factory_objectives.py", "factory_game.py", "world_scratch.py",
+                                        "factory_player.py")]
     world_inputs = sorted(p for p in world.rglob("*") if p.is_file())
     if not world_inputs or any(p.is_symlink() for p in world.rglob("*")):
         raise ValueError("Empty or linked world")

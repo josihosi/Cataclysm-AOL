@@ -85,6 +85,15 @@ class FactorySessionTest(unittest.TestCase):
         self.a = Game(self.root / "A")
         self.s = self.a.session
 
+    def test_only_visible_hostiles_supply_escape_distances(self):
+        session = self.a.session
+        self.assertEqual(session.ready()["phase"], "pending")
+        visible = [{"name": "dog", "absolute_ms":[3,4,0], "attitude":"hostile"},
+                   {"name":"Casey", "absolute_ms":[1,1,0], "attitude":"friendly"}]
+        self.a.publish(facts={"avatar":{"absolute_ms":[1,2,0]}, "visible_entities":json.dumps(visible),
+                              "diagnostic_active_monsters":[{"absolute_ms":[1,3,0], "attitude":"hostile"}]})
+        self.assertEqual(session.ready()["hostiles"], [[3,4,0]])
+
     def test_hot_takeover_independent_game_and_repeated_ready(self):
         a = self.a.start()
         self.assertNotIn("DO NOT SHOW", a["text"])
@@ -130,9 +139,14 @@ class FactorySessionTest(unittest.TestCase):
         self.assertEqual(self.s.ready()["turn"], 501)
         self.assertEqual(len(self.a.requests()), 2)
 
+    def test_explicit_unsafe_wait_is_translated_for_the_native_game(self):
+        self.s.reply(self.a.start()["ticket"], dict(WAIT, policy="ignore"))
+        wait, = [r["wait"] for r in self.a.requests() if "wait" in r]
+        self.assertEqual(wait["danger_handling"], "ignore_danger_and_interruptions")
+
     def test_interruption_with_partial_minute_and_explicit_pause(self):
         first = self.a.start()
-        for bad in ({"action": "wait", "minutes": 1}, dict(WAIT, policy="ignore"),
+        for bad in ({"action": "wait", "minutes": 1}, dict(WAIT, policy="unknown"),
                     {"action": "world.wait"}, {"action": "world.save_quit"},
                     dict(WAIT, minutes=True), {"action": "world.move.west"}, {"action": "world.debug"}):
             with self.assertRaises(ValueError):
