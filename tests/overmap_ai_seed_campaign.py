@@ -46,10 +46,14 @@ BROOD_SCENARIOS = (BROOD, BROOD_RELOAD)
 MIXED = 'mixed-journey-v1'
 NIGHT = 'mixed-night-v1'
 STALKER = 'stalker-handoff-v1'
-WORLD_SCENARIOS = (MIXED, NIGHT, STALKER)
+BUBBLE = {f'bubble-{name}-v1': f'bubble_{name}'
+          for name in ('edge', 'long', 'radio', 'interrupt', 'night')}
+BUBBLE_NIGHT = 'bubble-night-v1'
+WORLD_SCENARIOS = (MIXED, NIGHT, STALKER, BUBBLE_NIGHT)
 FINITE = 'cannibal-finite-return-v1'
 SMOKE = 'migo-smoke-return-v1'
-SCENARIOS = (SCENARIO, JOURNEY, CROSSING, CUSTODY, CUSTODY_AUTH, *BROOD_SCENARIOS, FINITE, SMOKE, *WORLD_SCENARIOS)
+SCENARIOS = (SCENARIO, JOURNEY, CROSSING, CUSTODY, CUSTODY_AUTH, *BROOD_SCENARIOS, FINITE, SMOKE, *WORLD_SCENARIOS,
+             *(s for s in BUBBLE if s != BUBBLE_NIGHT))
 FINITE_INPUT = 'tests/data/r067_retained_survivor_11371.json'
 FINITE_EVENTS = ('arrival', 'claim', 'return', 'settlement', 'reload')
 SMOKE_EVENTS = ('receipt', 'world_reload', 'boundary')
@@ -63,6 +67,7 @@ TEST = 'seed campaign first sight pilot'
 
 
 TEST_FILTERS = {
+    **{scenario: f'[{tag}]' for scenario, tag in BUBBLE.items()},
     SCENARIO: TEST, CROSSING: CROSSING_TEST,
     JOURNEY: 'seed campaign connected scout journey',
     CUSTODY: 'seed campaign bandit payment custody journey',
@@ -75,7 +80,20 @@ TEST_FILTERS = {
 }
 
 
+def bubble_inputs(scenario):
+    files = [f'tests/{BUBBLE[scenario]}.inc']
+    if scenario == 'bubble-edge-v1':
+        files.append('tests/data/r067_light_watch_boundary_8703.json')
+    if scenario == 'bubble-interrupt-v1':
+        files.append('tests/data/r067_pair_cohesion_5556981.json')
+    return {path: digest(ROOT / path) for path in files}
+
+
 def fixture_source(scenario):
+    if scenario == 'bubble-radio-v1':
+        return 'tests/bandit_live_world_natural_test.cpp'
+    if scenario == BUBBLE_NIGHT:
+        return 'tests/mixed_faction_journey_test.cpp'
     if scenario in BROOD_SCENARIOS:
         return 'tests/migo_campaign_active_clock_test.cpp'
     if scenario == STALKER:
@@ -145,6 +163,35 @@ def fixture_digest(world):
 def resolve(seed, game_seed, scenario=SCENARIO):
     if not (0 <= seed < 2**64 and 0 < game_seed < 2**32):
         raise ValueError('setup seed must be uint64; game seed must be nonzero uint32')
+    if scenario in BUBBLE:
+        if scenario == 'bubble-edge-v1':
+            flat = bool(seed & 8192)
+            geometry = seed & ~8192
+            if (geometry >= 6144 or (geometry & 1024 and geometry & 15) or
+                    (geometry >= 2048 and not geometry & 192) or
+                    (flat and geometry not in (128, 2176, 4224))):
+                raise ValueError('unsupported edge geometry')
+            setup = dict(side=('E', 'W', 'S', 'N', 'SE', 'NE', 'SW', 'NW')[seed & 7],
+                         motion=('still', 'parallel', 'toward-first', 'away-first')[seed >> 6 & 3],
+                         translated=bool(seed & 8), via_at_party=bool(seed & 16), inset=bool(seed & 32),
+                         reload=bool(seed & 256), cannibal=bool(seed & 512), reported=bool(seed & 1024))
+            if geometry >= 2048:
+                setup['steps'] = 2 if geometry & 2048 else 4
+            if flat:
+                setup['flat_lane'] = True
+        else:
+            if seed >= (4 if scenario == BUBBLE_NIGHT else 8):
+                raise ValueError('unsupported bubble journey')
+            setup = dict(motion='walk' if seed & 1 else 'still', reload=bool(seed & 2))
+            if scenario != BUBBLE_NIGHT:
+                key = {'bubble-long-v1': 'cannibal', 'bubble-radio-v1': 'solo',
+                       'bubble-interrupt-v1': 'casualty'}[scenario]
+                setup[key] = bool(seed & 4)
+        return {'scenario': scenario, 'setup_seed': seed, 'game_seed': game_seed,
+                'setup_rng': 'bubble-bits-v1', 'setup': setup,
+                'initial_world': 'McWilliams' if scenario == BUBBLE_NIGHT else 'disposable test world',
+                'events': [{'transition': BUBBLE[scenario], 'predicate': 'native journey assertions',
+                            'action': 'observe'}]}
     if scenario in (FINITE, SMOKE, *WORLD_SCENARIOS):
         names, setup = {
             FINITE: (FINITE_EVENTS, {'checkpoint': FINITE_INPUT, 'actor': 6}),
@@ -315,6 +362,8 @@ def initialize(directory, binary, setup_seeds, game_seeds, scenario=SCENARIO, fa
         extra.update(world=str(world), world_sha256=fixture_digest(world))
     if scenario == FINITE:
         extra['checkpoint_sha256'] = digest(ROOT / FINITE_INPUT)
+    if scenario in BUBBLE:
+        extra['bubble_inputs'] = bubble_inputs(scenario)
     lock = acquire(directory)
     with lock:
         path = directory / 'campaign.json'
@@ -845,7 +894,24 @@ def observe(recipe, records, code, crossing_events, milestones):
     scenario = recipe['scenario']
     report = {}
     outcome = 'native_failure' if code else 'pass'
-    if scenario in BROOD_SCENARIOS:
+    if scenario in BUBBLE:
+        expected = f"BUBBLE_OK {recipe['setup_seed']}".encode()
+        matches = records.rows(b'BUBBLE_OK', anchored=True)
+        end = next(matches, None)
+        valid = (end is not None and end[1] - end[0] == len(expected)
+                 and records.data[end[0]:end[1]] == expected and next(matches, None) is None)
+        first = last = None
+        for span in records.rows(b'BUBBLE_STEP ', anchored=True):
+            if first is None:
+                first = span
+            last = span
+        complete = valid and first is not None and first != last and last[0] < end[0]
+        if not code and not complete:
+            outcome = 'coverage_miss'
+        reached = {BUBBLE[scenario]: complete and not code}
+        obs = {'complete': complete, 'first': records.evidence(first) if first else None,
+               'last': records.evidence(last) if last else None}
+    elif scenario in BROOD_SCENARIOS:
         obs = brood_observation(records, scenario == BROOD_RELOAD, milestones)
         failure = obs.pop('first_failure')
         if failure and not code:
@@ -987,6 +1053,8 @@ def verify_inputs(state, after=False):
         raise RuntimeError('game data changed during attempt' if after else 'game data changed; create a new campaign')
     if digest(ROOT / fixture_source(scenario)) != state['native_source_sha256']:
         raise RuntimeError('working fixture changed; create a new campaign')
+    if scenario in BUBBLE and bubble_inputs(scenario) != state['bubble_inputs']:
+        raise RuntimeError('bubble fixture changed')
     if scenario == FINITE and digest(ROOT / FINITE_INPUT) != state['checkpoint_sha256']:
         raise RuntimeError('retained checkpoint changed')
     if scenario in WORLD_SCENARIOS and fixture_digest(Path(state['world'])) != state['world_sha256']:
@@ -1040,6 +1108,8 @@ def run(directory, limit=None, batch_lock=None):
                 elif scenario == CUSTODY_AUTH:
                     env['CAOL_CAMPAIGN_AUTH_SETUP'] = '1'
                 elif scenario in WORLD_SCENARIOS:
+                    if scenario == BUBBLE_NIGHT:
+                        env['CAOL_BUBBLE_CASE'] = str(a['recipe']['setup_seed'])
                     source = Path(state['world']).resolve()
                     if directory.resolve() == source or directory.resolve() in source.parents or source in directory.resolve().parents:
                         raise ValueError('source world and campaign directories must be disjoint')
@@ -1054,6 +1124,8 @@ def run(directory, limit=None, batch_lock=None):
                 elif scenario == SMOKE:
                     for option in ('PILOT', 'SAMPLE_PARTY', 'VISIBLE', 'RECLOAK', 'WORLD_RELOAD'):
                         env['CAOL_MIGO_RESPONSE_' + option] = '1'
+                elif scenario in BUBBLE:
+                    env['CAOL_BUBBLE_CASE'] = str(a['recipe']['setup_seed'])
                 elif scenario != CUSTODY:
                     env['CAOL_CAMPAIGN_ROLLING'] = str(setup['rolling'])
                 test_name = TEST_FILTERS[scenario]

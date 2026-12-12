@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -269,7 +270,11 @@ struct demand_driver {
     }
 };
 
-void mixed_journey( bool night )
+// The longer replay can watch the same turns and take over after departure.
+enum class night_event { input, turn, departed };
+using night_observer = std::function<void( const std::string &, bool, night_event )>;
+
+void mixed_journey( bool night, const night_observer &observe = {} )
 {
     // A trace can still have pending repeat rows at the end of the case.
     on_out_of_scope close_trace( []() {
@@ -282,7 +287,7 @@ void mixed_journey( bool night )
     REQUIRE( g->load( "McWilliams" ) );
     REQUIRE( to_turn<int>( calendar::turn ) == 5241593 );
     const int count = night ? 4 : 2;
-    const char *inactive = std::getenv( "CAOL_MIXED_INACTIVE" );
+    const char *inactive = observe ? nullptr : std::getenv( "CAOL_MIXED_INACTIVE" );
     const int extra = inactive ? std::stoi( inactive ) : 0;
     REQUIRE( ( extra == 0 || extra == 4 ) );
     REQUIRE_FALSE( ( night && extra != 0 ) );
@@ -378,6 +383,9 @@ void mixed_journey( bool night )
     const tripoint_abs_ms walk_target( 3396, 937, 0 );
     std::vector<long long> elapsed;
     while( now < limit && !reached ) {
+        if( observe ) {
+            observe( other, demand.paid, night_event::input );
+        }
         if( !night && now >= 5244900 && player.pos_abs() != walk_target ) {
             g->set_safe_mode( SAFE_MODE_OFF );
             map &here = get_map();
@@ -413,7 +421,11 @@ void mixed_journey( bool night )
             ++walk_steps;
         }
 
-        player.set_moves( 0 );
+        if( !observe ) {
+            player.set_moves( 0 );
+        } else if( player.get_moves() > 0 ) {
+            player.pause();
+        }
         const tripoint_abs_ms old = actors[0]->pos_abs();
         const tripoint_abs_ms partner_before = actors[1]->pos_abs();
         const auto *before = world.find_site( other );
@@ -438,6 +450,9 @@ void mixed_journey( bool night )
             REQUIRE( op.reservation.member_ids == original_ids );
             reached = true;
             break;
+        }
+        if( observe ) {
+            observe( other, demand.paid, night_event::turn );
         }
         REQUIRE_FALSE( ended );
         const int after = to_turn<int>( calendar::turn );
@@ -598,6 +613,10 @@ void mixed_journey( bool night )
     }
     REQUIRE( demand.demands == 1 );
     REQUIRE( reached );
+    if( observe ) {
+        actors.clear();
+        observe( other, demand.paid, night_event::departed );
+    }
 }
 
 } // namespace
@@ -613,3 +632,5 @@ TEST_CASE( "Pay a daytime demand and observe the other patrol depart at night",
 {
     mixed_journey( true );
 }
+
+#include "bubble_night.inc"

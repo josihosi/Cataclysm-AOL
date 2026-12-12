@@ -50351,9 +50351,11 @@ class r055_scene
             g->place_player_overmap( tripoint_abs_omt( 131, 143, 0 ) );
             get_map().load( map_origin, false );
             map &here = get_map();
+            // Retained saves can contain terrain IDs retired since capture.
+            overmap &region = overmap_buffer.get( point_abs_om( 0, 0 ) );
             int terrain_index = 0;
             for( JsonArray run : fixture.get_array( "overmap_terrain_z0" ) ) {
-                const oter_id terrain = oter_str_id( run.get_string( 0 ) ).id();
+                const oter_id terrain = region.get_or_migrate_oter( run.get_string( 0 ) );
                 for( int count = run.get_int( 1 ); count > 0; --count, ++terrain_index ) {
                     const tripoint_abs_omt position( terrain_index % OMAPX,
                                                      terrain_index / OMAPX, 0 );
@@ -50365,7 +50367,7 @@ class r055_scene
             if( fixture.has_member( "overmap_terrain_z1" ) ) {
                 terrain_index = 0;
                 for( JsonArray run : fixture.get_array( "overmap_terrain_z1" ) ) {
-                    const oter_id terrain = oter_str_id( run.get_string( 0 ) ).id();
+                    const oter_id terrain = region.get_or_migrate_oter( run.get_string( 0 ) );
                     for( int count = run.get_int( 1 ); count > 0; --count, ++terrain_index ) {
                         const tripoint_abs_omt position( terrain_index % OMAPX, terrain_index / OMAPX, 1 );
                         old_terrain.emplace_back( position, overmap_buffer.ter( position ) );
@@ -50379,7 +50381,7 @@ class r055_scene
                     tripoint_abs_omt position;
                     tile.read( "position", position );
                     old_terrain.emplace_back( position, overmap_buffer.ter( position ) );
-                    overmap_buffer.ter_set( position, oter_str_id( tile.get_string( "terrain" ) ).id() );
+                    overmap_buffer.ter_set( position, region.get_or_migrate_oter( tile.get_string( "terrain" ) ) );
                 }
             }
             int loaded_submaps = 0;
@@ -91779,3 +91781,9 @@ TEST_CASE( "fresh returned bandit signal renews only its settled zero claim",
             reads ).scheduler_replay_suppressed );
     CHECK( serialize_world( world ) == committed );
 }
+
+#include "bubble_edge.inc"
+
+#include "bubble_long.inc"
+
+#include "bubble_interrupt.inc"

@@ -144,3 +144,62 @@ The earlier control recorded holds. The newer Mac build reached three abstract
 steps and one local step for seed 124. Seed 125 exercised stationary updates.
 Use the recorded binary and fixture identities when comparing observations.
 A seed that keeps the predator loaded can miss this handoff entirely.
+
+## Reality bubble
+
+Pair each setup seed (`CAOL_BUBBLE_CASE`) with a Catch game seed from 1 to
+4294967295. Stationary cases need no map shift. For these four hidden tags,
+start at 0 (still), add 1 to walk and 2 for a journey reload.
+
+- `bubble-long-v1` / `[bubble_long]` (0–7) adds 4 for cannibals. The adapted
+  scout watch is at `target+(0,-3)` in overmap tiles.
+- `bubble-radio-v1` / `[bubble_radio]` (0–7) adds 4 for solo travel.
+  Use 4 for stationary solo and 6 for the same control with reload.
+- `bubble-interrupt-v1` / `[bubble_interrupt]` (0–7) adds 4 for a casualty.
+- `bubble-night-v1` / `[bubble_night]` (0–3) alone requires `--world "$world"`
+  pointing to an unpacked McWilliams test fixture in a directory disjoint from the campaign. Neither directory may contain the other.
+
+For `bubble-edge-v1` / `[bubble_edge]` (base 0–6143, valid combinations below), choose side 0–7 in order
+E, W, S, N, SE, NE, SW, NW. Add one motion value and any applicable flags.
+
+- Motion is 0 still, 64 parallel, 128 toward first or 192 away first.
+- Motion normally uses six steps. Add 2048 for two or 4096 for four, exclusively and only for motion.
+  Compare 2176 and 4224 with 128 at game seed 67. Only these three cases
+  accept an extra 8192 to select the flat player lane. Compare 4224 at
+  y=3461 with 12416 at y=3462. Both use four paid steps, E W E W.
+  The north and south runs select open ground before the first step.
+- Add 8 for translation, 16 for a waypoint at the party, 32 for inset,
+  256 for reload and 512 for cannibals.
+- Add 1024 for reported geometry only with side E and no translation.
+  Case 1024 places retained actors 4 and 5 at (3227,3421,0) and (3227,3423,0)
+  with the avatar at (3157,3449,0). This reconstructs Test00 geometry in
+  a disposable fixture without loading the original world. Use 1280 for reload.
+
+With a matching build and fresh destinations, run the stationary examples
+and replay solo attempt 0 in a new process. These controls use game seed 67.
+
+```sh
+runner=tests/overmap_ai_seed_campaign.py
+python3 -B "$runner" init "$run_dir/edge" --binary tests/cata_test \
+  --scenario bubble-edge-v1 --setup-seeds 1024 1280 --game-seeds 67 67
+python3 -B "$runner" run "$run_dir/edge"
+python3 -B "$runner" init "$run_dir/solo" --binary tests/cata_test \
+  --scenario bubble-radio-v1 --setup-seeds 4 6 --game-seeds 67 67
+python3 -B "$runner" run "$run_dir/solo"
+python3 -B "$runner" replay "$run_dir/solo" 0 "$run_dir/solo-repeat"
+python3 -B "$runner" run "$run_dir/solo-repeat"
+```
+
+For a failure, substitute its campaign and attempt ID from `campaign.json`.
+Keep the recorded binary, runner and fixtures unchanged. Compare each launch's
+exit and first diagnostic with the first and last `BUBBLE_STEP` records for
+before/after context. Step counts alone cannot establish a particular crossing.
+
+The adapter counts only line-start markers with a literal space after
+`BUBBLE_STEP` or `BUBBLE_OK`. A second completion prefix, even malformed, invalidates the run.
+A pass requires exit 0, at least two counted steps and exactly one counted
+completion line matching `BUBBLE_OK <setup_seed>` after the last counted step.
+Other output may follow. With exit 0, a failed marker check gives `coverage_miss`.
+A positive child exit gives `native_failure` even with valid markers. A signal
+(e.g. return code `-15`) leaves the attempt incomplete. Read `last_error` in
+`campaign.json` for the exit code and reason before retrying.
