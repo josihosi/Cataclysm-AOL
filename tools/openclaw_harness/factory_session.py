@@ -63,6 +63,23 @@ def _situation(snapshot):
             "channel", "selected_channel", "tuned_channel", "status", "storm_warning",
             "latest_reply_speaker", "latest_reply", "draft_ready", "activity", "remaining")
     lines = [snapshot["owner"]]
+    if snapshot["owner"] == "menu":
+        if facts.get("filter"):
+            lines.append(f"Current filter: {facts['filter']}")
+        if facts.get("text") == "Nonvalid":
+            lines.append("In a mutation list, validity describes the trait definition. "
+                         "The (active) marker shows what the character has.")
+        # uilist publishes both select and choose for a row. A disabled
+        # operation can still carry a visible status, never an input grant.
+        selected = facts.get("selected_stable_id")
+        visible = []
+        for row in current["actions"]:
+            label = row.get("label")
+            if (row.get("id") in ("menu.select", "menu.choose") and not row.get("enabled", True)
+                    and _text(label) and (label.endswith(" (active)")
+                                         or selected and row.get("stable_id") == selected)):
+                visible.append(label)
+        lines.extend(dict.fromkeys(visible))
     if snapshot["owner"] == "activity_wait":
         lines.append("Activity in progress. Pause opens a cancellation question.")
     for key in keys:
