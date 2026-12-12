@@ -6939,3 +6939,110 @@ TEST_CASE( "stalker_follows_a_visible_step_during_one_short_ambush",
     clear_map_without_vision();
     clear_avatar();
 }
+
+TEST_CASE( "stalker_uses_night_sight_to_follow_and_yields_space_before_contact",
+           "[writhing_stalker][stalker_night][monster]" )
+{
+    clear_map_without_vision();
+    clear_npcs();
+    restore_on_out_of_scope restore_time( calendar::turn );
+    set_time( calendar::turn_zero + 1_days );
+    scoped_weather_override weather( weather_type_id( "clear" ) );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    const tripoint_bub_ms center( 48, 65, 0 );
+    prepare_writhing_stalker_arena( here, center );
+    for( int x = 20; x < 111; ++x ) {
+        for( int y = 52; y <= 78; ++y ) {
+            const tripoint_bub_ms p( x, y, 0 );
+            here.ter_set( p, ter_id( "t_grass" ) );
+            here.ter_set( p + tripoint::above, ter_id( "t_open_air" ) );
+            here.furn_clear( p );
+            here.clear_fields( p );
+        }
+    }
+    you.setpos( here, center );
+    refresh_writhing_stalker_arena( here );
+    using writhing_stalker::lifecycle_phase;
+
+    SECTION( "a dark open lane allows recognition without bypassing walls or invisibility" ) {
+        monster &s = spawn_new_stalker_fixture( center + point::east * 48 );
+        s.anger = 100;
+        s.aggro_character = true;
+        CHECK( s.sight_range( 0.0f ) == 35 );
+        CHECK( s.sight_range( 100.0f ) == 35 );
+        REQUIRE( writhing_stalker::can_observe_actor( s, you ) );
+        s.plan();
+        CHECK( s.writhing_stalker_state().last_observed_position == you.pos_abs() );
+        here.ter_set( center + point::east * 6, ter_id( "t_wall" ) );
+        refresh_writhing_stalker_arena( here );
+        CHECK_FALSE( writhing_stalker::can_observe_actor( s, you ) );
+        here.ter_set( center + point::east * 6, ter_id( "t_grass" ) );
+        refresh_writhing_stalker_arena( here );
+        you.set_mutation( trait_id( "DEBUG_CLOAK" ) );
+        CHECK_FALSE( writhing_stalker::can_observe_actor( s, you ) );
+    }
+
+    SECTION( "approach, turn away, and stop in an open field" ) {
+        const bool clairvoyant = GENERATE( false, true );
+        const bool recovering = GENERATE( false, true );
+        CAPTURE( clairvoyant, recovering );
+        if( clairvoyant ) {
+            you.set_mutation( trait_id( "DEBUG_CLAIRVOYANCE" ) );
+        }
+        monster &s = spawn_new_stalker_fixture( center + point::east * 5 );
+        s.anger = 100;
+        s.aggro_character = true;
+        auto &state = s.writhing_stalker_state();
+        const int deadline = to_turn<int>( calendar::turn ) + 174;
+        if( recovering ) {
+            state.phase = lifecycle_phase::cooldown;
+            state.cooldown_until_turn = deadline;
+            state.has_retreat_waypoint = true;
+            state.retreat_waypoint = s.pos_abs();
+        }
+        const auto step = [&]() {
+            s.plan();
+            s.set_moves( 100 );
+            s.move();
+            set_time( calendar::turn + 1_turns );
+        };
+        s.plan();
+        for( int i = 0; i < 3; ++i ) {
+            set_time( calendar::turn + 1_turns );
+            you.setpos( here, you.pos_bub() + point::east );
+            refresh_writhing_stalker_arena( here );
+            REQUIRE( writhing_stalker::can_observe_actor( s, you ) );
+            step();
+        }
+        CHECK( rl_dist( s.pos_abs(), you.pos_abs() ) >= 4 );
+        CHECK( state.attempt_sequence == 0 );
+        const auto furthest = s.pos_abs();
+        for( int i = 0; i < 13; ++i ) {
+            you.setpos( here, you.pos_bub() + point::west );
+            refresh_writhing_stalker_arena( here );
+            step();
+        }
+        CHECK( s.pos_abs().x() < furthest.x() );
+        CHECK( rl_dist( s.pos_abs(), you.pos_abs() ) <= 12 );
+        CHECK( state.attempt_sequence == 0 );
+        for( int i = 0; i < 16 && state.attempt_sequence == 0; ++i ) {
+            step();
+        }
+        if( recovering ) {
+            CHECK( state.cooldown_until_turn == deadline );
+            CHECK( state.attempt_sequence == 0 );
+            CHECK( rl_dist( s.pos_abs(), you.pos_abs() ) >= 5 );
+            const auto watching = s.pos_abs();
+            for( int i = 0; i < 32; ++i ) {
+                step();
+                REQUIRE( s.pos_abs() == watching );
+            }
+            CHECK( state.cooldown_until_turn == deadline );
+        } else {
+            CHECK( state.attempt_sequence > 0 );
+        }
+    }
+    clear_map_without_vision();
+    clear_avatar();
+}

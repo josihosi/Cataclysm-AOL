@@ -521,7 +521,7 @@
     "dodge": 4,
     "bleed_rate": 40,
     "vision_day": 35,
-    "vision_night": 12,
+    "vision_night": 35,
     "grab_strength": 5,
     "path_settings": { "max_dist": 10, "max_length": 50, "avoid_traps": true, "avoid_sharp": true },
     "special_attacks": [

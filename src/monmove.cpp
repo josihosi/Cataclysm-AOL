@@ -1101,7 +1101,11 @@ static writhing_stalker::live_context writhing_stalker_live_context( monster &st
     ctx.distance_to_target = distance;
     ctx.target_in_bright_exposure = writhing_stalker_bright_exposure( here, target_pos );
     ctx.stalker_in_bright_exposure = writhing_stalker_bright_exposure( here, stalker_pos );
-    ctx.target_has_focus = sees_target && target.sees( here, stalker );
+    // Watching the encounter with clairvoyance should not give the Stalker away.
+    const Character *observer = target.as_character();
+    ctx.target_has_focus = sees_target && ( observer && observer->clairvoyance() > 0 ?
+                                            target.sees_without_clairvoyance( here, stalker ) :
+                                            target.sees( here, stalker ) );
     ctx.direct_open_route_available = here.clear_path( stalker_pos, target_pos, std::max( 1, distance ),
                                       1, 100 );
     ctx.cover_route_available = writhing_stalker_has_cover_or_clutter( here, stalker_pos ) ||
@@ -1568,13 +1572,18 @@ bool writhing_stalker::target_observation_due( monster &stalker, const bool abst
         stalker.set_value( key, now + 5 + static_cast<int>( stalker.get_identity() % 3 ) );
         return true;
     }
-    const auto phase = stalker.writhing_stalker_state().phase;
+    const auto &state = stalker.writhing_stalker_state();
+    const auto phase = state.phase;
     if( phase == lifecycle_phase::attacking || phase == lifecycle_phase::approaching ) {
         return true;
     }
     const auto immediate = [&]( const Character &actor ) {
+        // Keep checking the tracked survivor across the recovery standoff.
+        // Otherwise a walking survivor can move an entire look interval away.
+        const bool trailing = !abstract_owner && phase == lifecycle_phase::cooldown &&
+                              state.observed_character_id == actor.getID().get_value();
         return !actor.is_dead_state() &&
-               ( rl_dist( stalker.pos_abs(), actor.pos_abs() ) <= 6 ||
+               ( rl_dist( stalker.pos_abs(), actor.pos_abs() ) <= ( trailing ? 11 : 6 ) ||
                  has_recent_observed_attack( &stalker, &actor, &stalker, now, 2 ) );
     };
     if( immediate( get_player_character() ) ) {
@@ -1646,6 +1655,33 @@ static std::optional<tripoint_abs_ms> writhing_stalker_local_step( monster &stal
             !here.route( stalker, pathfinding_target::point( local ) ).empty() ) {
             return candidate;
         }
+    }
+    return std::nullopt;
+}
+
+// Stay on this side of visible prey. A failed short route falls back to the
+// existing cover search rather than sending the Stalker through the target.
+static std::optional<tripoint_abs_ms> writhing_stalker_trailing_step( monster &stalker, map &here,
+        const Creature &target, const int gap )
+{
+    const auto offset = stalker.pos_abs() - target.pos_abs();
+    const int distance = rl_dist( stalker.pos_abs(), target.pos_abs() );
+    if( offset.z() != 0 || distance == 0 ) {
+        return std::nullopt;
+    }
+    const auto project = [gap, distance]( int axis ) {
+        return static_cast<int>( std::round( static_cast<double>( axis ) * gap / distance ) );
+    };
+    const auto aim = target.pos_abs() + tripoint_rel_ms( project( offset.x() ), project( offset.y() ), 0 );
+    if( aim == stalker.pos_abs() ) {
+        return aim;
+    }
+    if( distance > gap + stalker.get_pathfinding_settings().max_dist ) {
+        return writhing_stalker_local_step( stalker, here, aim, true, true );
+    }
+    int budget = 1;
+    if( writhing_stalker_reachable_dark_tile( stalker, here, here.get_bub( aim ), budget ) ) {
+        return aim;
     }
     return std::nullopt;
 }
@@ -2003,6 +2039,17 @@ static bool apply_writhing_stalker_plan_impl( monster &stalker, map &here, Creat
     const bool dark_solitude = !ctx.target_in_bright_exposure && !ctx.stalker_in_bright_exposure &&
                                ctx.allied_support_nearby == 0;
     const bool opening = dark_solitude || attacking_target;
+    const bool night_trail = character && dark_solitude && ctx.zombie_pressure == 0 &&
+                             !attacking_target && !ctx.stalker_hurt && !ctx.counterpressure_recent &&
+                             is_night( calendar::turn );
+    // Being spotted on an open night approach calls for more space. Keep
+    // real combat withdrawals and the first committed rush authoritative.
+    if( night_trail && !ctx.on_cooldown && ctx.burst_strikes == 0 && ctx.target_has_focus &&
+        response.next == writhing_stalker::decision::withdraw ) {
+        response.next = writhing_stalker::decision::shadow;
+        response.writeback_intent = writhing_stalker::handoff_intent::shadowing;
+        response.reason = "live_night_keep_distance";
+    }
     if( !opening && ( response.next == writhing_stalker::decision::strike ||
                      response.writeback_intent == writhing_stalker::handoff_intent::committed_ambush ) ) {
         response.next = writhing_stalker::decision::shadow;
@@ -2099,17 +2146,30 @@ static bool apply_writhing_stalker_plan_impl( monster &stalker, map &here, Creat
             bool found_shadow = false;
             tripoint_abs_ms shadow_dest = state.committed_waypoint;
             const auto target_offset = shadow_dest - target.pos_abs();
+            const bool trailing = night_trail && !ctx.on_cooldown && ctx.burst_strikes == 0;
+            const bool moving = state.heading != tripoint_rel_ms::zero;
+            const bool close_in = trailing && !moving && !ctx.target_has_focus;
             const bool completed_intermediate = state.has_committed_waypoint &&
                                                 shadow_dest == stalker.pos_abs() &&
-                                                std::max( std::abs( target_offset.x() ), std::abs( target_offset.y() ) ) >
-                                                writhing_stalker_pursuit_standoff;
+                                                ( ( close_in && distance > 3 ) ||
+                                                  std::max( std::abs( target_offset.x() ), std::abs( target_offset.y() ) ) >
+                                                  writhing_stalker_pursuit_standoff );
             // A reached quiet-side/fallback standoff may hold. A completed
             // approach segment must request the next native segment instead.
             if( !state.has_committed_waypoint || completed_intermediate ||
                 !writhing_stalker_waypoint_is_reachable( stalker, here, shadow_dest ) ) {
-                shadow_dest = writhing_stalker_shadow_destination( stalker, here, target, found_shadow );
-                found_shadow = found_shadow && writhing_stalker_waypoint_is_reachable( stalker, here,
-                               shadow_dest );
+                if( trailing ) {
+                    const int gap = close_in ? 2 : 6;
+                    if( const auto step = writhing_stalker_trailing_step( stalker, here, target, gap ) ) {
+                        shadow_dest = *step;
+                        found_shadow = true;
+                    }
+                }
+                if( !found_shadow ) {
+                    shadow_dest = writhing_stalker_shadow_destination( stalker, here, target, found_shadow );
+                    found_shadow = found_shadow && writhing_stalker_waypoint_is_reachable( stalker, here,
+                                   shadow_dest );
+                }
                 if( !found_shadow ) {
                     if( const auto step = writhing_stalker::pursuit_destination( stalker, false ) ) {
                         shadow_dest = *step;
@@ -2157,14 +2217,33 @@ static bool apply_writhing_stalker_plan_impl( monster &stalker, map &here, Creat
             state.phase = writhing_stalker::lifecycle_phase::cooldown;
             if( phase_changed ) {
                 state.phase_entered_turn = now_turn;
-                const int turns_per_minute = std::max( 1, to_turn<int>( calendar::turn_zero + 1_minutes ) );
-                state.cooldown_until_turn = now_turn + std::max( 1, response.writeback_cooldown_minutes ) *
-                                            turns_per_minute;
+                if( !state.cooldown_active( now_turn ) ) {
+                    const int minutes = std::max( 1, response.writeback_cooldown_minutes );
+                    state.cooldown_until_turn = now_turn + minutes * to_turns<int>( 1_minutes );
+                }
+            }
+            const auto previous_refuge = state.retreat_waypoint;
+            // A reached refuge stops being safe when the player walks up to it.
+            // Keep the recovery deadline while adjusting to visible movement.
+            if( character && state.has_retreat_waypoint ) {
+                const int separation = rl_dist( state.retreat_waypoint, target.pos_abs() );
+                const bool crowded = separation < 6 && distance < 6;
+                if( crowded || ( night_trail && distance >= 8 && separation > 10 ) ) {
+                    if( const auto step = writhing_stalker_trailing_step( stalker, here, target, 8 ) ) {
+                        state.retreat_waypoint = *step;
+                    } else if( crowded ) {
+                        state.has_retreat_waypoint = false;
+                    }
+                }
             }
             if( !state.has_retreat_waypoint ) {
                 state.retreat_waypoint = writhing_stalker_retreat_destination( stalker, here, target,
                                          response.retreat_distance );
                 state.has_retreat_waypoint = true;
+            }
+            if( previous_refuge != state.retreat_waypoint ) {
+                state.remaining_route_progress = -1;
+                state.last_progress_turn = now_turn;
             }
             stalker.set_dest( state.retreat_waypoint );
             // Do not refresh effect_run here: a cooldown turn should breathe out and expire.
@@ -3585,6 +3664,22 @@ void monster::move()
     }
     if( migo_tower::move_local( *this ) ) {
         return;
+    }
+    // An arrived refuge has no outstanding route. Hold it between sightings
+    // instead of wandering off with scent, sound or a failed-move stumble.
+    if( type->id == mon_writhing_stalker && get_dest() == pos_abs() ) {
+        const auto &state = writhing_stalker_state();
+        const bool resting = state.phase == writhing_stalker::lifecycle_phase::cooldown &&
+                             state.has_retreat_waypoint && state.retreat_waypoint == pos_abs() &&
+                             state.cooldown_active( to_turn<int>( calendar::turn ) );
+        const bool watching = state.phase == writhing_stalker::lifecycle_phase::shadowing &&
+                              state.sighting_active_turn >= 0 && state.has_committed_waypoint &&
+                              state.committed_waypoint == pos_abs() && has_dest();
+        if( resting || watching ) {
+            moves = 0;
+            path.clear();
+            return;
+        }
     }
     // Set attitude to attitude to our current target
     monster_attitude current_attitude = attitude( nullptr );
