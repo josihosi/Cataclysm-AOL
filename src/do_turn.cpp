@@ -89,6 +89,7 @@
 #include "event_bus.h"
 #include "explosion.h"
 #include "faction.h"
+#include "factory_player.h"
 #include "factory_scout.h"
 #include "field.h"
 #include "field_type.h"
@@ -28340,6 +28341,7 @@ bool game::do_turn()
     // Increment game turn
     const bool advancing_game_turn = !new_game;
     if( new_game ) {
+        factory_player::setup();
         factory_scout::observe( "start" );
         new_game = false;
         weather.on_game_start();
