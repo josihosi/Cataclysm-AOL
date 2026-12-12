@@ -377,6 +377,65 @@ class PilotTest(FolderTest):
         self.assertEqual((result["actions"], result["fresh_tokens"], result["outcome"]), (1, 16, "pass"))
         self.assertNotIn("intent", game.load(self.root / "progress.json"))
 
+    def test_scout_result_requires_a_trace_aligned_with_player_time(self):
+        for start, count, x, aligned in ((100, 60, 2, True), (100, 18, 2, True), (101, 60, 2, False),
+                                         (100, 61, 2, False), (100, 60, 3, False)):
+            with self.subTest(start=start, turns=count, player_x=x):
+                folder = self.root / f"{start}-{count}-{x}"
+                folder.mkdir()
+                session = Mock()
+                session.ready.return_value = view(100)
+                session.reply.return_value = view(160)
+                before = {"turn": start, "player": [x, 4, 0]}
+                after = dict(before, turn=start + count - 1, arrived=True)
+                facts = dict(start=before, last=after, turns=count, outcome="pass", arrived=True,
+                             sample={"before": before, "after": after}, findings=[], evidence="Arrived")
+                with patch("factory_scout.observe", return_value=facts), \
+                        patch.object(play, "identity", return_value=[12, 14, "run-a", "profile-a"]):
+                    result = play.perform(folder, {"deadline": self.deadline}, dict(self.spec, scouts=True),
+                                          session, dict(native_run_id="run-a", cost=3))
+                if aligned:
+                    self.assertEqual(result["outcome"], "pass")
+                    self.assertEqual(result["sample"], facts["sample"])
+                else:
+                    self.assertNotEqual(result["outcome"], "pass")
+                    self.assertIsNone(result.get("sample"))
+                    self.assertFalse(result["findings"])
+
+    def worker_inputs(self):
+        folder = self.root / "a"
+        folder.mkdir()
+        game.save(self.root / "campaign.json", dict(run_id="r", cases=[self.spec],
+                                                    deadline=self.deadline, receipt=str(self.receipt)))
+        controller = Mock(path=folder / "factory-session.json")
+        controller.state.return_value = view(100)
+        controller.close.return_value = {"phase": "closed"}
+        info = dict(session=str(folder), binding_id="bound-a", native_run_id="run-a", cost=3)
+        return folder, controller, info
+
+    def test_ambiguous_request_stays_reconnectable(self):
+        folder, controller, info = self.worker_inputs()
+        with patch.object(play, "launch", return_value=info), \
+                patch.object(play, "FactorySession", return_value=controller), \
+                patch.object(play, "perform", side_effect=RuntimeError("Delivery uncertain for q")):
+            with self.assertRaises(RuntimeError):
+                play.worker(folder)
+            self.assertFalse((folder / "result.json").exists())
+            controller.close.assert_not_called()
+
+    def test_bad_decision_closes_once_and_retry_returns_recorded_failure(self):
+        folder, controller, info = self.worker_inputs()
+        with patch.object(play, "launch", return_value=info) as launch, \
+                patch.object(play, "FactorySession", return_value=controller), \
+                patch.object(play, "perform", side_effect=ValueError("Unknown action index")) as perform:
+            result = play.worker(folder)
+            self.assertTrue(result["closed"])
+            self.assertNotEqual(result["outcome"], "pass")
+            self.assertEqual(play.worker(folder), result)
+            launch.assert_called_once()
+            perform.assert_called_once()
+            controller.close.assert_called_once()
+
     def test_unknown_delivery_and_expired_campaign_never_replay(self):
         client = Mock()
         pending = dict(pending="q", phase="pending")
@@ -443,15 +502,45 @@ class PilotTest(FolderTest):
 
         with patch.object(a.session, "reply", side_effect=submit), patch.object(a.session, "ready", side_effect=collect), \
                 patch.object(b.session, "reply", side_effect=dispatch_other), \
-                patch.object(play, "until", side_effect=barrier), patch.object(play, "identity", side_effect=identity):
+                patch.object(play, "until", side_effect=barrier), \
+                patch.object(play, "identity", side_effect=identity), \
+                patch.object(play, "native_wait_end", return_value={"at": time.time_ns() // 1000000 + 100}) as end:
             result = play.challenge(a.session, a.path, "wait", initial,
                                     dict(action="wait", minutes=1, policy="stop"), time.time() + 2)
         evidence = game.load(self.root / "handoff.json")
+        end.assert_called_once_with(a.session, result, evidence["request"], evidence["native"],
+                                    evidence["other"]["end"])
+        self.assertEqual(evidence["native_end"], end.return_value)
         self.assertTrue(evidence["stale_rejected"])
         self.assertTrue(evidence["still_pending"])
         self.assertEqual(evidence["request"], result["request_id"])
         self.assertEqual(result["player"], "replacement-luna")
         self.assertEqual([len(a.requests()), len(b.requests())], [2, 2])
+
+    def test_native_wait_must_advance_after_other_game_before_matching_final_frame(self):
+        client = Mock(session=self.root)
+        log = self.root / "events.jsonl"
+        game.save(self.root / "game-process.json", dict(run_id="run-a", log_paths={
+            "native_semantic_events": {"scope": "run_bound", "path": str(log)}}))
+        started = dict(request="wait", turn=101, at=1000)
+        final = view(160, request_id="wait")
+        progress = dict(event="surface_descriptor", run_id="run-a", wall_time=1201,
+                        game_turn=159, frame_id="frame-159")
+        end = dict(progress, game_turn=160, wall_time=1210, frame_id=final["frame"])
+
+        def check(*rows, request="wait"):
+            log.write_text("".join("openclaw_harness_semantic_step: " + json.dumps(row) + "\n"
+                                   for row in rows))
+            return play.native_wait_end(client, final, request, started, 1200 * 1_000_000)
+
+        self.assertEqual(check(progress, end)["progress"]["turn"], 159)
+        for rows in ((end,), (end, progress), (dict(progress, wall_time=1200), end),
+                     (dict(progress, run_id="other"), end), (dict(progress, game_turn=101), end),
+                     (progress, dict(end, frame_id="unrelated")), (progress, dict(end, game_turn=161)),
+                     (progress, dict(end, run_id="other"))):
+            with self.subTest(rows=rows):
+                self.assertIsNone(check(*rows))
+        self.assertIsNone(check(progress, end, request="different"))
 
     def test_accepted_wait_requires_advancing_native_turn_in_this_run(self):
         client = Mock(session=self.root)
