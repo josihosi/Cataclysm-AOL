@@ -92,6 +92,58 @@ std::vector<std::string> recent_meeting_events( const std::string &key )
     return events;
 }
 
+TEST_CASE( "night raids prefer a distant rally and retain short and saved routes",
+           "[bandit][live_world][raid_rally]" )
+{
+    using namespace bandit_live_world;
+    site_record site;
+    site.anchor = tripoint_abs_omt( 60, 60, 0 );
+    const tripoint_abs_omt target = site.anchor + point( 24, 0 );
+    std::vector<std::pair<tripoint_abs_omt, oter_id>> terrain;
+    on_out_of_scope restore( [&terrain]() {
+        for( const auto &[omt, before] : terrain ) {
+            overmap_buffer.ter_set( omt, before );
+        }
+    } );
+    for( int x = 0; x <= 24; ++x ) {
+        for( int y = -2; y <= 2; ++y ) {
+            const tripoint_abs_omt tile = site.anchor + point( x, y );
+            terrain.emplace_back( tile, overmap_buffer.ter( tile ) );
+            overmap_buffer.ter_set( tile, oter_id( "field" ) );
+        }
+    }
+
+    site.camp_decision.target_omt = target;
+    site.camp_decision.report_policy = camp_report_policy::bandit_shakedown;
+    const auto bandits = live_bandit_hostile_operation_route_read_for_test( site );
+    REQUIRE( bandits );
+    CHECK( rl_dist( bandits->rally_omt, target ) == 3 );
+
+    site.camp_decision.report_policy = camp_report_policy::cannibal_night_raid;
+    const auto raid = live_bandit_hostile_operation_route_read_for_test( site );
+    REQUIRE( raid );
+    CHECK( raid->route == bandits->route );
+    CHECK( rl_dist( raid->rally_omt, target ) == 5 );
+
+    auto &op = site.active_hostile_operation;
+    op.phase = hostile_operation_phase::outbound;
+    op.has_rally = true;
+    op.rally_omt = raid->rally_omt;
+    op.reservation.shared_route = raid->route;
+    op.operation_kind = hostile_operation_kind::raid;
+    CHECK( live_bandit_hostile_travelling_to_rally( site ) );
+    op.operation_kind = hostile_operation_kind::shakedown;
+    CHECK_FALSE( live_bandit_hostile_travelling_to_rally( site ) );
+    op.operation_kind = hostile_operation_kind::raid;
+    op.rally_omt = bandits->rally_omt;
+    CHECK( live_bandit_hostile_travelling_to_rally( site ) );
+
+    site.camp_decision.target_omt = site.anchor + point( 4, 0 );
+    const auto nearby = live_bandit_hostile_operation_route_read_for_test( site );
+    REQUIRE( nearby );
+    CHECK( rl_dist( nearby->rally_omt, site.camp_decision.target_omt ) == 3 );
+}
+
 TEST_CASE( "local reality safety preflight rejects thermal hostile contact", "[bandit][observer]" )
 {
     clear_avatar();

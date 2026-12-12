@@ -16749,6 +16749,8 @@ bandit_live_world::structural_route_read live_bandit_structural_route_read(
     return read;
 }
 
+constexpr int night_raid_rally_distance = 5;
+
 std::optional<bandit_live_world::canonical_hostile_operation_route>
 live_bandit_hostile_operation_route_read( const bandit_live_world::site_record &site )
 {
@@ -16801,6 +16803,19 @@ live_bandit_hostile_operation_route_read( const bandit_live_world::site_record &
                 }
             }
             if( best ) {
+                // Night raiders wait farther out on the same approach. Keep the
+                // usual rally for short routes that never cross this distance.
+                if( site.camp_decision.report_policy ==
+                    bandit_live_world::camp_report_policy::cannibal_night_raid ) {
+                    const auto &route = best->route;
+                    const auto rally = std::find_if( route.begin() + 1, route.end() - 1,
+                    [&route]( const tripoint_abs_omt & tile ) {
+                        return rl_dist( tile, route.back() ) == night_raid_rally_distance;
+                    } );
+                    if( rally != route.end() - 1 ) {
+                        best->rally_omt = *rally;
+                    }
+                }
                 return best;
             }
         }
@@ -27182,7 +27197,11 @@ bool live_bandit_hostile_travelling_to_rally(
         return false;
     }
     const int distance = rl_dist( operation.rally_omt, route.back() );
-    return distance >= 2 && distance <= 3 &&
+    // Older saves and short routes can still have a two- or three-tile rally.
+    const bool night_raid_rally = operation.operation_kind ==
+                                  bandit_live_world::hostile_operation_kind::raid &&
+                                  distance == night_raid_rally_distance;
+    return ( night_raid_rally || ( distance >= 2 && distance <= 3 ) ) &&
            std::find( route.begin() + 1, route.end() - 1, operation.rally_omt ) != route.end() - 1;
 }
 
