@@ -1,0 +1,183 @@
+"""Stock MSVC builds can fail to serialize semantic JSON under grouped-number locales.
+
+Use the real SDL keyboard path on a private, never activated desktop. No global
+keystrokes, window search on the interactive desktop, or physical input device.
+"""
+import contextlib
+import json
+import subprocess
+import time
+import uuid
+
+import win32api
+import win32con
+import win32event
+import win32gui
+import win32process
+import win32service
+
+import game
+from monitor import Limit, MIB, Watch, tree_size, write_json
+
+
+@contextlib.contextmanager
+def private_desktop(name):
+    old = win32service.GetThreadDesktop(win32api.GetCurrentThreadId())
+    desktop = win32service.CreateDesktop(name, 0, win32con.MAXIMUM_ALLOWED, None)
+    try:
+        desktop.SetThreadDesktop()
+        yield
+    finally:
+        old.SetThreadDesktop()
+        desktop.CloseDesktop()
+
+
+class Child:
+    def __init__(self, argv, cwd, env, **_):
+        info = win32process.STARTUPINFO()
+        info.lpDesktop = env["OPENCLAW_HARNESS_RUN_ID"]
+        self.handle, thread, self.pid, _ = win32process.CreateProcess(
+            argv[0], subprocess.list2cmdline(argv), None, None, False, win32con.CREATE_NO_WINDOW,
+            env, str(cwd), info)
+        thread.Close()
+        self.returncode = None
+
+    def poll(self):
+        if self.returncode is None and win32event.WaitForSingleObject(self.handle, 0) == 0:
+            self.returncode = win32process.GetExitCodeProcess(self.handle)
+        return self.returncode
+
+    def wait(self, timeout):
+        if win32event.WaitForSingleObject(self.handle, int(timeout * 1000)):
+            raise Limit("Windows game did not exit")
+        return self.poll()
+
+    def kill(self):
+        win32api.TerminateProcess(self.handle, 1)
+
+
+def window(pid):
+    found = []
+
+    def visit(handle, _):
+        if (win32process.GetWindowThreadProcessId(handle)[1] == pid
+                and win32gui.GetClassName(handle) == "SDL_app" and win32gui.IsWindowVisible(handle)):
+            found.append(handle)
+        return True
+    win32gui.EnumWindows(visit, None)
+    game.require(len(found) == 1, "expected one private SDL game window")
+    handle = found[0]
+    win32api.PostMessage(handle, win32con.WM_ACTIVATEAPP, 1, 0)
+    win32api.PostMessage(handle, win32con.WM_SETFOCUS, 0, 0)
+    return handle
+
+
+def key(handle, pid, char):
+    def send(code, up=False):
+        game.require(win32process.GetWindowThreadProcessId(handle)[1] == pid, "test window ownership changed")
+        scan = win32api.MapVirtualKey(code, 0)
+        win32api.PostMessage(handle, win32con.WM_KEYUP if up else win32con.WM_KEYDOWN,
+                             code, (scan << 16) | 1 | (0xc0000000 if up else 0))
+    code = 0xdc if char == "|" else ord(char.upper())
+    shift = char.isupper() or char == "|"
+    if shift:
+        send(0xa0)
+    send(code)
+    time.sleep(.05)
+    send(code, True)
+    if shift:
+        send(0xa0, True)
+
+
+def lifecycle(exe, folder, profile, idle, reload_only, result):
+    run_id = "qa-" + uuid.uuid4().hex
+    run_dir = folder / run_id
+    run_dir.mkdir()
+    log = profile / "config/debug.log"
+    config = profile / "config/options.json"
+    values = json.loads(config.read_text(encoding="utf-8"))
+    write_json(config, [v for v in values if v["name"] != "SDL_KEYBOARD_MODE"]
+               + [{"name": "SDL_KEYBOARD_MODE", "value": "keycode"}])
+    env = dict(SDL_VIDEO_DRIVER="windows", SDL_VIDEODRIVER="windows", OPENCLAW_HARNESS_RUN_DIR=str(run_dir),
+               OPENCLAW_HARNESS_RUN_ID=run_id, OPENCLAW_HARNESS_UI_TRACE="1",
+               OPENCLAW_HARNESS_WAIT_INPUT_TRACE_RUN_ID=run_id)
+    initial = game.manifest(profile)
+    argv = game.arguments(exe, profile) + ["--world", game.WORLD]
+    start_size = game.size(log)
+    with private_desktop(run_id), Watch(argv, exe.parent, folder, run_dir / "console",
+                                       seconds=idle+600, extra=env, launcher=Child) as run:
+        result["process"] = run.stats
+        pid = run.child.pid
+        durations = []
+
+        def observe(marker, count=1, timeout=90):
+            start = time.monotonic()
+            while time.monotonic()-start < timeout:
+                run.sample()
+                game.require(run.child.poll() is None, "early game exit")
+                try:
+                    data = log.read_text(encoding="utf-8", errors="replace")
+                    if sum(marker in line and run_id in line for line in data.splitlines()) >= count:
+                        durations.append(round(time.monotonic()-start, 3))
+                        return
+                except (FileNotFoundError, PermissionError):
+                    pass
+                time.sleep(.15)
+            raise Limit("missing " + marker)
+
+        ready = "event=native_input_entered"
+        observe(ready, timeout=330)
+        handle = window(pid)
+        result.update(turn=initial["turn"], startup_bytes=run.stats["written"], startup_s=run.stats["elapsed_s"])
+        before = run.stats["written"]
+        deadline = time.monotonic()+idle
+        while time.monotonic() < deadline:
+            run.sample()
+            game.require(run.child.poll() is None, "game exited while idle")
+            if run.stats["written"]-before > 64*MIB:
+                raise Limit("idle write quota")
+            time.sleep(.25)
+        play_start = run.stats["written"]
+        result.update(idle_s=idle, idle_bytes=play_start-before)
+        durations.clear()
+        for i in range(1 if reload_only else 3):
+            key(handle, pid, "5")
+            observe(ready, i+2)
+        if not reload_only:
+            key(handle, pid, "|")
+            observe("event=invoke_wait")
+            time.sleep(.4)
+            key(handle, pid, "2")
+            observe(ready, 5)
+        before_save = run.stats["written"]
+        key(handle, pid, "S")
+        observe('event=open instance_id="save-quit-')
+        key(handle, pid, "Y")
+        observe('event=return instance_id="save-quit-')
+        expected = initial["turn"] + (1 if reload_only else 63)
+        deadline = time.monotonic()+90
+        while time.monotonic() < deadline:
+            run.sample()
+            try:
+                if game.manifest(profile)["turn"] == expected:
+                    break
+            except (FileNotFoundError, PermissionError, ValueError):
+                pass
+            time.sleep(.15)
+        saved = game.manifest(profile)
+        game.require(saved["turn"] == expected and saved["character"] == initial["character"],
+                     "saved turn/character did not continue from the loaded profile")
+        result.update(played_turns=expected-initial["turn"], play_bytes=before_save-play_start,
+                      saved_turn=saved["turn"], save_size=tree_size(profile / "save"),
+                      save_bytes=run.stats["written"]-before_save)
+        time.sleep(2)
+        key(handle, pid, "q")
+        observe('resolved_action="QUIT"')
+        time.sleep(.4)
+        key(handle, pid, "Y")
+        game.require(run.wait() == 0, "unclean Windows exit")
+        content = log.read_bytes()[start_size:]
+        game.require(b'event=return instance_id="main-menu-quit-' in content, "missing game exit confirmation")
+        result.update(log_growth=game.size(log)-start_size, slow_turns=content.count(b"Performance slow turn"),
+                      input="private SDL keyboard", max_action_s=max(durations), clean_exit=True,
+                      instrumentation_bytes=sum(len(s) for s in content.splitlines() if b"openclaw_harness_" in s))

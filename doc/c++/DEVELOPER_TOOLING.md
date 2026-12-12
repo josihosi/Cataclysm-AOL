@@ -138,14 +138,14 @@ below for the existing header fan-out workflow.
 
 ### GitHub builds
 
-Routine dev pushes do not launch the large general/Windows matrices or
-duplicate the local lint jobs. The full matrices remain available for manual
-diagnosis; contributor PR checks and the security schedule stay in place.
-For a release, use the existing Experimental Release workflow with the full
-commit SHA on `master`. Manually dispatch the workflow from `master` with
-`target_branch=master` and `rehearsal_sha` set to that SHA. Smoke-test the
-Windows, Linux, and macOS artifacts before publishing. Pushing to `dev` updates
-the mirror. Neither a `dev` nor a `master` push starts the rehearsal.
+Push development to `dev` for mirroring and the quick qualification checks.
+The broad platform matrices remain available for diagnosis. Scheduled checks
+compare recent dev changes with v3.0.1. Use the existing **Experimental
+Release** workflow on `master` with `target_branch=master` and the full
+`rehearsal_sha`. Only a manual dispatch builds the stable packages. Review
+the **Master release verdict** and obtain explicit approval before promoting
+the exact verified artifacts. Follow the [release guide](../../tools/release_qualification/README.md)
+for the command, evidence, approval digest and reproduction steps.
 
 For just the changed-source checks without the test fixtures:
 

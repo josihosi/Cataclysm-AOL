@@ -103,7 +103,9 @@ jobs:
     - name: Build C++ for analysis
       if: matrix.language == 'cpp'
       run: |
-       make RELEASE=1 TESTS=0 ASTYLE=0
+       # Run data style checks in JSON Validation. CodeQL needs only the C++ targets.
+       make RELEASE=1 TESTS=0 ASTYLE=0 LOCALIZE=0 version prefix
+       make -j3 RELEASE=1 TESTS=0 ASTYLE=0 LOCALIZE=0 cataclysm
 
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@v4

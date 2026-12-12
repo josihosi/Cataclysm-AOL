@@ -42,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: Build master artifacts only or publish a port prerelease
+        description: Qualify master (no publication) or publish a port prerelease
         required: true
         type: choice
         options:
@@ -298,6 +298,7 @@ jobs:
             sound: 1
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
     permissions:
       contents: read
     env:
@@ -734,6 +735,110 @@ jobs:
         with:
           name: release-${{ matrix.release_os }}
           path: ${{ needs.release.outputs.asset_prefix }}_${{ matrix.release_os }}.${{ matrix.ext }}
+          if-no-files-found: error
+          retention-days: 7
+
+      # Preserve the package checks above. Qualify those exact bytes on the
+      # same native runner before the required independent collector runs.
+      - name: Check out the release controller
+        if: needs.release.outputs.target_ref == 'master'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: qa-control
+          sparse-checkout: |
+            tools/release_qualification
+            tools/openclaw_harness
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        if: needs.release.outputs.target_ref == 'master'
+        with:
+          python-version: '3.12'
+      - name: Compare both native packages including upgrade and reload
+        if: needs.release.outputs.target_ref == 'master'
+        timeout-minutes: 115
+        shell: bash
+        env:
+          PACKAGE: ${{ needs.release.outputs.asset_prefix }}_${{ matrix.release_os }}.${{ matrix.ext }}
+          SYSTEM: ${{ matrix.release_os }}
+          COMMIT: ${{ needs.release.outputs.target_sha }}
+          BUILD: ${{ needs.release.outputs.timestamp }}
+        run: |
+          set -euo pipefail
+          qa=qa-control/tools/release_qualification
+          python -m pip install --only-binary=:all: -r "$qa/requirements.txt"
+          python "$qa/package.py" --system "$SYSTEM" --asset "$PACKAGE" --commit "$COMMIT" \
+            --build "$BUILD" --result "evidence/$SYSTEM.json"
+      - name: Preserve native observations even on failure
+        if: always() && needs.release.outputs.target_ref == 'master'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-${{ matrix.release_os }}
+          path: evidence/${{ matrix.release_os }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  qualification:
+    needs: release
+    if: needs.release.outputs.target_ref == 'master'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/qualification.yml
+    with:
+      candidate: ${{ needs.release.outputs.target_sha }}
+
+  verdict:
+    name: Master release verdict
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.target_branch == 'master'
+    needs: [release, builds, qualification]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          sparse-checkout: |
+            tools/release_qualification
+            tools/openclaw_harness
+            .github/workflows
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r tools/release_qualification/requirements.txt
+      - name: Collect this run only
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: evidence
+          pattern: '{native,release,qa}-*'
+      - name: Account for hosted jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+            | jq -s '[.[].jobs[] | select(.started_at != null) |
+                {start:(.started_at|fromdate), end:(if .completed_at then .completed_at|fromdate else now end)}]
+                | {minutes:(((now - (map(.start)|min))/60)|ceil),
+                   runner_minutes:((map((.end-.start)/60)|add)|ceil)}' > timing.json
+      - name: Verify the full release evidence
+        if: always()
+        env:
+          QA_JOBS: ${{ toJSON(needs) }}
+          CAOL_QUALIFICATION_SHA256: ${{ vars.CAOL_QUALIFICATION_SHA256 }}
+          COMMIT: ${{ inputs.rehearsal_sha }}
+          BUILD: ${{ needs.release.outputs.timestamp }}
+        run: python tools/release_qualification/report.py evidence --commit "$COMMIT" --build "$BUILD"
+      - name: Preserve the verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qualification-report
+          path: |
+            report.md
+            report.json
+          retention-days: 7
           if-no-files-found: error
 
   publish:

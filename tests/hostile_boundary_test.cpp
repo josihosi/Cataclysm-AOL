@@ -22,7 +22,9 @@ TEST_CASE( "native hostile boundary step respects blockage and charges movement"
 {
     clear_npcs();
     clear_map();
-    on_out_of_scope cleanup( []() { clear_npcs(); } );
+    on_out_of_scope cleanup( []() {
+        clear_npcs();
+    } );
     map &here = get_map();
     npc &traveler = spawn_npc( point_bub_ms( 60, 60 ), "test_talker" );
     const tripoint_abs_ms origin = traveler.pos_abs();
@@ -143,7 +145,9 @@ TEST_CASE( "incoming native movement stops when ownership changes between tiles"
     const bool invalidate_on_entry = GENERATE( false, true );
     clear_npcs();
     clear_map();
-    on_out_of_scope cleanup( []() { clear_npcs(); } );
+    on_out_of_scope cleanup( []() {
+        clear_npcs();
+    } );
     map &here = get_map();
     npc &traveler = spawn_npc( point_bub_ms( 60, 60 ), "test_talker" );
     const character_id id = traveler.getID();
@@ -157,7 +161,8 @@ TEST_CASE( "incoming native movement stops when ownership changes between tiles"
     REQUIRE( body );
     g->remove_npc( id );
     int boundary_y = 24;
-    while( project_to<coords::omt>( here.get_abs( tripoint_bub_ms( 0, boundary_y - 1, traveler.posz() ) ) ) !=
+    while( project_to<coords::omt>( here.get_abs( tripoint_bub_ms( 0, boundary_y - 1,
+                                    traveler.posz() ) ) ) !=
            project_to<coords::omt>( here.get_abs( tripoint_bub_ms( 0, boundary_y + 1, traveler.posz() ) ) ) ) {
         ++boundary_y;
     }
@@ -214,14 +219,18 @@ TEST_CASE( "incoming native movement estimates an unvisited ordinary approach",
            "[overmap_party_travel][hostile_boundary]" )
 {
     clear_map();
-    on_out_of_scope cleanup( []() { clear_npcs(); } );
+    on_out_of_scope cleanup( []() {
+        clear_npcs();
+    } );
     map &here = get_map();
     npc &traveler = spawn_npc( point_bub_ms( 60, 60 ), "test_talker" );
     g->remove_npc( traveler.getID() );
     const int last = here.getmapsize() * SEEX - 1;
     const tripoint_bub_ms boundary( last, 48, traveler.posz() );
     const auto entry = here.get_abs( boundary );
-    const auto origin = entry + point::east * ( 2 * SEEX + 1 );
+    // The loaded edge can be the last square of an OMT. A full OMT
+    // preserves the offset and always lands in the adjacent unloaded tile.
+    const auto origin = entry + point::east * ( 2 * SEEX );
     const auto origin_omt = project_to<coords::omt>( origin );
     const auto entry_omt = project_to<coords::omt>( entry );
     REQUIRE( origin_omt == entry_omt + point::east );
@@ -243,7 +252,9 @@ TEST_CASE( "incoming native movement estimates an unvisited ordinary approach",
     scoped_submap_load_counter count_submaps( submaps );
     const auto enter = [&]() {
         return physical_navigation::move_npc_into_loaded_area( traveler, here, entry_omt,
-        20000, []() { return true; } );
+        20000, []() {
+            return true;
+        } );
     };
     overmap_buffer.ter_set( origin_omt, oter_str_id( "river_center" ) );
     CHECK_FALSE( enter().acted );
@@ -271,7 +282,9 @@ TEST_CASE( "unloading an NPC retires the last local combat target",
     clear_map_without_vision();
     clear_avatar();
     set_time_to_day();
-    on_out_of_scope cleanup( []() { clear_npcs(); } );
+    on_out_of_scope cleanup( []() {
+        clear_npcs();
+    } );
 
     Character &player = get_player_character();
     npc &traveler = spawn_npc( player.pos_bub().xy() + point::south, "thug" );

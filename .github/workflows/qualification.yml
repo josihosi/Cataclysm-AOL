@@ -1,0 +1,228 @@
+name: CAOL qualification
+on:
+  workflow_call:
+    inputs:
+      candidate:
+        required: true
+        type: string
+  push:
+    branches: [dev]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 22 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.resolve.outputs.revision }}
+      tier: ${{ steps.resolve.outputs.tier }}
+      sides: ${{ steps.resolve.outputs.sides }}
+    steps:
+      - id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          sides='["candidate","stable"]'
+          if [[ -n "$CANDIDATE" ]]; then
+            tier=release
+            sha="$CANDIDATE"
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tier=quick
+            sides='["candidate"]'
+            sha="$GITHUB_SHA"
+          else
+            tier=overnight
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/dev" --jq .sha)
+            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+              since=$(date -u -d '26 hours ago' +%FT%TZ)
+              if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$sha&since=$since&per_page=1" --jq length) == 0 ]]; then
+                echo "No recent dev changes" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$sha" >> "$GITHUB_OUTPUT"
+          echo "tier=$tier" >> "$GITHUB_OUTPUT"
+          echo "sides=$sides" >> "$GITHUB_OUTPUT"
+
+  contracts:
+    needs: plan
+    if: needs.plan.outputs.revision != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          path: control
+          sparse-checkout: |
+            tools/release_qualification
+            tools/openclaw_harness
+            .github/workflows
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+          path: game
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r control/tools/release_qualification/requirements.txt -r game/requirements-lint.txt
+      - name: Gate failure injection and workflow contracts
+        run: python -m unittest discover -s control/tools/release_qualification
+      - name: Check release payload and changed-source tools
+        working-directory: game
+        run: |
+          python -m unittest tools.check_changed_source_test
+          python -m unittest discover -s tools/openclaw_harness -p test_release_asset.py
+          make python-check
+      - name: Validate game JSON separately from CodeQL
+        working-directory: game
+        run: |
+          make style-all-json-parallel RELEASE=1
+          git diff --exit-code -- data
+
+  dependencies:
+    needs: plan
+    if: needs.plan.outputs.tier == 'release' || needs.plan.outputs.tier == 'overnight'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          path: game
+          sparse-checkout: |
+            tools/openclaw_harness
+            tools/llm_runner
+            .github
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+      - name: Check published Python dependencies for known vulnerabilities
+        run: |
+          python -m pip install pip-audit==2.9.0
+          pip-audit --disable-pip --no-deps -r game/tools/openclaw_harness/requirements.txt
+
+  native:
+    needs: plan
+    if: needs.plan.outputs.revision != ''
+    concurrency:
+      group: native-${{ needs.plan.outputs.tier }}-${{ matrix.side }}-${{ needs.plan.outputs.tier == 'quick' && 'dev' || github.run_id }}
+      cancel-in-progress: ${{ needs.plan.outputs.tier == 'quick' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: ${{ fromJSON(needs.plan.outputs.sides) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 225
+    env:
+      TIER: ${{ needs.plan.outputs.tier }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          path: control
+          sparse-checkout: |
+            tools/release_qualification
+          persist-credentials: false
+      - name: Resolve immutable source
+        id: source
+        env:
+          GAME: ${{ needs.plan.outputs.revision }}
+        run: |
+          if [[ "$SIDE" == stable ]]; then
+            GAME=$(jq -er .commit control/tools/release_qualification/reference.json)
+          fi
+          echo "sha=$GAME" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          path: game
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+      - name: Prepare Ubuntu 24.04 test environment
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends g++-13 make libncurses-dev zlib1g-dev ccache
+          python -m venv "$RUNNER_TEMP/qa-python"
+          "$RUNNER_TEMP/qa-python/bin/pip" install -r control/tools/release_qualification/requirements.txt
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: env.TIER == 'quick'
+        with:
+          path: ${{ runner.temp }}/objects
+          key: qa-ubuntu24-gcc13-v1-${{ github.sha }}
+          restore-keys: qa-ubuntu24-gcc13-v1-
+      - name: Compile once and verify every native launch against the build receipt
+        working-directory: game
+        env:
+          REV: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          qa="$GITHUB_WORKSPACE/control/tools/release_qualification"
+          out="$RUNNER_TEMP/native-$SIDE"
+          py="$RUNNER_TEMP/qa-python/bin/python"
+          flags=()
+          cases=()
+          if [[ "$TIER" == quick ]]; then
+            flags=(--cache "$RUNNER_TEMP/objects")
+            cases=(--quick)
+          else
+            cases=(--paired)
+          fi
+          "$py" "$qa/build.py" --commit "$REV" --out "$out" "${flags[@]}"
+          binary=$(jq -er .binary "$out/build.json")
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --no-new-privs \
+            env -i PATH="$PATH" LANG=C.UTF-8 GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            "$py" "$qa/campaign.py" --commit "$REV" --binary-sha "$binary" --jobs 2 --out "$out" "${cases[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-${{ matrix.side }}
+          path: |
+            ${{ runner.temp }}/native-${{ matrix.side }}/build.json
+            ${{ runner.temp }}/native-${{ matrix.side }}/campaign.json
+            ${{ runner.temp }}/native-${{ matrix.side }}/cases/*.json
+          retention-days: 7
+          if-no-files-found: error
+
+  overnight:
+    name: Compare overnight gameplay with v3.0.1
+    needs: [plan, native]
+    if: always() && needs.plan.outputs.tier == 'overnight'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          sparse-checkout: |
+            tools/release_qualification
+            tools/openclaw_harness
+            .github/workflows
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r tools/release_qualification/requirements.txt
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: evidence
+          pattern: native-*
+      - name: Require the full pair and annotate any differences
+        if: always()
+        env:
+          REV: ${{ needs.plan.outputs.revision }}
+          CAOL_QUALIFICATION_SHA256: ${{ vars.CAOL_QUALIFICATION_SHA256 }}
+        run: python tools/release_qualification/report.py evidence --commit "$REV" --overnight
