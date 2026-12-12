@@ -228,19 +228,19 @@ def session_lock(path: Path):
 class PlayerClient:
     def __init__(self, session: Path):
         self.session = session.resolve()
-        manifest = json.loads((self.session / "bridge.manifest.json").read_text())
+        manifest = json.loads((self.session / "bridge.manifest.json").read_text(encoding="utf-8"))
         self.binding = str(manifest.get("binding_id", ""))
         if not self.binding:
             raise ValueError("session_manifest_has_no_binding")
         self.state_path = self.session / "play-client.json"
-        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {
+        self.state = json.loads(self.state_path.read_text(encoding="utf-8")) if self.state_path.exists() else {
             "binding_id": self.binding,
         }
         if self.state.get("binding_id") != self.binding:
             raise ValueError("play_client_binding_changed")
         self.reentered = False
         status_path = self.session / "status.json"
-        status = json.loads(status_path.read_text()) if status_path.exists() else {}
+        status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
         generation = status.get("session_generation", 0)
         terminal_generation = self.state.get("finished_generation", self.state.get("session_generation", 0))
         if ((self.state.get("finished") or self.state.get("sealed_terminal")) and
@@ -418,9 +418,9 @@ class PlayerClient:
     def _closed_late_receipt_source(self, record, native_request):
         """Bind a closed request to the verified terminal generation and native chain."""
         try:
-            status = json.loads((self.session / "status.json").read_text())
-            owner = json.loads((self.session / "game-process.json").read_text())
-            exit_record = json.loads((self.session / "game-process-exit.json").read_text())
+            status = json.loads((self.session / "status.json").read_text(encoding="utf-8"))
+            owner = json.loads((self.session / "game-process.json").read_text(encoding="utf-8"))
+            exit_record = json.loads((self.session / "game-process-exit.json").read_text(encoding="utf-8"))
             receipt = record["receipt"]
             request = record["request"]["request"]
             run = native_request["run_id"]
@@ -503,7 +503,7 @@ class PlayerClient:
                                event=None, process_instance=None, where=[], contains=None, select=[], limit=20,
                                from_turn=None, to_turn=None)
         try:
-            status = json.loads((self.session / "status.json").read_text())
+            status = json.loads((self.session / "status.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             status = {}
         if (status and (status.get("binding_id") != self.binding or
@@ -690,7 +690,7 @@ class PlayerClient:
             if self.state.get("finished"):
                 if request_id:
                     return self._read_only_recovery(request_id, "request_recovery_session_finished")
-                status = json.loads((self.session / "status.json").read_text())
+                status = json.loads((self.session / "status.json").read_text(encoding="utf-8"))
                 terminal = status.get("terminalization", {})
                 cleanup = terminal.get("cleanup", status.get("cleanup"))
                 state = status.get("state")

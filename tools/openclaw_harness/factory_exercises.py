@@ -8,6 +8,7 @@ campaign.json for factory_play.py run. The ordinary launcher owns game options.
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -114,6 +115,7 @@ def prepare(directory, *, receipt=None, deadline=None):
     relative = Path("interrupt/save/TestSetup00")
     with tempfile.TemporaryDirectory(prefix=".exercise-", dir=dest.parent) as temp:
         stage = Path(temp) / "prepared"
+        stage.mkdir(mode=0o700)
         setup = _stage(stage / relative)
         _write(stage / "interrupt/setup.json", setup)
         pair = cases(dest / relative)
@@ -122,12 +124,16 @@ def prepare(directory, *, receipt=None, deadline=None):
             _write(stage / "campaign.json", dict(
                 root=str(dest / "games"), run_id="exercise-" + uuid.uuid4().hex,
                 slots=2, deadline=deadline, receipt=str(receipt), cases=pair))
-        dest.mkdir(mode=0o700)
-        try:
-            stage.replace(dest)
-        except BaseException:
-            dest.rmdir()
-            raise
+        if os.name == "nt":
+            # Windows rename already refuses an existing destination, even an empty directory.
+            stage.rename(dest)
+        else:
+            dest.mkdir(mode=0o700)
+            try:
+                stage.replace(dest)
+            except BaseException:
+                dest.rmdir()
+                raise
     return dest / ("campaign.json" if receipt is not None else "cases.json")
 
 

@@ -1724,15 +1724,15 @@ def sha256_file(path: Path) -> Tuple[str, str]:
 
 
 def sha256_tree(path: Path) -> Tuple[str, str]:
-    """Hash a save tree deterministically, including relative names and bytes."""
+    """Hash a save tree deterministically, using the POSIX relative names in fixture manifests."""
     root = Path(path)
     digest = hashlib.sha256()
     try:
         if not root.is_dir():
             return "", f"save snapshot is not a directory: {root}"
         for child in sorted((item for item in root.rglob("*") if item.is_file()),
-                            key=lambda item: str(item.relative_to(root))):
-            relative = str(child.relative_to(root)).encode("utf-8")
+                            key=lambda item: item.relative_to(root).as_posix()):
+            relative = child.relative_to(root).as_posix().encode("utf-8")
             digest.update(len(relative).to_bytes(8, "big"))
             digest.update(relative)
             with child.open("rb") as stream:
