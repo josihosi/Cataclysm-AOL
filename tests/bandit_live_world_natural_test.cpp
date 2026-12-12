@@ -48,6 +48,7 @@
 #include "npc.h"
 #include "npc_turn_helpers.h"
 #include "options.h"
+#include "options_helpers.h"
 #include "path_info.h"
 #include "filesystem.h"
 #include "omdata.h"
@@ -3105,6 +3106,7 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
     }
 #endif
 
+    std::optional<override_option> no_npc_food;
     restore_on_out_of_scope restore_temperature( get_weather().forced_temperature );
     if( split ) {
         REQUIRE( radio_meeting::recruit_bandit_under_cover( player, *speaker ) );
@@ -3135,8 +3137,8 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
             // The first lookout can trigger the demand while the other is still
             // walking to the temporary guard post beside the speaker.
             REQUIRE( second->get_guard_post() );
-            // Later turns recompute body temperature. Keep the route test
-            // independent of the lookout's clothing and need for shelter.
+            // Keep meals and shelter needs from preempting either leg of the trip.
+            no_npc_food.emplace( "NO_NPC_FOOD", "true" );
             get_weather().forced_temperature = units::from_celsius( 21 );
             second->set_all_parts_temp_conv( BODYTEMP_NORM );
             second->set_all_parts_temp_cur( BODYTEMP_NORM );
@@ -3410,7 +3412,6 @@ TEST_CASE_METHOD( camp_roster_review_fixture, "bandit and cannibal radio reveals
     const auto *lookout = site.find_member( second->getID() );
     REQUIRE( lookout );
     const int distance = rl_dist( second->pos_abs(), lookout->home_spawn_tile );
-    // A lookout can finish a short activity such as eating before walking.
     run_npc_turns( *second, 60, [&]( const npc &who ) {
         return rl_dist( who.pos_abs(), lookout->home_spawn_tile ) < distance;
     } );
