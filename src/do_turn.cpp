@@ -28349,6 +28349,7 @@ bool game::do_turn()
         gamemode->per_turn();
         calendar::turn += 1_turns;
     }
+    factory_player::observe_damage();
     openclaw_harness_turn_trace turn_trace( advancing_game_turn,
                                             to_turns<int>( calendar::turn - calendar::turn_zero ),
                                             to_minutes<int>( calendar::turn - calendar::start_of_cataclysm ) );

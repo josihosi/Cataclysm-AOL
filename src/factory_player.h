@@ -3,20 +3,28 @@
 #define CATA_SRC_FACTORY_PLAYER_H
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <limits>
 #include <locale>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include "avatar.h"
 #include "bandit_live_world.h"
+#include "bodypart.h"
 #include "calendar.h"
+#include "character_id.h"
 #include "cata_utility.h"
 #include "coordinates.h"
 #include "creature.h"
@@ -138,8 +146,127 @@ inline std::vector<distraction> targets( avatar &player )
     return result;
 }
 
+// Only a successfully written scratch setup receipt arms this in-memory watch.
+// A fresh game (even a reload in the same process) clears it.
+struct damage_watch {
+    std::unique_ptr<std::FILE, decltype( &std::fclose )> trace{ nullptr, &std::fclose };
+    std::string run_id;
+    character_id avatar_id;
+    int release_turn = 0;
+    bool released = false;
+};
+
+inline damage_watch &exposure()
+{
+    static damage_watch watch;
+    return watch;
+}
+
+inline damage_watch prepare_damage( const avatar &player, const std::string &run_id,
+                                    const std::set<std::string> &traits )
+{
+    const char *path = std::getenv( "OPENCLAW_FACTORY_DAMAGE_TRACE" );
+    const char *after = std::getenv( "OPENCLAW_FACTORY_DAMAGE_AFTER" );
+    if( !path && !after ) {
+        return {};
+    }
+    if( !path || !after || !std::filesystem::path( path ).is_absolute() ||
+        !string_ends_with( path, ".jsonl" ) || run_id.empty() ) {
+        throw std::runtime_error( "Damage exposure needs a run, delay and absolute .jsonl path" );
+    }
+    const std::string_view delay( after );
+    unsigned int turns = 0;
+    const auto parsed = std::from_chars( delay.data(), delay.data() + delay.size(), turns );
+    const int now = to_turn<int>( calendar::turn );
+    const long long release = static_cast<long long>( now ) + turns;
+    if( parsed.ec != std::errc{} || parsed.ptr != delay.data() + delay.size() ||
+        release > std::numeric_limits<int>::max() ) {
+        throw std::runtime_error( "Invalid factory damage delay" );
+    }
+    if( !traits.count( "DEBUG_NODMG" ) || !traits.count( "DEBUG_LS" ) ) {
+        throw std::runtime_error( "Damage exposure requires DEBUG_NODMG and DEBUG_LS at setup" );
+    }
+    damage_watch watch;
+    watch.trace.reset( std::fopen( path, "wbx" ) );
+    if( !watch.trace ) {
+        throw std::runtime_error( "Cannot create a fresh factory damage trace" );
+    }
+    watch.run_id = run_id;
+    watch.avatar_id = player.getID();
+    watch.release_turn = static_cast<int>( release );
+    return watch;
+}
+
+// Called at the same pre-action boundary on every turn, so the release row
+// is an HP baseline and each following row describes the previous action.
+inline void observe_damage()
+{
+    damage_watch &watch = exposure();
+    if( !watch.trace ) {
+        return;
+    }
+    const int turn = to_turn<int>( calendar::turn );
+    if( turn < watch.release_turn ) {
+        return;
+    }
+    avatar &player = get_avatar();
+    const auto position = player.pos_abs();
+    const bool release = !watch.released;
+    const json_character_flag immune( "CANNOT_TAKE_DAMAGE" );
+    auto traits = active_debug_traits( player );
+    std::string error;
+    std::ostringstream stream;
+    stream.imbue( std::locale::classic() );
+    JsonOut row( stream );
+    row.start_object();
+    row.member( "run_id", watch.run_id );
+    row.member( "turn", turn );
+    row.member( "player", position );
+    if( player.getID() != watch.avatar_id ) {
+        error = "Factory damage avatar changed";
+    } else if( release ) {
+        row.member( "traits_before", traits );
+        if( turn != watch.release_turn || !traits.count( "DEBUG_LS" ) ||
+            !traits.count( "DEBUG_NODMG" ) || !player.has_flag( immune ) ) {
+            error = "Missing verified protection at damage release";
+        } else {
+            watch.released = true;
+            player.unset_mutation( trait_id( "DEBUG_NODMG" ) );
+            traits.erase( "DEBUG_NODMG" );
+            const auto actual = active_debug_traits( player );
+            if( actual != traits || player.pos_abs() != position || to_turn<int>( calendar::turn ) != turn ) {
+                error = "Damage release changed unexpected state";
+            }
+            traits = actual;
+        }
+    }
+    if( error.empty() && ( !traits.count( "DEBUG_LS" ) || traits.count( "DEBUG_NODMG" ) ||
+                           player.has_flag( immune ) ) ) {
+        error = "Unverified factory damage exposure";
+    }
+    row.member( "ok", error.empty() );
+    if( !error.empty() ) {
+        row.member( "error", error );
+    }
+    row.member( "traits", traits );
+    row.member( "hp" );
+    row.start_object();
+    for( const bodypart_id &part : player.get_all_body_parts( get_body_part_flags::only_main ) ) {
+        row.member( part.id().str(), player.get_part_hp_cur( part ) );
+    }
+    row.end_object();
+    row.end_object();
+    stream << '\n';
+    const std::string line = stream.str();
+    if( std::fwrite( line.data(), 1, line.size(), watch.trace.get() ) != line.size() ||
+        std::fflush( watch.trace.get() ) != 0 || !error.empty() ) {
+        watch.trace.reset();
+    }
+}
+
 inline void setup()
 {
+    exposure() = {};
     const char *scenario = std::getenv( "OPENCLAW_HARNESS_SCENARIO" );
     const char *path = std::getenv( "OPENCLAW_FACTORY_PLAYER_RESULT" );
     if( !scenario || std::string( scenario ) != "caol.scratch_world" || !path || !*path ) {
@@ -160,6 +287,7 @@ inline void setup()
     const auto before = active_debug_traits( player );
     const auto safe_before = g->safe_mode;
     const bool auto_before = get_option<bool>( "AUTOSAFEMODE" );
+    damage_watch pending;
     std::vector<std::string> receipts;
     std::string error;
     try {
@@ -178,6 +306,9 @@ inline void setup()
             }
         }
         const auto selected = targets( player );
+        auto planned = before;
+        planned.insert( requested.begin(), requested.end() );
+        pending = prepare_damage( player, run_id, planned );
         for( const std::string &name : requested ) {
             const trait_id trait( name );
             if( !player.has_trait( trait ) ) {
@@ -255,8 +386,9 @@ inline void setup()
     row.end_array();
     row.end_object();
     const std::string encoded = stream.str();
-    if( std::fwrite( encoded.data(), 1, encoded.size(), file.get() ) != encoded.size() ) {
-        return;
+    if( std::fwrite( encoded.data(), 1, encoded.size(), file.get() ) == encoded.size() &&
+        std::fflush( file.get() ) == 0 && error.empty() ) {
+        exposure() = std::move( pending );
     }
 }
 } // namespace factory_player
