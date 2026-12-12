@@ -46,6 +46,7 @@
 #include "map_scale_constants.h"
 #include "mission.h"
 #include "npc.h"
+#include "npc_turn_helpers.h"
 #include "options.h"
 #include "path_info.h"
 #include "filesystem.h"
@@ -1613,9 +1614,8 @@ TEST_CASE_METHOD( camp_roster_review_fixture,
             const int initial_distance = rl_dist( player.pos_abs(), speaker->pos_abs() );
             for( int step = 0; step < 5 && rl_dist( player.pos_abs(), speaker->pos_abs() ) >= initial_distance;
                  ++step ) {
-                calendar::turn += 1_turns;
-                speaker->set_moves( to_moves<int>( 1_seconds ) );
-                speaker->move();
+                // Let the speaker process the turn before choosing an action, as in play.
+                run_npc_turn( *speaker );
             }
             CHECK( rl_dist( player.pos_abs(), speaker->pos_abs() ) < initial_distance );
             player.set_pos_abs_only( player_position );
