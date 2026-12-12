@@ -37,6 +37,9 @@
 #include "overmapbuffer.h"
 #include "type_id.h"
 
+static const json_character_flag json_flag_CANNOT_TAKE_DAMAGE( "CANNOT_TAKE_DAMAGE" );
+static const trait_id trait_DEBUG_NODMG( "DEBUG_NODMG" );
+
 namespace factory_player
 {
 namespace
@@ -217,7 +220,6 @@ void observe_damage()
     avatar &player = get_avatar();
     const tripoint_abs_ms position = player.pos_abs();
     const bool release = !watch.released;
-    const json_character_flag immune( "CANNOT_TAKE_DAMAGE" );
     auto traits = active_debug_traits( player );
     std::string error;
     std::ostringstream stream;
@@ -232,11 +234,11 @@ void observe_damage()
     } else if( release ) {
         row.member( "traits_before", traits );
         if( turn != watch.release_turn || !traits.count( "DEBUG_LS" ) ||
-            !traits.count( "DEBUG_NODMG" ) || !player.has_flag( immune ) ) {
+            !traits.count( "DEBUG_NODMG" ) || !player.has_flag( json_flag_CANNOT_TAKE_DAMAGE ) ) {
             error = "Missing verified protection at damage release";
         } else {
             watch.released = true;
-            player.unset_mutation( trait_id( "DEBUG_NODMG" ) );
+            player.unset_mutation( trait_DEBUG_NODMG );
             traits.erase( "DEBUG_NODMG" );
             const auto actual = active_debug_traits( player );
             if( actual != traits || player.pos_abs() != position || to_turn<int>( calendar::turn ) != turn ) {
@@ -246,7 +248,7 @@ void observe_damage()
         }
     }
     if( error.empty() && ( !traits.count( "DEBUG_LS" ) || traits.count( "DEBUG_NODMG" ) ||
-                           player.has_flag( immune ) ) ) {
+                           player.has_flag( json_flag_CANNOT_TAKE_DAMAGE ) ) ) {
         error = "Unverified factory damage exposure";
     }
     row.member( "ok", error.empty() );
