@@ -62317,6 +62317,10 @@ TEST_CASE( "outbound scouts admitted mid-route cross only into their assigned wa
     outing.phase = bandit_live_world::scout_phase::outbound;
     outing.waypoint_index = 0;
     outing.actor_route_waypoint = 0;
+    // Outbound admission precedes contact and has no return eligibility receipt.
+    outing.schema_version = 10;
+    outing.local_contact_minutes = -1;
+    outing.local_return_eligibility = {};
     handoff.schema_version = 6;
     handoff.phase = outing.phase;
     handoff.waypoint_index = outing.waypoint_index;
@@ -62340,6 +62344,18 @@ TEST_CASE( "outbound scouts admitted mid-route cross only into their assigned wa
     CHECK( outing.assessment.observation_started_minutes >= 8703 );
     CHECK( scene.actor( 4 ).pos_abs_omt() == watch );
     CHECK( scene.actor( 5 ).pos_abs_omt() == watch );
+    CHECK( outing.local_contact_minutes == outing.assessment.observation_started_minutes );
+
+    std::ostringstream bytes;
+    {
+        JsonOut out( bytes );
+        scene.site().serialize( out );
+    }
+    bandit_live_world::site_record restored;
+    restored.deserialize( json_loader::from_string( bytes.str() ).get_object() );
+    CHECK( restored.active_outing.member_ids == members );
+    CHECK( restored.active_outing.waypoint_index == 2 );
+    CHECK( restored.active_outing.local_contact_minutes == outing.local_contact_minutes );
 }
 
 TEST_CASE( "retained8703 light scouts cross only into their assigned watch",

@@ -7220,7 +7220,9 @@ local_handoff_commit_result commit_scout_pair_watch_arrival(
     active_outing_state &next = candidate.active_outing;
     next.phase = scout_phase::observing;
     next.actor_departure_observed = next.actor_departure_observed || initial_departure;
-    if( initial_departure && next.local_contact_minutes < 0 ) {
+    // A pair admitted mid-route can reach its watch without visiting the
+    // approach waypoint. Observing requires a contact time on reload.
+    if( ( initial_departure || intermediate_outbound ) && next.local_contact_minutes < 0 ) {
         next.local_contact_minutes = current_minutes;
     }
     next.waypoint_index = destination_waypoint;
