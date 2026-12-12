@@ -18,6 +18,7 @@
 #include "cata_utility.h"
 #include "character.h"
 #include "character_id.h"
+#include "camp_patrol.h"
 #include "clzones.h"
 #include "color.h"
 #include "crafting.h"
@@ -157,12 +158,8 @@ const char *camp_patrol_shift_name( const camp_patrol_shift shift )
 
 bool camp_patrol_worker_is_eligible( const npc &worker )
 {
-    if( worker.mission == NPC_MISSION_CAMP_RESIDENT ) {
-        return true;
-    }
-    return worker.has_camp_patrol_order() &&
-           ( worker.mission == NPC_MISSION_GUARD ||
-             worker.mission == NPC_MISSION_GUARD_PATROL );
+    return worker.mission == NPC_MISSION_CAMP_RESIDENT ||
+           ( worker.has_camp_patrol_order() && is_camp_patrol_duty( worker ) );
 }
 
 bool camp_patrol_cached_roster_is_eligible(

@@ -22,12 +22,14 @@
 #include "basecamp.h"
 #include "bodypart.h"
 #include "cached_options.h"
+#include "camp_patrol.h"
 #include "catacharset.h"
 #include "character.h"
 #include "character_attire.h"
 #include "character_id.h"
 #include "do_turn.h"
 #include "character_martial_arts.h"
+#include "clzones.h"
 #include "craft_reservation.h"
 #include "creature.h"
 #include "creature_tracker.h"
@@ -5658,11 +5660,17 @@ void npc::on_load( map *here )
         mission == NPC_MISSION_GUARD_ALLY && assigned_camp && !explicit_camp_guard;
     const bool migrate_previous =
         previous_mission == NPC_MISSION_GUARD_ALLY && assigned_camp && !explicit_camp_guard;
-    if( migrate_current || migrate_previous ) {
-        if( migrate_current ) {
+    // Older patrols could lose ownership while closing a door, then restore the
+    // loop as both missions. Only recover a resident on a real patrol tile.
+    const bool orphaned_loop = assigned_camp && !camp_patrol_order_active &&
+                               mission == NPC_MISSION_GUARD_PATROL && previous_mission == mission &&
+                               chatbin.first_topic == "TALK_FRIEND_CAMP_RESIDENT" && guard_pos &&
+                               zone_manager::get_manager().has( zone_type_id( "CAMP_PATROL" ), *guard_pos, fac_id );
+    if( migrate_current || migrate_previous || orphaned_loop ) {
+        if( migrate_current || orphaned_loop ) {
             mission = NPC_MISSION_CAMP_RESIDENT;
         }
-        if( migrate_previous ) {
+        if( migrate_previous || orphaned_loop ) {
             previous_mission = NPC_MISSION_CAMP_RESIDENT;
         }
         guard_pos = std::nullopt;
@@ -6162,10 +6170,8 @@ bool npc::set_camp_patrol_order( const tripoint_abs_ms &target,
         patrol_mission != NPC_MISSION_GUARD_PATROL ) {
         return false;
     }
-    if( camp_patrol_order_active &&
-        mission != NPC_MISSION_GUARD &&
-        mission != NPC_MISSION_GUARD_PATROL ) {
-        camp_patrol_order_active = false;
+    if( camp_patrol_order_active && !is_camp_patrol_duty( *this ) ) {
+        clear_camp_patrol_order();
     }
     if( !camp_patrol_order_active && mission != NPC_MISSION_CAMP_RESIDENT ) {
         return false;
@@ -6174,7 +6180,12 @@ bool npc::set_camp_patrol_order( const tripoint_abs_ms &target,
         path.clear();
     }
     set_guard_pos( target );
-    set_mission( patrol_mission );
+    if( mission == NPC_MISSION_ACTIVITY ) {
+        // Refresh the order to resume, without interrupting the door close.
+        previous_mission = patrol_mission;
+    } else {
+        set_mission( patrol_mission );
+    }
     camp_patrol_order_active = true;
     return true;
 }
@@ -6185,14 +6196,21 @@ void npc::clear_camp_patrol_order()
         return;
     }
     camp_patrol_order_active = false;
-    if( mission != NPC_MISSION_GUARD &&
-        mission != NPC_MISSION_GUARD_PATROL ) {
+    const bool interrupted = mission == NPC_MISSION_ACTIVITY &&
+                             ( previous_mission == NPC_MISSION_GUARD || previous_mission == NPC_MISSION_GUARD_PATROL );
+    if( !interrupted && mission != NPC_MISSION_GUARD && mission != NPC_MISSION_GUARD_PATROL ) {
         return;
     }
     guard_pos = std::nullopt;
     clear_ai_guard_pos();
-    path.clear();
-    set_mission( assigned_camp ? NPC_MISSION_CAMP_RESIDENT : NPC_MISSION_NULL );
+    const npc_mission after_patrol = assigned_camp ? NPC_MISSION_CAMP_RESIDENT : NPC_MISSION_NULL;
+    if( interrupted ) {
+        // The activity still owns its path. Never resume an expired guard post.
+        previous_mission = after_patrol;
+    } else {
+        path.clear();
+        set_mission( after_patrol );
+    }
 }
 
 bool npc::has_camp_patrol_order() const

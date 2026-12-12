@@ -50,6 +50,7 @@
 #include "character_id.h"
 #include "character_martial_arts.h"
 #include "clone_ptr.h"
+#include "camp_patrol.h"
 #include "clzones.h"
 #include "colony.h"
 #include "computer.h"
@@ -2221,10 +2222,8 @@ void npc::load( const JsonObject &data )
     data.read( "known_property_thefts", known_property_thefts );
     property_conflict_attackers.clear();
     data.read( "property_conflict_attackers", property_conflict_attackers );
-    if( camp_patrol_order_active &&
-        ( !assigned_camp || ( mission != NPC_MISSION_GUARD &&
-                              mission != NPC_MISSION_GUARD_PATROL ) ) ) {
-        camp_patrol_order_active = false;
+    if( camp_patrol_order_active && ( !assigned_camp || !is_camp_patrol_duty( *this ) ) ) {
+        clear_camp_patrol_order();
     }
 
     if( data.read( "my_fac", facID ) ) {

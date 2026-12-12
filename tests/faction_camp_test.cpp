@@ -2106,6 +2106,123 @@ TEST_CASE( "camp_patrol_worker_moves_route_and_releases_after_interrupt",
     CHECK( manual_guard.get_guard_post() == manual_guard_target );
 }
 
+TEST_CASE( "camp_patrol_closing_a_door_keeps_the_shift", "[camp][patrol][savegame]" )
+{
+    restore_on_out_of_scope restore_calendar_turn( calendar::turn );
+    clear_avatar();
+    clear_map_without_vision();
+    clear_creatures();
+    zone_manager::get_manager().clear();
+    map &here = get_map();
+    const tripoint_bub_ms door( 10, 10, 0 );
+    const tripoint_bub_ms outside = door + tripoint::north;
+    const tripoint_abs_ms post = here.get_abs( outside );
+    const tripoint_abs_omt camp_omt = project_to<coords::omt>( post );
+    overmap_buffer.clear_camps( camp_omt.xy() );
+    here.add_camp( camp_omt, "faction_camp" );
+    on_out_of_scope cleanup( [camp_omt]() {
+        overmap_buffer.clear_camps( camp_omt.xy() );
+        zone_manager::get_manager().clear();
+    } );
+    create_tile_zone( "North", zone_type_CAMP_PATROL, post );
+    create_tile_zone( "South", zone_type_CAMP_PATROL, here.get_abs( door + tripoint::south ) );
+    const auto camp = overmap_buffer.find_camp( camp_omt.xy() );
+    REQUIRE( camp );
+    ( *camp )->set_owner( your_fac );
+    ( *camp )->set_bb_pos( post );
+
+    npc &worker = spawn_npc( door.xy(), "thug" );
+    clear_character( worker, true );
+    worker.setpos( here, door );
+    worker.set_all_parts_hp_to_max();
+    worker.set_fac( your_fac );
+    worker.set_attitude( NPCATT_NULL );
+    worker.set_mission( NPC_MISSION_CAMP_RESIDENT );
+    worker.rules.set_flag( ally_rule::close_doors );
+    REQUIRE( worker.job.set_task_priority( activity_id( "ACT_CAMP_PATROL" ), 9 ) );
+    ( *camp )->add_assignee( worker.getID() );
+    here.i_clear( door );
+    here.ter_set( door, ter_id( "t_door_o" ) );
+    calendar::turn = stable_patrol_shift_time_on_or_after( calendar::turn_zero,
+                     camp_patrol_shift::day );
+    worker.reconcile_alarm_response();
+    REQUIRE( worker.has_camp_patrol_order() );
+    REQUIRE( worker.mission == NPC_MISSION_GUARD_PATROL );
+    worker.set_moves( 100 );
+    worker.move_to( outside );
+    REQUIRE( worker.activity.id() == activity_id( "ACT_CLOSE_TILE" ) );
+    REQUIRE( worker.get_previous_mission() == NPC_MISSION_GUARD_PATROL );
+
+    SECTION( "the next turn and a save during the close preserve the patrol" ) {
+        std::ostringstream os;
+        JsonOut jsout( os );
+        worker.serialize( jsout );
+        npc loaded;
+        loaded.deserialize( json_loader::from_string( os.str() ).get_object() );
+        CHECK( loaded.has_camp_patrol_order() );
+        CHECK( loaded.mission == NPC_MISSION_ACTIVITY );
+        CHECK( loaded.activity.id() == activity_id( "ACT_CLOSE_TILE" ) );
+
+        worker.reconcile_alarm_response();
+        CHECK( worker.has_camp_patrol_order() );
+        CHECK( worker.mission == NPC_MISSION_ACTIVITY );
+        CHECK( ( *camp )->is_worker_on_patrol_shift( worker ) );
+        run_npc_turns( worker, 5, []( const npc & who ) {
+            return !who.activity;
+        } );
+        REQUIRE( here.ter( door ) == ter_id( "t_door_c" ) );
+        REQUIRE( worker.has_camp_patrol_order() );
+        REQUIRE( worker.mission == NPC_MISSION_GUARD_PATROL );
+        const auto first = worker.get_guard_post();
+        REQUIRE( first );
+        calendar::turn += camp_patrol_loop_dwell();
+        worker.reconcile_alarm_response();
+        CHECK( worker.get_guard_post() != first );
+        CHECK( worker.has_camp_patrol_order() );
+    }
+
+    SECTION( "a resident saved with the old orphaned loop recovers on load" ) {
+        // The old activity completion restored GUARD_PATROL but lost its owner.
+        worker.revert_after_activity();
+        worker.set_guard_pos( post );
+        worker.chatbin.first_topic = "TALK_FRIEND_CAMP_RESIDENT";
+        REQUIRE_FALSE( worker.has_camp_patrol_order() );
+        REQUIRE( worker.mission == NPC_MISSION_GUARD_PATROL );
+        REQUIRE( worker.get_previous_mission() == worker.mission );
+        worker.on_load( &here );
+        CHECK( worker.mission == NPC_MISSION_CAMP_RESIDENT );
+        CHECK( worker.get_previous_mission() == NPC_MISSION_CAMP_RESIDENT );
+        CHECK_FALSE( worker.get_guard_post() );
+        worker.reconcile_alarm_response();
+        CHECK( worker.has_camp_patrol_order() );
+    }
+
+    SECTION( "an explicit guard at the same post stays there on load" ) {
+        worker.revert_after_activity();
+        worker.set_guard_pos( post );
+        worker.chatbin.first_topic = "TALK_FRIEND_GUARD_CAMP";
+        worker.on_load( &here );
+        CHECK( worker.mission == NPC_MISSION_GUARD_PATROL );
+        CHECK( worker.get_guard_post() == post );
+        CHECK_FALSE( worker.has_camp_patrol_order() );
+    }
+
+    SECTION( "duty ends before the door closes" ) {
+        calendar::turn = stable_patrol_shift_time_on_or_after( calendar::turn + 1_hours,
+                         camp_patrol_shift::night );
+        worker.reconcile_alarm_response();
+        CHECK_FALSE( worker.has_camp_patrol_order() );
+        CHECK_FALSE( worker.get_guard_post() );
+        CHECK( worker.mission == NPC_MISSION_ACTIVITY );
+        run_npc_turns( worker, 5, []( const npc & who ) {
+            return !who.activity;
+        } );
+        REQUIRE( here.ter( door ) == ter_id( "t_door_c" ) );
+        CHECK( worker.mission == NPC_MISSION_CAMP_RESIDENT );
+        CHECK_FALSE( worker.get_effective_guard_pos() );
+    }
+}
+
 TEST_CASE( "camp_patrol_only_blocks_other_jobs_during_active_runtime",
            "[camp][patrol]" )
 {
