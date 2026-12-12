@@ -24,7 +24,12 @@ def until(path, deadline):
 
 
 def settle(session, view, deadline):
-    while view.get("pending"):
+    refreshed = False
+    while view.get("pending") or (not refreshed and view.get("phase") == "bound"
+                                  and view.get("request_id") and not view.get("frame")):
+        # A completed command can lose its final observation. Ask once for
+        # the current frame. The original input must never be resubmitted.
+        refreshed |= not view.get("pending")
         timeout = remaining(deadline)
         view = session.ready(min(timeout, 2))
         if view.get("phase") == "uncertain":
@@ -307,11 +312,8 @@ def perform(folder, config, spec, session, launch_info):
         result, evidence = "interrupted", f"Luna ended the watch at turn {progress['ended_early']}"
     findings = []
     if spec.get("scouts"):
-        cmd = [sys.executable, str(Path(__file__).with_name("factory_scout.py")),
-               "observe", str(folder / "scout.jsonl"), "--turns", str(spec["turns"]),
-               "--mode", "stationary" if spec["mode"] == "stationary" else "walk"]
-        run = subprocess.run(cmd, capture_output=True, timeout=remaining(deadline))
-        facts = json.loads(run.stdout)
+        from factory_scout import observe
+        facts = observe(folder / "scout.jsonl", spec["mode"], spec["turns"], live=True)
         save(folder / "scouts.json", facts)
         # A physical arrival can resolve the question early. Keep the two
         # independent sources of evidence aligned, including the player's clock.
@@ -507,6 +509,9 @@ def main():
         request = {k:settings[k] for k in ("deadline","cases","run_id")}
         receipt = Path(settings["receipt"])
     report = campaign(folder, request, receipt, settings.get("slots", 2))
+    for row in report["runs"]:
+        if not row.get("closed"):
+            print(f"{row.get('case')}: {row.get('closure') or row['evidence']}", file=sys.stderr)
     print(json.dumps(report,indent=2))
     return int(any(not row.get("closed") for row in report["runs"]) or not report.get("handoff",True))
 

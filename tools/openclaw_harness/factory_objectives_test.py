@@ -51,6 +51,31 @@ class DiscoveryTest(unittest.TestCase):
             self.assertFalse(issues)
         self.assertEqual(self.evaluate([r.row(), r.row("frame",1,arrived=True)])[0], "pass")
 
+    def test_live_turns_run_on_the_input_clock_and_must_all_be_present(self):
+        r = self.rows
+        rows = [r.row(), *r.rollback(0), *r.rollback(1)]
+        for sequence in (rows[:-1], [r.row(), *r.rollback(1)], rows[:5] + rows[1:]):
+            r.write(sequence)
+            self.assertEqual(scout.observe(r.trace, turns=2, live=True)["outcome"], "interrupted")
+        r.write(rows)
+        report = scout.observe(r.trace, turns=2, live=True)
+        self.assertEqual((report["outcome"], report["turns"], report["rollbacks"]), ("fail",2,2))
+        self.assertEqual(report["last"]["turn"], 5274214)
+        self.assertEqual(scout.observe(r.trace, turns=2)["outcome"], "interrupted")
+
+    def test_wait_with_a_missing_final_frame_reobserves_once(self):
+        from unittest.mock import Mock
+        import time
+        client = Mock()
+        missing = dict(phase="bound", pending=None, frame=None, request_id="wait")
+        present = dict(phase="ready", pending=None, frame="new", turn=200)
+        client.ready.side_effect = [present, missing]
+        self.assertEqual(factory_play.settle(client, missing, time.time()+5), present)
+        with self.assertRaises(RuntimeError):
+            factory_play.settle(client, missing, time.time()+5)
+        self.assertEqual(client.ready.call_count, 2)
+        client.reply.assert_not_called()
+
     def test_playable_source_must_match_native_projection(self):
         with tempfile.TemporaryDirectory() as tmp, patch(
                 "factory_play.subprocess.check_output", return_value="revision\n"):

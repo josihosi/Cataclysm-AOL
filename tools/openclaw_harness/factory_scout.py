@@ -115,12 +115,12 @@ def _rollback(before, crossing, restored):
     return None
 
 
-def observe(path, mode="stationary", turns=600):
+def observe(path, mode="stationary", turns=600, *, live=False):
     """Report one outbound watch. Later intervention cannot rewrite a closed result."""
-    return _watch(_rows(path), mode, turns, "start")
+    return _watch(_rows(path), mode, turns, "start", live=live)
 
 
-def _watch(rows, mode, turns, initial_event):
+def _watch(rows, mode, turns, initial_event, *, live=False):
     if mode not in ("stationary", "walk", "scout_walk") or turns <= 0:
         raise ValueError("Expected stationary/walk mode and a positive watch length")
     walk = mode != "stationary"
@@ -146,7 +146,11 @@ def _watch(rows, mode, turns, initial_event):
                 raise ValueError(f"Different scout mission or members at {s['turn']}")
             if event not in ("departure", "exit", "rollback", "frame"):
                 raise ValueError(f"Unexpected {event} in watch")
-            if s["turn"] != last["turn"] + 1 and not (s["turn"] == begin["turn"] == last["turn"]):
+            # A playable turn processes NPCs on the input turn and returns
+            # control at the next turn. The isolated native runner increments
+            # first. Validate every event against its own clock convention.
+            expected = begin["turn"] + r["turns"] + (0 if live else 1)
+            if s["turn"] != expected:
                 raise ValueError(f"Discontinuous turns {last['turn']} to {s['turn']}")
             moved |= s["player"] != begin["player"] or s["origin"] != begin["origin"]
             blocked.update(s["interrupts"])
@@ -169,7 +173,7 @@ def _watch(rows, mode, turns, initial_event):
                 r["walked"] |= s["player"] != begin["player"]
                 r["back"] = (r["walked"] and r["shifts"] >= 2 and s["player"] == begin["player"]
                              and s["origin"] == begin["origin"])
-                r["turns"] = s["turn"] - begin["turn"]
+                r["turns"] += 1
                 r["interrupts"] = sorted(blocked)
                 r["last"] = last = s
                 if moved and not walk:

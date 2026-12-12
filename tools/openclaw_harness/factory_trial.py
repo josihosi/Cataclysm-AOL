@@ -41,7 +41,7 @@ Do not use files outside this projection or reference other revisions or earlier
 """
 
 
-def prepare(job, lite, build, world, seconds):
+def prepare(job, lite, build, world, seconds, budget=None):
     if not (ROOT / ".git").is_file() or job.is_relative_to(ROOT):
         raise ValueError("Use an isolated linked worktree and a separate campaign directory")
     if not (world / "worldoptions.json").exists() or world.name != WORLD:
@@ -81,8 +81,10 @@ def prepare(job, lite, build, world, seconds):
         if len(units) != 2:
             raise ValueError("No matching compile commands")
         save(database, units)
-    config = dict(revision=revision, cases=cases, deadline=time.time()+seconds, retries=2,
-                  campaign=str(job / "budget"), seed=67, author_repairs=3, repairs=2, rollback=True,
+    limits = (json.loads((budget / "budget.json").read_text()) if budget else
+              dict(deadline=time.time()+seconds, retries=2))
+    config = dict(revision=revision, cases=cases, deadline=limits["deadline"], retries=limits["retries"],
+                  campaign=str(budget or job / "budget"), seed=67, author_repairs=3, repairs=2, rollback=True,
                   game=[sys.executable, "-B", str(harness / "factory_play.py"), "lite", str(adapter)],
                   dependencies=list(map(str, [*deps, database, *world_inputs])),
                   production=["src/do_turn.cpp", "src/bandit_live_world.cpp"],
@@ -100,6 +102,9 @@ if __name__ == "__main__":
     for name in ("job", "lite", "build", "world"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--seconds", type=int, default=7200)
+    parser.add_argument("--existing-budget", type=Path,
+                        help="Reuse the original clock and retries after a change of revision")
     args = parser.parse_args()
-    prepare(args.job.resolve(), args.lite.resolve(), args.build.resolve(), args.world.resolve(), args.seconds)
+    prepare(args.job.resolve(), args.lite.resolve(), args.build.resolve(), args.world.resolve(),
+            args.seconds, args.existing_budget.resolve() if args.existing_budget else None)
     print(f"Bound {args.job} to {ROOT}")
