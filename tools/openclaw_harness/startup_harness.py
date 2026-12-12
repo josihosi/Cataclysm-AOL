@@ -24434,6 +24434,13 @@ def launch_game(
         isolated_writable=terminal,
     )
     env = dict(child_environment or game_child_environment(profile))
+    if terminal and diagnostic_semantic_transport:
+        # CAOL builds the JSON frames with C++ locale-aware number streams.
+        # A grouped turn such as 5,216,251 would break the native journal.
+        locale = env.pop("LC_ALL", "")
+        if locale:
+            env["LANG"] = env["LC_CTYPE"] = locale
+        env["LC_NUMERIC"] = "C"
     env["OPENCLAW_HARNESS_RUN_DIR"] = str((artifact_run_dir or run_dir).resolve())
     env["OPENCLAW_HARNESS_PROFILE"] = profile
     env["OPENCLAW_HARNESS_WORLD"] = target_world

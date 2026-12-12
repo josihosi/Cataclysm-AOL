@@ -60,7 +60,7 @@ def _situation(snapshot):
                     text += "\n" + line[:240]
         return text[:4800]
     keys = ("title", "text", "prompt", "description", "message", "question",
-            "channel", "selected_channel", "tuned_channel", "status", "storm_warning",
+            "distraction_type", "channel", "selected_channel", "tuned_channel", "status", "storm_warning",
             "latest_reply_speaker", "latest_reply", "draft_ready", "activity", "remaining")
     lines = [snapshot["owner"]]
     if snapshot["owner"] == "menu":
@@ -118,7 +118,7 @@ def _choices(snapshot, state, operations):
             if name.startswith("world.move."):
                 choice["requires_leave_reason"] = True
             elif name not in ("world.pause", "activity.pause", "prompt.choose", "prompt.cancel",
-                              "prompt.acknowledge"):
+                              "prompt.acknowledge", "activity.stop", "activity.continue", "activity.ignore"):
                 continue
         choices.append(choice)
     if snapshot["owner"] == "activity_wait":
@@ -453,6 +453,26 @@ class FactorySession:
         snapshot = self._snapshot(client, state)
         controls = _enabled(snapshot)
         owner = snapshot["owner"]
+        facts = snapshot["current"]["facts"]
+        # A dead survivor has no world.save_quit. Advance only the native
+        # postmortem sequence, never start another character.
+        if (owner == "terminal" and str(facts.get("actual_death")).lower() == "true"
+                and any(c["id"] == "terminal.confirm" for c in controls)):
+            state["actual_death"] = True
+            return {"action": "terminal.confirm"}
+        if (owner == "prompt" and state.get("actual_death")
+                and facts.get("text", "").removesuffix(" (Case Sensitive)") in (
+                    "Watch the last moments of your life\u2026?", "Open diary for the last time?")):
+            no = [c["stable_id"] for c in controls if c["id"] == "prompt.choose"
+                  and c.get("label", "").casefold() == "no" and c.get("stable_id")]
+            if len(no) == 1:
+                return {"action": "prompt.choose", "target": no[0]}
+        if (owner == "scrollable_text" and facts.get("native_owner") == "SCROLLABLE_TEXT"
+                and any(c["id"] == "scrollable_text.close" for c in controls)):
+            return {"action": "scrollable_text.close"}
+        close = {"message_log": "message_log.close", "scores": "scores.close"}.get(owner)
+        if close and state.get("actual_death") and any(c["id"] == close for c in controls):
+            return {"action": close}
         name = _QUIT.get(owner)
         if name and any(c["id"] == name for c in controls):
             return {"action": name}
@@ -510,6 +530,10 @@ class FactorySession:
                         break
                     name = choice["action"]
                     step = (state.get("quit_requested", "") + ":yes" if name == "prompt.choose" else name)
+                    if name == "prompt.choose" and not state.get("quit_requested"):
+                        step = "death:" + client.frame()
+                    if name in ("scrollable_text.close", "terminal.confirm", "message_log.close", "scores.close"):
+                        step += ":" + client.frame()
                     # Only a confirmed native stale rejection can authorize
                     # a second shutdown attempt, on a fresh matching choice.
                     rejected, old_frame = state.pop("rejected_close", (None, None))

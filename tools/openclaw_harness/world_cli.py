@@ -66,6 +66,8 @@ def add_commands(commands):
     build = scratch.add_mutually_exclusive_group()
     build.add_argument("--executable", type=Path)
     build.add_argument("--build-receipt", type=Path)
+    scratch.add_argument("--terminal", action="store_true",
+                         help="Use a source-bound curses build and an isolated PTY registry.")
     scratch.add_argument("--dry-run", action="store_true", help="Check prerequisites without launching a session.")
     import world_examples
     world_examples.add_commands(actions)
@@ -101,7 +103,7 @@ def run(args):
 
             result = launch_scratch(args.world, executable=args.executable, build_receipt=args.build_receipt,
                                     dry_run=args.dry_run, question=args.question, family=args.family, registry=args.registry,
-                                    player_save=args.player_save)
+                                    player_save=args.player_save, terminal=args.terminal)
         else:
             import world_examples
             return world_examples.run_command(args)
