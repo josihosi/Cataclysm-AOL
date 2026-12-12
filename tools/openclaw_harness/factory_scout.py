@@ -14,9 +14,15 @@ From the repository root, use a matching cata_test and new output directories.
   python3 "$runner" compare "$root/still/stationary.jsonl" "$root/walk/walk.jsonl"
 
 prepare verifies a separate native reload before releasing the source world.
+For a controlled player watch, pass --debug-bystanders to prepare and to each
+matching calibration. This applies the NPC debug death action to Tilda Wray
+and Casey Bolton in the fresh fixture before starting the clock. It preserves
+native death effects and records both interventions. Unassisted runs retain
+both NPCs, who can attack the avatar independently of the scouts.
 To check persistence separately, calibrate with reload at the start or
 reload-arrival at the watch. With move-after the initial 600-turn verdict is
-frozen before a separate closer approach. None of these verifies a return home.
+frozen before a separate closer approach. The player pauses up to a minute
+on the shifted map and walks back. These checks cover outbound travel only.
 """
 from __future__ import annotations
 
@@ -294,11 +300,13 @@ def reload_result(before, after, *, exit_code):
     return report
 
 
-def _native(directory, profile, binary, mode, skip_data_check):
+def _native(directory, profile, binary, mode, skip_data_check, debug_bystanders):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("CAOL_", "OPENCLAW_", "CATA_", "LLM_"))}
     trace = directory / f"{mode}.jsonl"
     env.update(CAOL_FACTORY_SCOUT_MODE=mode, OPENCLAW_FACTORY_SCOUT_TRACE=str(trace))
+    if debug_bystanders:
+        env["CAOL_FACTORY_SCOUT_DEBUG_BYSTANDERS"] = "1"
     tag = "[factory_scout_verify]" if mode == "verify" else "[factory_scout]"
     args = [str(binary), tag, "--user-dir", str(profile) + os.sep, "--rng-seed", "67",
             "--drop-world", "--use-colour", "no"]
@@ -309,16 +317,25 @@ def _native(directory, profile, binary, mode, skip_data_check):
     return proc.returncode, trace
 
 
-def native(destination, binary, mode, skip_data_check=False):
+def native(destination, binary, mode, skip_data_check=False, debug_bystanders=False):
     """Only create fresh test profiles. Verification reads a private copy."""
     directory = Path(destination).absolute()
     binary = Path(binary).resolve(strict=True)
     directory.mkdir(mode=0o700, parents=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         profile = Path(tmp) / "game"
-        code, trace = _native(directory, profile, binary, mode, skip_data_check)
+        code, trace = _native(directory, profile, binary, mode, skip_data_check, debug_bystanders)
+        interventions = []
+        if debug_bystanders:
+            with (directory / f"{mode}.log").open(encoding="utf-8", errors="replace") as log:
+                interventions = [line.strip() for line in log if line.startswith("FACTORY_SCOUT_DEBUG ")]
+            if len(interventions) != 2 or not all(f" id={i} " in line and "dead=1 gameplay_credit=0" in line
+                                                  for i, line in enumerate(interventions, 2)):
+                return dict(outcome="interrupted", evidence="Missing native debug intervention receipts",
+                            setup_interventions=interventions, native_exit=code)
         if mode in ("stationary", "walk", "move-after"):
             result = observe(trace, "walk" if mode == "walk" else "stationary")
+            result["setup_interventions"] = interventions
             result["native_exit"] = code
             if mode == "move-after" and result["outcome"] == "fail":
                 result["intervention"] = intervention(trace, result)
@@ -331,9 +348,11 @@ def native(destination, binary, mode, skip_data_check=False):
         rows = list(_rows(trace)) if trace.exists() else []
         if mode == "reload-arrival":
             saving = [r for r in rows if r["event"] == "saving"]
-            return reload_result(saving[0] if len(saving) == 1 else {}, rows[-1] if rows else {}, exit_code=code)
+            return dict(reload_result(saving[0] if len(saving) == 1 else {}, rows[-1] if rows else {},
+                                      exit_code=code), setup_interventions=interventions)
         if mode == "reload":
-            return reload_result(rows[0] if rows else {}, rows[-1] if rows else {}, exit_code=code)
+            return dict(reload_result(rows[0] if rows else {}, rows[-1] if rows else {}, exit_code=code),
+                        setup_interventions=interventions)
         if code or len(rows) != 1:
             return dict(outcome="interrupted", evidence=f"Export exited {code} with {len(rows)} rows")
         _start(rows[0])
@@ -341,9 +360,10 @@ def native(destination, binary, mode, skip_data_check=False):
         verify = Path(tmp) / "verify"
         copy = verify / "save" / WORLD
         shutil.copytree(world, copy)
-        code, loaded = _native(directory, verify, binary, "verify", skip_data_check)
+        code, loaded = _native(directory, verify, binary, "verify", skip_data_check, debug_bystanders)
         after = list(_rows(loaded)) if loaded.exists() else []
         result = reload_result(rows[0], after[0] if len(after) == 1 else {}, exit_code=code)
+        result["setup_interventions"] = interventions
         if result["outcome"] == "pass":
             path = directory / WORLD
             world.rename(path)
@@ -365,6 +385,8 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("directory", type=Path, help="new private directory")
         p.add_argument("--binary", type=Path, required=True, help="instrumented cata_test")
+        p.add_argument("--debug-bystanders", action="store_true",
+                       help="debug kill only unrelated NPCs Tilda and Casey during fresh fixture setup")
         p.add_argument("--skip-data-check", action="store_true",
                        help="skip startup JSON definition checks only. Save integrity checks still run")
         if name == "calibrate":
@@ -376,7 +398,7 @@ def main():
         result = compare(args.base, args.other)
     else:
         mode = "export" if args.command == "prepare" else args.mode
-        result = native(args.directory, args.binary, mode, args.skip_data_check)
+        result = native(args.directory, args.binary, mode, args.skip_data_check, args.debug_bystanders)
         result["skipped_data_check"] = args.skip_data_check
         result["mode"] = mode
     print(json.dumps(result, sort_keys=True))

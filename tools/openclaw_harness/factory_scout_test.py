@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import factory_scout as scout
 
@@ -173,6 +174,19 @@ class ScoutTest(unittest.TestCase):
             self.assertFalse(scout.compare(self.trace, self.other)["matched_start"])
         self.trace.unlink()
         self.assertEqual(scout.observe(self.trace)["outcome"], "interrupted")
+
+    def test_explicit_debug_setup_requires_receipts_from_both_exact_actors(self):
+        def old_runner(directory, profile, binary, mode, skip_data_check, debug_bystanders):
+            self.assertTrue(debug_bystanders)
+            (directory / "export.log").write_text(
+                "FACTORY_SCOUT_DEBUG turn=5274213 id=2 name=Tilda Wray dead=1 gameplay_credit=0\\n")
+            return 0, self.trace
+
+        with patch.object(scout, "_native", old_runner):
+            out = self.trace.parent / "assisted"
+            result = scout.native(out, Path(__file__), "export", debug_bystanders=True)
+            self.assertEqual(result["outcome"], "interrupted")
+            self.assertFalse((out / scout.WORLD).exists())
 
     def test_existing_destination_is_untouched(self):
         self.trace.write_text("untouched")
