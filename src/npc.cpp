@@ -5236,6 +5236,11 @@ void npc::on_unload()
             body_map.save();
         }
     }
+
+    // Offscreen travel can re-enter the map before the next local AI update.
+    // The last target (especially the avatar) may still exist far from this NPC.
+    ai_cache.target.reset();
+    ai_cache.danger = 0.0f;
 }
 
 void npc::update_bodytemp_and_wetness()

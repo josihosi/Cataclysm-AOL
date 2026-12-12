@@ -2,10 +2,13 @@
 
 #include "bandit_live_world.h"
 #include "calendar.h"
+#include "character.h"
 #include "do_turn.h"
+#include "faction.h"
 #include "game.h"
 #include "map.h"
 #include "map_helpers.h"
+#include "map_helpers_tests.h"
 #include "mapbuffer.h"
 #include "npc.h"
 #include "overmapbuffer.h"
@@ -259,4 +262,36 @@ TEST_CASE( "incoming native movement estimates an unvisited ordinary approach",
     CHECK( submaps.lookup_calls == 0 );
     CHECK( submaps.deserialize_calls == 0 );
     CHECK( maps.loads + maps.saves + maps.generations == 0 );
+}
+
+TEST_CASE( "unloading an NPC retires the last local combat target",
+           "[npc][hostile_boundary][unloaded_combat_target]" )
+{
+    g->faction_manager_ptr->create_if_needed();
+    clear_map_without_vision();
+    clear_avatar();
+    set_time_to_day();
+    on_out_of_scope cleanup( []() { clear_npcs(); } );
+
+    Character &player = get_player_character();
+    npc &traveler = spawn_npc( player.pos_bub().xy() + point::south, "thug" );
+    const auto body = overmap_buffer.find_npc( traveler.getID() );
+    REQUIRE( body.get() == &traveler );
+    traveler.regen_ai_cache();
+    REQUIRE( traveler.current_target() == &player );
+    REQUIRE( traveler.get_ai_danger() > 0.0f );
+
+    // A long teleport can leave the same player alive while the NPC travels offscreen.
+    traveler.on_unload();
+    g->remove_npc( traveler.getID() );
+    CHECK_FALSE( traveler.is_active() );
+    CHECK( traveler.current_target() == nullptr );
+    CHECK( traveler.get_ai_danger() == 0.0f );
+
+    // Once loaded, a genuine threat must still be acquired normally.
+    g->load_npcs();
+    REQUIRE( traveler.is_active() );
+    traveler.regen_ai_cache();
+    CHECK( traveler.current_target() == &player );
+    CHECK( traveler.get_ai_danger() > 0.0f );
 }
