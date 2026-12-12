@@ -39,15 +39,16 @@ class CockpitPublicBoundaryTest(unittest.TestCase):
         )
         evaluation = SimpleNamespace(candidates=[candidate])
         execution = SimpleNamespace(evaluation=evaluation)
-        fake_open = __import__("contextlib").nullcontext(object())
         transcripts = {}
-        with patch.object(cockpit, "open_registry", return_value=fake_open), \
+        with tempfile.TemporaryDirectory() as directory, \
                 patch.object(cockpit, "execute_registry_query", return_value=execution):
+            service = cockpit.CockpitService(str(Path(directory) / "registry.sqlite3"))
             for label, request in {
                 "capability": {"action": "capability_search", "detail": True},
                 "scenario": {"action": "scenario_search", "detail": True},
             }.items():
-                transcripts[label] = cockpit.CockpitService().call(request)
+                transcripts[label] = service.call(request)
+                self.assertTrue(transcripts[label]["ok"], transcripts[label])
                 result = transcripts[label]["result"]
                 self.assertTrue(result["matches"])
                 self.assertIn("detail", result)

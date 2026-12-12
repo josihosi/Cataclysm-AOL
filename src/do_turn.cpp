@@ -89,6 +89,8 @@
 #include "event_bus.h"
 #include "explosion.h"
 #include "faction.h"
+#include "factory_player.h"
+#include "factory_scout.h"
 #include "field.h"
 #include "field_type.h"
 #include "flag.h"
@@ -21866,8 +21868,10 @@ void complete_live_bandit_ingress_boundary_steps(
         }
         const tripoint_abs_ms first_prior = first->pos_abs();
         const tripoint_abs_ms second_prior = second->pos_abs();
+        factory_scout::observe( "departure", &site );
         first->setpos( first_step->second.exit, false );
         second->setpos( second_step->second.exit, false );
+        factory_scout::observe( "exit", &site );
         std::vector<bandit_live_world::local_route_arrival_member_read> reads;
         for( npc *member : {
                  first, second
@@ -21887,6 +21891,7 @@ void complete_live_bandit_ingress_boundary_steps(
         bandit_live_world::local_handoff_commit_result::applied ) {
             first->setpos( first_prior, false );
             second->setpos( second_prior, false );
+            factory_scout::observe( "rollback", &site );
             continue;
         }
         for( npc *member : {
@@ -23923,6 +23928,7 @@ void monmove()
     // crossing to consume.  Once both exact members are physically home, commit their
     // generation-bound receipts through the same recorder before the next generic cadence.
     record_live_bandit_structural_member_returns();
+    factory_scout::observe( "frame" );
 }
 
 bandit_live_world::camp_signal_observation_result record_live_light_staffed_observer_at_cadence(
@@ -28303,6 +28309,7 @@ bool game::do_turn()
     // Increment game turn
     const bool advancing_game_turn = !new_game;
     if( new_game ) {
+        factory_scout::observe( "start" );
         new_game = false;
         weather.on_game_start();
     } else {
@@ -28325,6 +28332,13 @@ bool game::do_turn()
     if( npcs_dirty ) {
         load_npcs();
     }
+
+    // The loaded NPC roster only becomes available here. Resolve setup
+    // targets on the first turn before any timed events or player input.
+    if( !advancing_game_turn ) {
+        factory_player::setup();
+    }
+    factory_player::observe_damage();
 
     timed_event_manager &timed_events = get_timed_events();
     timed_events.process();

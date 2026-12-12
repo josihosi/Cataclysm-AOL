@@ -1,5 +1,7 @@
 # Harness qualification: reusable capabilities
 
+See [Mac playtest factory](FACTORY.md) for the isolated Luna runner, player setup and Lite trial.
+
 Goal: fresh Luna agents can independently understand, act, investigate, recover and report on gameplay supporting CAOL. Comprehensive DE67 package design comes afterwards. This is a transient harness capability map, not a second product ledger; `.de67/DFS.md` remains the product contract.
 
 ## Qualification boundary (from the original goal)

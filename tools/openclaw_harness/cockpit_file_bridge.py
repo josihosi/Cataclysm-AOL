@@ -668,14 +668,32 @@ class FileBackedCockpitBridge:
         artifact only as a transport-recovery path and require an exact bridge
         binding match.
         """
-        userdata_root = self.session_dir.parent.parent.parent.parent / ".userdata"
-        if not userdata_root.is_dir():
-            return None
-        candidates = sorted(
-            userdata_root.glob("*/harness_runs/*/*.cockpit_live_session.json"),
-            key=lambda path: path.stat().st_mtime_ns if path.exists() else 0,
-            reverse=True,
-        )[:32]
+        # Private registries need not be under the checkout. Use the existing
+        # run-bound path, never a sibling game's most recent descriptor.
+        owner_path = self.session_dir / "game-process.json"
+        run_id = None
+        if owner_path.exists():
+            try:
+                owner = json.loads(owner_path.read_bytes())
+                event = owner["log_paths"]["native_semantic_events"]
+                run_id = owner["run_id"]
+                directory = Path(event["path"]).resolve().parent
+                if (owner["binding_id"] != self.binding_id or not run_id
+                        or event["scope"] != "run_bound"
+                        or directory.parent != Path(owner["userdir"]).resolve() / "harness_runs"):
+                    return None
+                candidates = directory.glob("*.cockpit_live_session.json")
+            except (OSError, KeyError, TypeError, ValueError):
+                return None
+        else:
+            userdata_root = self.session_dir.parent.parent.parent.parent / ".userdata"
+            if not userdata_root.is_dir():
+                return None
+            candidates = sorted(
+                userdata_root.glob("*/harness_runs/*/*.cockpit_live_session.json"),
+                key=lambda path: path.stat().st_mtime_ns if path.exists() else 0,
+                reverse=True,
+            )[:32]
         for path in candidates:
             try:
                 if path.stat().st_mtime_ns < self._child_started_ns:
@@ -688,13 +706,12 @@ class FileBackedCockpitBridge:
                 continue
             if not isinstance(descriptor, Mapping):
                 continue
-            if descriptor.get("schema") != "caol-cockpit-live-session-v1":
+            if run_id is not None and descriptor.get("run_id") != run_id:
                 continue
-            if descriptor.get("entry_mode") != "cockpit_live_session":
+            try:
+                return self._session_descriptor({"cockpit_live_session": descriptor})
+            except ValueError:
                 continue
-            if descriptor.get("bridge_binding_id") != self.binding_id:
-                continue
-            return descriptor
         return None
 
     def _session_descriptor(self, ready: str | Mapping[str, Any]) -> Mapping[str, Any]:

@@ -1,5 +1,7 @@
 // Included from bandit_live_world_test.cpp to share its retained scene and teardown.
 #include "avatar_action.h"
+#include "factory_scout.h"
+#include "harness_creature_debug.h"
 
 namespace
 {
@@ -62,6 +64,7 @@ void bubble_reload_pair( r055_scene &scene )
     REQUIRE( turn_handler::cleanup_at_end() );
     world_generator->set_active_world( nullptr );
     REQUIRE( g->load( world ) );
+    factory_scout::observe( "reload" );
     std::set<std::string> loaded;
     for( const auto &site : overmap_buffer.global_state.bandit_live_world.sites ) {
         loaded.insert( site.site_id );
@@ -82,13 +85,159 @@ void bubble_reload_pair( r055_scene &scene )
     REQUIRE( after.selected_watch_omt == outing.selected_watch_omt );
     REQUIRE( after.generation == outing.generation );
 }
-} // namespace
-
-TEST_CASE( "Mid-route scouts retain the assigned watch across moving map seams",
-           "[.][bubble_edge]" )
+bool factory_debug_setup()
 {
-    const char *setting = std::getenv( "CAOL_BUBBLE_CASE" );
-    const int number = setting ? std::stoi( setting ) : 0;
+    const char *setting = std::getenv( "CAOL_FACTORY_SCOUT_DEBUG_BYSTANDERS" );
+    return setting && std::string( setting ) == "1";
+}
+
+void factory_debug_bystander( const int id, const std::string &name )
+{
+    npc *actor = g->find_npc( character_id( id ) );
+    REQUIRE( actor );
+    REQUIRE( actor->get_name() == name );
+    REQUIRE( actor->is_active() );
+    REQUIRE_FALSE( actor->is_dead_state() );
+    for( const auto &camp : overmap_buffer.global_state.bandit_live_world.sites ) {
+        REQUIRE_FALSE( camp.find_member( character_id( id ) ) );
+    }
+    const auto position = actor->pos_abs();
+    const auto identity = harness_creature_identity( *actor );
+    const auto receipt = harness_debug_kill_creature( get_avatar(), identity,
+        "fixture-" + std::to_string( id ), "eastern-lookout" );
+    if( receipt.empty() ) {
+        // The visible-target action can be unavailable at night. Apply the
+        // same native NPC debug action to this exact verified fixture ID.
+        // Never select Kill NPCs, which would also remove the two scouts.
+        actor->set_part_hp_cur( bodypart_id( "head" ), 0 );
+        actor->die( &get_map(), nullptr );
+        g->cleanup_dead();
+    }
+    actor = g->find_npc( character_id( id ) );
+    REQUIRE( ( !actor || actor->is_dead_state() ) );
+    std::cout << "\nFACTORY_SCOUT_DEBUG turn=" << to_turn<int>( calendar::turn )
+              << " id=" << id << " name=" << name << " pos=" << position
+              << " action=" << ( receipt.empty() ? "native_npc_debug" : "world.debug_kill_creature" )
+              << " dead=1 gameplay_credit=0" << std::endl;
+}
+
+// Like bubble_edge, use the native NPC turn seam. A paid avatar action is
+// the only way the origin can shift after setup. Never relocate the party or
+// alter terrain to get an arrival. The observer decides the watch outcome,
+// including failure on an affected build after all 600 turns have elapsed.
+void factory_watch( r055_scene &scene, const std::string &mode )
+{
+    // The retained five-OMT trip has been moved to an eight-OMT lookout.
+    // Reprice its test-only schedule before saving. Keeping the old prediction
+    // causes the native loader to reject the whole camp registry.
+    auto &outing = scene.site().active_outing;
+    const auto &anchor = scene.site().anchor;
+    const auto &watch = outing.selected_watch_omt;
+    const int distance = std::max( std::abs( anchor.x() - watch.x() ),
+                                   std::abs( anchor.y() - watch.y() ) );
+    outing.expected_return_minutes = outing.started_minutes +
+                                     std::clamp( distance * 15, 30, 240 ) +
+                                     2 * std::clamp( distance * 10, 30, 180 );
+    outing.missing_deadline_minutes = outing.expected_return_minutes + 24 * 60;
+    outing.activation.settle_timer( bandit_live_world::activation_timer::expected_return,
+                                    outing.expected_return_minutes );
+    outing.activation.settle_timer( bandit_live_world::activation_timer::missing_deadline,
+                                    outing.missing_deadline_minutes );
+    const auto start = get_avatar().pos_abs();
+    if( factory_debug_setup() ) {
+        const auto turn = calendar::turn;
+        factory_debug_bystander( 2, "Tilda Wray" );
+        factory_debug_bystander( 3, "Casey Bolton" );
+        REQUIRE( get_avatar().pos_abs() == start );
+        REQUIRE( calendar::turn == turn );
+        REQUIRE_FALSE( get_avatar().is_dead_state() );
+    }
+    const auto origin = get_map().get_abs_sub();
+    const auto before = bubble_read_pair( scene );
+    factory_scout::observe( "start" );
+    REQUIRE( get_avatar().pos_abs() == start );
+    REQUIRE( get_map().get_abs_sub() == origin );
+    REQUIRE( bubble_read_pair( scene ) == before );
+    if( mode == "export" ) {
+        REQUIRE( g->save() );
+        return;
+    }
+    if( mode == "reload" ) {
+        bubble_reload_pair( scene );
+        return;
+    }
+    const bool closer = mode == "move-after";
+    const bool walk = mode == "walk" || closer;
+    REQUIRE( ( walk || mode == "stationary" || mode == "reload-arrival" ) );
+    const int delay = closer ? 600 : 0;
+    std::vector<point> route;
+    if( closer ) {
+        // Leave the stationary result intact. Approach the lookout using
+        // the shelter's open south door, then retrace the same paid steps.
+        route.emplace_back( -1, 0 );
+        route.insert( route.end(), 7, point( 0, 1 ) );
+        route.insert( route.end(), 12, point( 1, 0 ) );
+        route.insert( route.end(), 12, point( -1, 0 ) );
+        route.insert( route.end(), 7, point( 0, -1 ) );
+        route.emplace_back( 1, 0 );
+    } else if( walk ) {
+        route = { point( -1, 0 ), point( -1, 0 ), point( 1, 0 ), point( 1, 0 ) };
+    }
+    std::size_t walked = 0;
+    int shifts = 0;
+    bool arrived = false;
+    int look_turns = 0;
+    for( int tick = 0; tick < delay + 600; ++tick ) {
+        // Spend a minute looking from the shifted map, then return even if
+        // the scouts were interrupted. Their arrival is an observation.
+        const bool looking = closer && walked == route.size() / 2 && !arrived &&
+                             look_turns < to_turns<int>( 1_minutes );
+        if( looking ) {
+            ++look_turns;
+        } else if( tick >= delay && walked < route.size() ) {
+            avatar &player = get_avatar();
+            // The partial-turn seam does not replenish avatar moves.
+            if( player.get_moves() <= 0 ) {
+                player.mod_moves( player.get_speed() );
+            }
+            if( player.get_moves() > 0 ) {
+                const auto prior = player.pos_abs();
+                const auto old_origin = get_map().get_abs_sub();
+                const auto next = prior + route[walked];
+                bool melee = false;
+                g->set_safe_mode( SAFE_MODE_OFF );
+                CAPTURE( tick, walked, prior, next );
+                REQUIRE( avatar_action::move( player, get_map(), next - prior, &melee ) );
+                REQUIRE_FALSE( melee );
+                REQUIRE( player.pos_abs() == next );
+                shifts += get_map().get_abs_sub() != old_origin;
+                ++walked;
+            }
+        }
+        complete_loaded_live_bandit_route_arrivals_for_test();
+        scene.step();
+        if( factory_debug_setup() ) {
+            REQUIRE_FALSE( get_avatar().is_dead_state() );
+        }
+        const auto &job = scene.site().active_outing;
+        arrived = arrived || ( job.waypoint_index == 2 && job.assessment.observation_started_minutes >= 0 );
+        if( arrived && walked == route.size() ) {
+            break;
+        }
+    }
+    REQUIRE( get_avatar().pos_abs() == start );
+    REQUIRE( get_map().get_abs_sub() == origin );
+    REQUIRE( walked == route.size() );
+    REQUIRE( shifts == ( closer ? 4 : walk ? 2 : 0 ) );
+    if( mode == "reload-arrival" ) {
+        REQUIRE( scene.site().active_outing.phase == bandit_live_world::scout_phase::observing );
+        factory_scout::observe( "saving" );
+        bubble_reload_pair( scene );
+    }
+}
+
+void run_bubble_edge( const int number, const std::string &mode )
+{
     const int steps_to_walk = number & 2048 ? 2 : number & 4096 ? 4 : 6;
     const int side = number & 7;
     const int motion = ( number >> 6 ) & 3;
@@ -220,6 +369,10 @@ TEST_CASE( "Mid-route scouts retain the assigned watch across moving map seams",
     const auto origin = here.get_abs_sub();
     std::cout << "\nBUBBLE_SETUP case=" << number << " via=" << initial.shared_route[1]
               << " center=" << center << " loaded=" << here.inbounds( center ) << std::endl;
+    if( !mode.empty() ) {
+        factory_watch( scene, mode );
+        return;
+    }
     const auto before = bubble_read_pair( scene );
     const auto steps = live_bandit_ingress_boundary_steps_for_test();
     for( const auto &step : steps ) {
@@ -302,4 +455,49 @@ TEST_CASE( "Mid-route scouts retain the assigned watch across moving map seams",
     }
     REQUIRE( scene.site().active_outing.waypoint_index == 2 );
     std::cout << "\nBUBBLE_OK " << number << std::endl;
+}
+} // namespace
+
+TEST_CASE( "Mid-route scouts retain the assigned watch across moving map seams",
+           "[.][bubble_edge]" )
+{
+    const char *setting = std::getenv( "CAOL_BUBBLE_CASE" );
+    run_bubble_edge( setting ? std::stoi( setting ) : 0, {} );
+}
+
+TEST_CASE( "Calibrate eastern lookout using retained scouts 4 and 5", "[.][factory_scout]" )
+{
+    const char *setting = std::getenv( "CAOL_FACTORY_SCOUT_MODE" );
+    REQUIRE( setting );
+    const std::string mode( setting );
+    run_bubble_edge( 1024, mode );
+    if( mode == "export" ) {
+        // Keep only the explicit export in the caller's fresh test userdir.
+        // The scene destructor has already restored in-memory test state.
+        world_generator->set_active_world( nullptr );
+    }
+}
+
+TEST_CASE( "Verify an exported eastern lookout copy",
+           "[.][saved_world_replay][factory_scout_verify]" )
+{
+    const char *setting = std::getenv( "CAOL_FACTORY_SCOUT_MODE" );
+    REQUIRE( setting );
+    REQUIRE( std::string( setting ) == "verify" );
+    REQUIRE( world_generator->get_all_worlds().size() == 1 );
+    const auto &name = world_generator->get_all_worlds().begin()->first;
+    REQUIRE( name == "Factory Eastern Lookout" );
+    const bool loaded = g->load( name );
+    if( loaded ) {
+        factory_scout::observe( "reload" );
+        if( factory_debug_setup() ) {
+            CHECK_FALSE( get_avatar().is_dead_state() );
+            for( int id = 2; id <= 3; ++id ) {
+                const npc *actor = g->find_npc( character_id( id ) );
+                CHECK( ( !actor || actor->is_dead_state() ) );
+            }
+        }
+    }
+    world_generator->set_active_world( nullptr );
+    REQUIRE( loaded );
 }

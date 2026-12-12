@@ -168,8 +168,30 @@ def _wait_for_bridge(session, binding_id, timeout=120.0):
         time.sleep(0.25)
 
 
+def _terminal_source(registry):
+    """Pin the scratch contract in a private registry, keeping Tiles unchanged."""
+    if not registry:
+        raise ValueError("A terminal scratch launch needs its own registry")
+    directory = Path(registry).resolve().parent / (Path(registry).name + ".scenario")
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / DECLARATION.name
+    scenario = json.loads(DECLARATION.read_bytes())
+    contract = scenario["runtime_contract"]
+    contract.update(playtest_mode="terminal", terminal_transport="pty")
+    contract["requirements"]["executable"] = "verified curses executable without SDL sound"
+    text = json.dumps(scenario, indent=2) + "\n"
+    try:
+        with target.open("x", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+    except FileExistsError:
+        if target.read_bytes() != text.encode():
+            raise ValueError("Terminal scratch declaration changed. Select a fresh registry.")
+    return target
+
+
 def launch_scratch(world: Path, *, executable: Path | None = None, build_receipt: Path | None = None,
-                   dry_run: bool = False, question: str = "", family: str = "", player_save: str = "", registry=None) -> dict:
+                   dry_run: bool = False, question: str = "", family: str = "", player_save: str = "", registry=None,
+                   terminal: bool = False, on_launch=None, startup_timeout: float = 120.0) -> dict:
     """Check a build, select a single reusable declaration and open its bound disposable world."""
     import scenario_registry_cli as cli
     from scenario_registry_store import ScenarioRegistryStoreError
@@ -256,11 +278,21 @@ def launch_scratch(world: Path, *, executable: Path | None = None, build_receipt
             source_binding.setdefault("parent", str(source))
             brief = {"outcome": question, "scratch_world": {
                 "attempt_id": attempt, "source": str(source), "sha256": digest, "player_save": player_save}}
+            if terminal:
+                if not registry or not published:
+                    raise ValueError("Terminal scratch needs a private registry and a curses build receipt")
+                mode = harness.terminal_mode_readiness(
+                    {"runtime_contract": {"playtest_mode": "terminal", "terminal_transport": "pty"},
+                     "steps": json.loads(DECLARATION.read_bytes())["steps"]},
+                    Path(build["executable_path"]), selected_product_build=published)
+                if mode["status"] != "ready":
+                    raise ValueError(mode["reason"])
             if dry_run:
                 return {"status": "preflight_passed", "source": str(source), "world_sha256": digest, "player_save": player_save,
                         "build": build, "scenario": SCENARIO,
                         "scope": "Build and saved-world checks passed. Registry selection runs at launch."}
-            _registry(["rebuild", "--source", str(DECLARATION)], registry)
+            declaration = _terminal_source(registry) if terminal else DECLARATION
+            _registry(["rebuild", "--source", str(declaration)], registry)
             with tempfile.TemporaryDirectory(prefix="caol-scratch-brief-") as temp:
                 brief_path = Path(temp) / "brief.json"
                 brief_path.write_text(json.dumps(brief), encoding="utf-8")
@@ -277,13 +309,18 @@ def launch_scratch(world: Path, *, executable: Path | None = None, build_receipt
             selection_token = query["token_id"]
             argv = action["command"]["argv"]
             index = argv.index("registry-detached-launch")
-            launched = _registry(argv[index:], registry)
+            # Terminal preflight normally generates a profile. Scratch already
+            # sealed a unique one in the selection and must retain it.
+            launch = argv[index:] + (["--profile", profile] if terminal else [])
+            launched = _registry(launch, registry)
             session = Path(launched["session_dir"])
             result = {"session": str(session), "binding_id": launched["binding_id"],
                       "profile": profile, "world": source.name}
+            if on_launch is not None:
+                on_launch(dict(result, status="starting"))
             print(f"Scratch session {session}", file=sys.stderr, flush=True)
             try:
-                result.update(_wait_for_bridge(session, launched["binding_id"]))
+                result.update(_wait_for_bridge(session, launched["binding_id"], timeout=startup_timeout))
             except KeyboardInterrupt:
                 result.update(status="starting", reason="Launch continues on the returned session.")
     except (OSError, KeyError, ValueError, ScenarioRegistryStoreError, SystemExit) as error:

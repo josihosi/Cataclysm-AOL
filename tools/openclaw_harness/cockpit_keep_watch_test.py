@@ -684,7 +684,7 @@ class KeepWatchTest(unittest.TestCase):
         self.assertEqual(continued["result"]["danger_handling"], "ignore_danger_and_interruptions")
         self.assertEqual(continued["result"]["handled_interruptions"][0]["decision"], "continue_wait")
 
-    def test_finish_generates_bound_role_and_measured_cost_receipts(self) -> None:
+    def _completed_guarded_watch(self) -> tuple[cockpit.CockpitService, str]:
         clean = [
             frame(1, 100, {"classification": "clear", "monster": False, "danger": False, "damage": False}),
             frame(2, 101, {"classification": "clear", "monster": False, "danger": False, "damage": False}),
@@ -693,13 +693,39 @@ class KeepWatchTest(unittest.TestCase):
         watched = service.call({"action": "game.keep_watch", "keep_watch": {
             "enabled": True, "target_game_minutes": 101, "bound": bound(), "recipe": ["world.wait"],
         }})
-        terminal = watched["result"]["terminal_observation"]
-        finished = service.call({
-            "action": "run.finish", "observation_id": terminal["observation_id"],
+        self.assertTrue(watched["ok"], watched)
+        self.assertEqual(watched["result"]["stop_reason"], "target_reached")
+        return service, watched["result"]["terminal_observation"]["observation_id"]
+
+    def test_guarded_receipt_cannot_promote_an_unwitnessed_target(self) -> None:
+        service, observation = self._completed_guarded_watch()
+        request = {
+            "action": "run.finish", "observation_id": observation,
             "stop_reason": "target_predicate_proved", "unused_authority": "none",
+            "r019_acceptance_matrix": {"role": "guarded"},
+        }
+        self.assertEqual(service.call(request), {
+            "ok": False, "error": "target_predicate_proved_requires_validated_witness",
+        })
+        self.assertEqual(service.run_channel.status()["state"], "active")
+        reported = service.call({**request, "outcome": {
+            "summary": "The watch reached the requested minute.", "verdict": "positive",
+        }})
+        self.assertTrue(reported["ok"], reported)
+        self.assertEqual(reported["result"]["stop_reason"], "outcome_reported")
+        detail = reported["result"]["stop_detail"]
+        self.assertFalse(detail["gameplay_outcome"]["proof_promotion_authority"])
+        self.assertNotIn("target_receipt", detail)
+
+    def test_finish_generates_bound_role_and_measured_cost_receipts(self) -> None:
+        service, observation = self._completed_guarded_watch()
+        finished = service.call({
+            "action": "run.finish", "observation_id": observation,
+            "stop_reason": "observation_complete", "unused_authority": "none",
             "r019_acceptance_matrix": {"role": "guarded"},
         })
 
+        self.assertTrue(finished["ok"], finished)
         packet = finished["result"]["stop_detail"]["r019_acceptance_matrix"]
         self.assertEqual(packet["role_receipt"]["role"], "guarded")
         self.assertEqual(packet["role_receipt"]["run_id"], "keep-watch-proof")
@@ -713,7 +739,7 @@ class KeepWatchTest(unittest.TestCase):
         observed = service.call({"action": "game.observe"})["result"]
         result = service.call({
             "action": "run.finish", "observation_id": observed["observation_id"],
-            "stop_reason": "target_predicate_proved", "unused_authority": "none",
+            "stop_reason": "observation_complete", "unused_authority": "none",
             "r019_acceptance_matrix": {"role": "guarded"},
         })
         self.assertEqual(result, {"ok": False, "error": "r019_role_does_not_match_live_transcript"})
@@ -1147,13 +1173,14 @@ class KeepWatchTest(unittest.TestCase):
                                       "action_id": "world.wait"})
                 finished = service.call({
                     "action": "run.finish", "observation_id": acted["observation"]["observation_id"],
-                    "stop_reason": "target_predicate_proved", "unused_authority": "none",
+                    "stop_reason": "observation_complete", "unused_authority": "none",
                     "r019_acceptance_matrix": {
                         "role": "off:" + switch,
                         "clean_start_identity": "fixture:clean:100",
                         "source_identity": "fixture:source",
                     },
                 })
+                self.assertTrue(finished["ok"], finished)
                 receipt = finished["result"]["stop_detail"]["r019_acceptance_matrix"]["off_switch_receipt"]
                 self.assertEqual(dispatched, ["world.wait"])
                 self.assertEqual(receipt["native_dispatch_count"], 0)

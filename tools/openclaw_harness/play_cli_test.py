@@ -1357,8 +1357,10 @@ class PlayerCliTest(unittest.TestCase):
 
     def test_single_execution_wait_collects_delayed_response_and_retains_receipt(self):
         process = self.cli_async("look", wait_seconds=2)
-        deadline = time.monotonic() + 1
-        while time.monotonic() < deadline and not self.requests():
+        # Importing the CLI can take over a second during parallel native
+        # builds. Its two-second response deadline starts after publication.
+        deadline = time.monotonic() + 10
+        while process.poll() is None and time.monotonic() < deadline and not self.requests():
             time.sleep(0.01)
         requests = self.requests()
         self.assertEqual(len(requests), 1)
