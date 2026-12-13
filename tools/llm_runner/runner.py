@@ -545,9 +545,57 @@ def run_openvino_self_test(args: argparse.Namespace, log_fp: Optional[TextIO]) -
         return 1
 
 
+class _LocalOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise ValueError("Local dialogue cannot follow redirects")
+
+
+def local_ollama_chat(url, payload, request_id):
+    """Only a complete, normally stopped generation can return commands."""
+    if not re.fullmatch(r"http://(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?/?", url):
+        raise ValueError("In-person dialogue needs local Ollama")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalOnly())
+
+    def post(path, body):
+        req = urllib.request.Request(url.rstrip("/") + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        return opener.open(req, timeout=600)
+
+    # A loopback daemon can also expose cloud models. Probe without the prompt.
+    with post("/api/show", {"model": payload["model"]}) as info:
+        model = json.load(info)
+        if model.get("remote_host") or model.get("remote_model") or not model.get("model_info"):
+            raise ValueError("Choose an installed local model")
+
+    if request_id is None:
+        with post("/api/chat", payload) as response:
+            return json.load(response)
+    with post("/api/chat", dict(payload, stream=True)) as stream:
+        text = ""
+        shown = ""
+        for line in stream:
+            chunk = json.loads(line)
+            if chunk.get("error"):
+                raise ValueError("Local generation failed")
+            text += chunk.get("message", {}).get("content", "")
+            # Never display a tool suffix or a split reasoning tag. The only
+            # authoritative response is the final record emitted by the caller.
+            speech = strip_think_tags(text).split("|", 1)[0].split("<", 1)[0]
+            if (speech and speech != shown and not chunk.get("done")
+                    and not speech.lstrip().startswith(("{", "["))):
+                write_response({"request_id": request_id, "speech_preview": speech})
+                shown = speech
+            if chunk.get("done") is True:
+                if chunk.get("done_reason", "stop") != "stop":
+                    raise ValueError("Incomplete local response")
+                chunk["message"] = {"content": text}
+                return chunk
+    raise ValueError("Interrupted local response")
+
+
 def ollama_generate_request(ollama_url: str, model: str, prompt: str, temperature: float,
                             *, think: Optional[bool], messages=None,
-                            repetition_penalty=None) -> Dict[str, Any]:
+                            repetition_penalty=None, local_dialogue=False, speech_id=None) -> Dict[str, Any]:
     """Send one generation request; None preserves omission of the think field."""
     payload = {
         "model": model,
@@ -562,6 +610,8 @@ def ollama_generate_request(ollama_url: str, model: str, prompt: str, temperatur
     }
     if repetition_penalty is not None:
         payload["options"]["repeat_penalty"] = repetition_penalty
+    if local_dialogue:
+        return local_ollama_chat(ollama_url, payload, speech_id)
     url = ollama_url.rstrip("/") + ("/api/chat" if messages else "/api/generate")
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
@@ -878,9 +928,15 @@ def run_ollama_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
             if request.get("messages"):
                 response = ollama_generate_request(
                     args.ollama_url, model, prompt, temperature, think=False,
-                    messages=request["messages"], repetition_penalty=request.get("repetition_penalty"))
+                    messages=request["messages"], repetition_penalty=request.get("repetition_penalty"),
+                    **({"local_dialogue": True,
+                        "speech_id": request_id if request.get("stream_speech") else None}
+                       if request.get("local_dialogue") else {}))
             else:
                 response = ollama_generate(args.ollama_url, model, prompt, temperature)
+            if request.get("in_person") and (response.get("done") is not True or
+                                             response.get("done_reason", "stop") != "stop"):
+                raise ValueError("Incomplete dialogue response")
             log_line(log_fp, "ollama response metadata: " + json.dumps(ollama_response_diagnostics(response)))
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
             text = ollama_final_text(response)
@@ -949,7 +1005,6 @@ def run_api_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
 
         request_id = request.get("request_id", "unknown")
         if request.get("command") == "shutdown":
-            ollama_unload(args.ollama_url, model, log_fp)
             write_response({"request_id": request_id, "ok": True, "shutdown": True}, log_fp=log_fp)
             return 0
 
@@ -973,13 +1028,20 @@ def run_api_mode(args: argparse.Namespace, log_fp: Optional[TextIO]) -> int:
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
             extracted = extract_completion_text(response)
             text = sanitize_text(strip_think_tags(extracted))
+            diagnostics = api_response_diagnostics(response, len(extracted), len(text))
+            if request.get("in_person") and (
+                diagnostics["finish_reason"] not in (None, "stop", "end_turn") or
+                diagnostics["refusal_present"] or diagnostics["tool_calls_present"] or
+                diagnostics["function_call_present"]
+            ):
+                raise ValueError("No complete spoken dialogue response")
             payload = {"request_id": request_id, "ok": bool(text.strip()), "text": text}
             if not payload["ok"]:
                 payload["error"] = "API returned no usable text content"
             payload["metrics"] = {
                 "gen_time_ms": elapsed_ms,
                 "output_limit": "none_by_application",
-                "completion": api_response_diagnostics(response, len(extracted), len(text)),
+                "completion": diagnostics,
                 "use_api": True,
                 "generation_settings": settings,
                 "sampling": "provider_default",

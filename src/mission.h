@@ -349,6 +349,12 @@ class mission
         int get_value() const;
         int get_id() const;
         const itype_id &get_item_id() const;
+        int get_item_count() const {
+            return item_count;
+        }
+        bool has_succeeded() const {
+            return status == mission_status::success;
+        }
         character_id get_npc_id() const;
         const talk_effect_fun_t::likely_rewards_t &get_likely_rewards() const;
         bool has_generic_rewards() const;

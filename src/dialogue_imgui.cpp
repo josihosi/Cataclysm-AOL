@@ -13,6 +13,8 @@
 #include "dialogue.h"
 #include "imgui/imgui.h"
 #include "input_context.h"
+#include "npc_chat.h"
+#include "npc.h"
 #include "output.h"
 #include "string_formatter.h"
 #include "talker.h"
@@ -186,7 +188,13 @@ float dialogue_imgui_impl::sidebar_width() const
     const int num_characters_line_in_ASCII_portrait = 28; // Known fact
     const int num_characters_width = num_characters_line_in_ASCII_portrait + 4; // Add some padding
     // Portraits are supposed to be 128x128. The extra size is to account for borders and any small padding cases we may have overlooked etc
+    if( in_person ) {
+        cataimgui::PushMonoFont();
+    }
     float min_width = num_characters_width * ImGui::CalcTextSize( "0" ).x;
+    if( in_person ) {
+        ImGui::PopFont();
+    }
 #if defined(TILES)
     if( portrait_tilecontext && portrait_tilecontext->is_valid() && !is_remote && !is_computer && !is_not_conversation &&
         !conversation->by_radio ) {
@@ -244,6 +252,8 @@ void dialogue_imgui::draw_dialogue_imgui( bool is_computer, bool is_not_conversa
 {
     input_context ctxt( "DIALOGUE" );
     dialogue_imgui_impl p_impl( conversation, is_computer, is_not_conversation, remote_name );
+
+    p_impl.in_person = in_person;
 
     // All of these keys end up being captured/used in dialogue::opt_imgui().
     ctxt.register_updown();
@@ -310,22 +320,31 @@ void dialogue_imgui_impl::draw_dialogue_sidebar() const
             cataimgui::draw_colored_text( label );
             cataimgui::PopGuiFont1_5x();
         } else {
+            const std::string *face = in_person ?
+                                      &npc_chat::portrait( *conversation->actor( true )->get_npc() ) : nullptr;
+            if( face && !face->empty() ) {
+                cataimgui::PushMonoFont();
+                set_cursor_for_center_draw( ImGui::CalcTextSize( face->c_str() ).x );
+                ImGui::TextUnformatted( face->c_str() );
+                ImGui::PopFont();
+            } else {
 #ifdef TILES
-        std::optional<character_portrait_id> portrait = conversation->portrait_or_nullopt();
-        if( portrait_tilecontext && portrait_tilecontext->is_valid() && get_option<bool>( "USE_TILES" ) &&
-            portrait.has_value() && portrait.value().is_valid() ) {
-            if( debug_mode ) {
-                cataimgui::draw_colored_text( "Portrait filename: " + portrait.value().str() );
-            }
-            set_cursor_for_center_draw( portrait_tilecontext->get_tile_width() );
-            // We can pass a dummy tripoint because portrait drawing doesn't need or use that information.
-            cataimgui::draw_texture( portrait.value(), tripoint_bub_ms() );
-        } else {
-            print_ASCII_portrait();
-        }
+                std::optional<character_portrait_id> portrait = conversation->portrait_or_nullopt();
+                if( portrait_tilecontext && portrait_tilecontext->is_valid() && get_option<bool>( "USE_TILES" ) &&
+                    portrait.has_value() && portrait.value().is_valid() ) {
+                    if( debug_mode ) {
+                        cataimgui::draw_colored_text( "Portrait filename: " + portrait.value().str() );
+                    }
+                    set_cursor_for_center_draw( portrait_tilecontext->get_tile_width() );
+                    // We can pass a dummy tripoint because portrait drawing doesn't need or use that information.
+                    cataimgui::draw_texture( portrait.value(), tripoint_bub_ms() );
+                } else {
+                    print_ASCII_portrait();
+                }
 #else
-        print_ASCII_portrait();
+                print_ASCII_portrait();
 #endif
+            }
 
         // Name of who we're talking to (in big letter)
         cataimgui::PushGuiFont1_5x();
@@ -375,6 +394,10 @@ void dialogue_imgui_impl::draw_dialogue_history()
     ImVec2 child_size = {dialogue_window_width(), ( horizontal_separator_pos_y( window_height ) - border_size() * 2 )};
     if( ImGui::BeginChild( "##DIALOGUE_HISTORY", child_size, child_flags ) ) {
         draw_history();
+        if( chat && chat->waiting ) {
+            cataimgui::TextColoredParagraph( c_light_gray, chat->partial.empty() ?
+                                             _( "Thinking…" ) : chat->partial );
+        }
         set_scroll( scroll_to );
     }
     ImGui::EndChild();
@@ -387,7 +410,11 @@ void dialogue_imgui_impl::draw_dialogue_responses()
     ImGuiChildFlags child_flags = ImGuiChildFlags_Borders;
     ImVec2 child_size = {dialogue_window_width(), ( window_height - horizontal_separator_pos_y( window_height ) - border_size() * 2 )};
     if( ImGui::BeginChild( "##DIALOGUE_RESPONSES", child_size, child_flags ) ) {
-        draw_responses();
+        if( chat ) {
+            chat->draw();
+        } else {
+            draw_responses();
+        }
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();

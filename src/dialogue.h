@@ -148,6 +148,8 @@ struct talk_effect_t {
           * Topic to switch to. TALK_DONE ends the talking, TALK_NONE keeps the current topic.
           */
         talk_topic next_topic = talk_topic( "TALK_NONE" );
+        // Only a single named effect can be exposed as an in-person intent.
+        std::string single_effect;
 
         talk_topic apply( dialogue &d )
         const;
@@ -319,6 +321,8 @@ struct dialogue: public const_dialogue {
 
         std::string dynamic_line( const talk_topic &topic );
         void apply_speaker_effects( const talk_topic &the_topic );
+        talk_topic apply_response( const talk_topic &topic, const talk_response &chosen,
+                                   bool in_person );
 
         // FIXME: Use real null IDs not std::optional juggling :(
         std::optional<character_portrait_id> portrait_or_nullopt() const;

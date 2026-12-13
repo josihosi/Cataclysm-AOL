@@ -60,6 +60,7 @@
 #include "messages.h"
 #include "mission.h"
 #include "npc.h"
+#include "npc_chat.h"
 #include "npc_opinion.h"
 #include "npctalk.h"
 #include "npctrade.h"
@@ -314,6 +315,10 @@ void avatar::talk_to( std::unique_ptr<talker> talk_with, bool radio_contact,
         add_normal_topics();
     }
     dialogue_imgui d_img( &d );
+    d_img.in_person = in_person_conversation && npc_chat::random_actor( *npc_actor ) &&
+                      !radio_meeting::bandit_under_cover( *this, *npc_actor ) &&
+                      radio_meeting::traveler_handoff_for( *this, *npc_actor ) ==
+                      radio_meeting::traveler_handoff::none;
     const auto apply_handoff_transition = [&]( const talk_topic &next ) {
         if( next.id == "TALK_RADIO_RENDEZVOUS_GIVE" || next.id == "TALK_RADIO_RENDEZVOUS_EMPTY" ) {
             const std::string reply = can_handoff_in_person() ?
@@ -1221,6 +1226,28 @@ talk_topic dialogue::opt_imgui( dialogue_imgui_impl &d_img, const talk_topic &to
     }
     apply_speaker_effects( topic );
 
+    if( d_img.in_person && !d_img.native_only ) {
+        npc &who = *actor( true )->get_npc();
+        if( !d_img.last_player_line.empty() ) {
+            const std::string key = npc_chat::memory_key( who );
+            radio_memory::append( key, true, d_img.last_player_line );
+            radio_memory::append( key, false, challenge );
+            d_img.last_player_line.clear();
+        }
+        if( npc_chat::select_route( who, topic.id ) != npc_chat::route::native ) {
+            if( const auto next = npc_chat::converse( *this, d_img, topic, challenge ) ) {
+                return *next;
+            }
+            // Restore the exact native branch without re-running its opening effects.
+            d_img.native_only = true;
+            gen_responses( topic );
+        } else if( topic.id == "TALK_FRIEND_GUARD_CAMP" || topic.id == "TALK_FRIEND_CAMP_RESIDENT" ||
+                   topic.id == "TALK_CAMP" || topic.id == "TALK_LEADER" ||
+                   topic.id == "TALK_FRIEND_GUARD" ) {
+            add_response( _( "I just wanna talk." ), "TALK_ALLY_SOCIAL" );
+        }
+    }
+
     if( responses.empty() ) {
         debugmsg( "No dialogue responses" );
         return talk_topic( "TALK_NONE" );
@@ -1495,6 +1522,28 @@ talk_topic dialogue::opt_imgui( dialogue_imgui_impl &d_img, const talk_topic &to
     d_img.scroll_to = cataimgui::scroll::end;
 
     talk_response chosen = responses[response_ind];
+    // HACK: We don't know what effects just happened! We might be trading! Let's go ahead and hide the UI, just in case.
+    // If we *aren't* trading, the next frame this function will just un-hide itself.
+    // But if we're in the trade menu, un-hiding only gets called when we're back to talking! Easy.
+    d_img.hide_ui = true;
+    ui_manager::invalidate_all_ui_adaptors();
+    ui_manager::redraw();
+
+    if( d_img.in_person && !d_img.native_only ) {
+        d_img.last_player_line = response_lines[response_ind].text;
+    }
+    const talk_topic next = apply_response( topic, chosen, !by_radio && !d_img.is_remote &&
+                                           !d_img.is_computer && !d_img.is_not_conversation );
+    if( d_img.in_person && topic.id == "TALK_SUGGEST_FOLLOW" &&
+        next.id == "TALK_AGREE_FOLLOW" && actor( true )->is_player_ally() ) {
+        npc_chat::remember_event( *actor( true )->get_npc(), "Joined the player's group." );
+    }
+    return next;
+}
+
+talk_topic dialogue::apply_response( const talk_topic &topic, const talk_response &chosen,
+                                     bool in_person )
+{
     if( chosen.mission_selected != nullptr ) {
         actor( true )->select_mission( chosen.mission_selected );
     }
@@ -1504,7 +1553,7 @@ talk_topic dialogue::opt_imgui( dialogue_imgui_impl &d_img, const talk_topic &to
     actor( true )->store_chosen_training( chosen.skill, chosen.style, chosen.dialogue_spell,
                                           chosen.proficiency );
     if( topic.id == "TALK_SUGGEST_FOLLOW" && chosen.success.next_topic.id == "TALK_AGREE_FOLLOW" &&
-        !by_radio && !d_img.is_remote && !d_img.is_computer && !d_img.is_not_conversation ) {
+        in_person ) {
         npc *speaker = actor( true )->get_npc();
         if( speaker && radio_meeting::recruit_bandit_under_cover( get_avatar(), *speaker ) ) {
             talk_effect_t::update_missions( *this );
@@ -1513,13 +1562,6 @@ talk_topic dialogue::opt_imgui( dialogue_imgui_impl &d_img, const talk_topic &to
     }
     const bool success = chosen.trial.roll( *this );
     talk_effect_t const &effects = success ? chosen.success : chosen.failure;
-
-    // HACK: We don't know what effects just happened! We might be trading! Let's go ahead and hide the UI, just in case.
-    // If we *aren't* trading, the next frame this function will just un-hide itself.
-    // But if we're in the trade menu, un-hiding only gets called when we're back to talking! Easy.
-    d_img.hide_ui = true;
-    ui_manager::invalidate_all_ui_adaptors();
-    ui_manager::redraw();
 
     talk_topic ret_topic =  effects.apply( *this );
     talk_effect_t::update_missions( *this );
@@ -1817,6 +1859,7 @@ void talk_effect_t::load_effect( const JsonObject &jo, const std::string &member
         return;
     } else if( jo.has_string( member_name ) ) {
         const std::string type = jo.get_string( member_name );
+        single_effect = type;
         parse_string_effect( type, jo, src );
     } else if( jo.has_object( member_name ) ) {
         JsonObject sub_effect = jo.get_object( member_name );

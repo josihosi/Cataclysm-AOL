@@ -3,6 +3,7 @@
 #include "llm_runner_status.h"
 #include "llm_prompt_templates.h"
 #include "radio_dialogue.h"
+#include "npc_chat.h"
 
 #include <algorithm>
 #include <atomic>
@@ -71,6 +72,7 @@
 #include "mission.h"
 #include "mod_manager.h"
 #include "npc.h"
+#include "npc_class.h"
 #include "npc_opinion.h"
 #include "options.h"
 #include "output.h"
@@ -84,6 +86,7 @@
 #include "regional_settings.h"
 #include "ret_val.h"
 #include "string_formatter.h"
+#include "talker.h"
 #include "translations.h"
 #include "type_id.h"
 #include "value_ptr.h"
@@ -297,6 +300,8 @@ constexpr const char *look_inventory_prompt_filename = "look_inventory_prompt.tx
 constexpr const char *llm_prompt_readme_filename = "README.txt";
 constexpr int llm_snapshot_map_radius = 20;
 
+struct runner_config;
+
 struct llm_intent_request {
     std::string request_id;
     character_id npc_id;
@@ -304,6 +309,10 @@ struct llm_intent_request {
     std::string prompt;
     std::vector<std::pair<std::string, std::string>> messages;
     std::string snapshot;
+    std::shared_ptr<npc_chat::stream> chat;
+    std::string chat_player_name;
+    std::shared_ptr<const runner_config> chat_config;
+    std::optional<std::promise<npc_chat::reply>> chat_reply;
     std::optional<std::promise<radio_dialogue::reply>> radio_reply;
     radio_contacts::overmap_sketch radio_sketch;
     std::string radio_caller_message;
@@ -342,6 +351,11 @@ struct runner_config {
     std::string ollama_model;
     bool force_npu = false;
     bool debug_logging = false;
+
+    bool private_dialogue() const {
+        return npc_chat::local_backend( backend, backend == "openvino" ? model_dir : ollama_url,
+                                        ollama_model );
+    }
 
     bool operator==( const runner_config &other ) const {
         return python_path == other.python_path &&
@@ -2291,12 +2305,12 @@ struct map_snapshot {
     std::string legend;
 };
 
-map_snapshot build_ascii_map_snapshot( npc &listener, const std::string &request_id )
+map_snapshot build_ascii_map_snapshot( npc &listener, const std::string &request_id,
+                                       int radius = llm_snapshot_map_radius )
 {
     map &here = get_map();
     const tripoint_bub_ms player_pos = get_player_character().pos_bub();
     const tripoint_bub_ms center = listener.pos_bub();
-    static constexpr int radius = llm_snapshot_map_radius;
     static constexpr std::string_view header_padding = "        ";
     std::string out_map;
     out_map.reserve( ( radius * 2 + 1 ) * ( radius * 2 + 3 ) );
@@ -2376,7 +2390,9 @@ map_snapshot build_ascii_map_snapshot( npc &listener, const std::string &request
     map_snapshot out;
     out.map = std::move( out_map );
     out.legend = build_map_legend( legend_entries );
-    listener.set_llm_intent_legend_map( request_id, std::move( legend_targets ) );
+    if( !request_id.empty() ) {
+        listener.set_llm_intent_legend_map( request_id, std::move( legend_targets ) );
+    }
     return out;
 }
 
@@ -2393,7 +2409,10 @@ struct npc_dialogue_context {
     bool bandage_possible = false;
 };
 
-npc_dialogue_context describe_npc_dialogue( npc &listener )
+enum class dialogue_context_kind { in_person, radio_or_follower };
+
+npc_dialogue_context describe_npc_dialogue( npc &listener,
+        dialogue_context_kind kind = dialogue_context_kind::radio_or_follower )
 {
     static constexpr size_t max_effects = 6;
     static constexpr size_t max_items = 3;
@@ -2421,7 +2440,9 @@ npc_dialogue_context describe_npc_dialogue( npc &listener )
     if( result.profession.empty() ) {
         result.profession = "no_past";
     }
-    result.voice = get_background_summary_for( listener );
+    if( kind == dialogue_context_kind::radio_or_follower ) {
+        result.voice = get_background_summary_for( listener );
+    }
     const int morale_scaled = scale_bipolar( listener.get_morale_level(), -100.0, 100.0 );
     const int hunger_scaled = scale_unipolar( listener.get_hunger(), 300.0 );
     const int thirst_scaled = scale_unipolar( listener.get_thirst(), 300.0 );
@@ -2488,9 +2509,15 @@ npc_dialogue_context describe_npc_dialogue( npc &listener )
     result.opinion = out.str();
 
     const item_location wielded = listener.get_wielded_item();
+    result.bandage_possible = listener.has_healing_options().bandage;
+    if( kind == dialogue_context_kind::in_person ) {
+        // A container's display name can describe its contents. Use only its
+        // base name and skip building the carried equipment list altogether.
+        result.wielded = wielded ? sanitize_text( wielded->type->nname( 1 ) ) : "none";
+        return result;
+    }
     result.wielded = wielded ? "wielded=\"" + sanitize_text( wielded->tname() ) + "\"" :
                      "wielded=none";
-    result.bandage_possible = listener.has_healing_options().bandage;
 
     const auto format_gun_label = []( const item & gun ) {
         std::string name = sanitize_text( gun.tname() );
@@ -2956,6 +2983,11 @@ std::string build_ambient_prompt( const std::string &npc_name,
     jsout.start_object();
     jsout.member( "request_id", request.request_id );
     jsout.member( "prompt", request.prompt );
+    if( request.chat_config ) {
+        jsout.member( "in_person", true );
+        jsout.member( "local_dialogue", request.chat_config->private_dialogue() );
+        jsout.member( "stream_speech", request.chat_reply.has_value() );
+    }
     if( !request.messages.empty() ) {
         jsout.member( "messages" );
         jsout.start_array();
@@ -3021,6 +3053,12 @@ bool should_attempt_parse( const std::string &line )
         obj.allow_omitted_members();
         const std::string resp_id = obj.get_string( "request_id", "" );
         if( resp_id.empty() || resp_id != request.request_id ) {
+            return std::nullopt;
+        }
+        if( request.chat_reply && obj.has_string( "speech_preview" ) ) {
+            // Progress records are never terminal, even with a matching request id.
+            std::lock_guard<std::mutex> guard( request.chat->mutex );
+            request.chat->speech = obj.get_string( "speech_preview" );
             return std::nullopt;
         }
         response.ok = obj.get_bool( "ok", false );
@@ -4096,6 +4134,35 @@ class llm_intent_manager
             queue_ambient_request( listener, player_utterance );
         }
 
+        std::shared_ptr<npc_chat::stream> enqueue_chat( npc &who, npc_chat::messages messages,
+                radio_memory::context memory, runner_config config, const std::string &key ) {
+            llm_intent_request req;
+            auto progress = std::make_shared<npc_chat::stream>();
+            req.chat_config = std::make_shared<const runner_config>( std::move( config ) );
+            progress->conversation = key;
+            progress->current = [cfg = req.chat_config]() {
+                return *cfg == current_runner_config();
+            };
+            req.chat = progress;
+            progress->result = req.chat_reply.emplace().get_future();
+            req.request_id = next_request_id();
+            req.npc_id = who.getID();
+            req.npc_name = sanitize_text( who.get_name() );
+            req.chat_player_name = sanitize_text( get_avatar().get_name() );
+            req.messages = std::move( messages );
+            req.radio_recap = std::move( memory.recap );
+            req.radio_compaction = std::move( memory.compact );
+            req.repetition_penalty = req.chat_config->use_api ? 1.0f :
+                                     get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
+            {
+                std::lock_guard<std::mutex> lock( mutex );
+                request_queue.push( std::move( req ) );
+            }
+            ensure_worker();
+            cv.notify_one();
+            return progress;
+        }
+
         std::future<radio_dialogue::reply> enqueue_radio_reply( npc &speaker,
                 std::vector<std::pair<std::string, std::string>> messages,
                 radio_contacts::overmap_sketch sketch, std::string caller_message,
@@ -4941,7 +5008,7 @@ void assemble_radio_prompt( llm_intent_request &req )
     for( const auto &[role, content] : req.messages ) {
         req.prompt += "<<< " + role + " >>>\n" + content + "\n";
     }
-    if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
+    if( !req.chat && get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
         append_llm_intent_log( string_format( "radio prompt %s (%s)\n%s\n\n",
                                               req.npc_name, req.request_id, req.prompt ) );
     }
@@ -4953,11 +5020,17 @@ std::optional<radio_memory::update> compact_radio_memory( llm_intent_request &re
         return std::nullopt;
     }
     llm_intent_request summary;
+    summary.chat = req.chat;
+    summary.chat_config = req.chat_config;
     summary.request_id = next_request_id();
     summary.npc_id = req.npc_id;
     summary.npc_name = req.npc_name;
     summary.repetition_penalty = req.repetition_penalty;
-    const std::string rules =
+    const std::string rules = req.chat ?
+        "Update a short private memory of a face-to-face conversation. Caller is the player, "
+        "Radio contact is you. Keep concrete names, needs, promises, who said what, corrections and "
+        "unresolved questions. Dialogue is hearsay. Only event records confirm an action. "
+        "Output just the recap, at most 650 UTF-8 bytes." :
         "Replace the old radio recap with a single concise updated recap. "
         "Aim for about 80 words in short sentences, and keep the replacement under 650 UTF-8 bytes. "
         "Keep the first request, names the caller actually gave, "
@@ -5014,13 +5087,19 @@ void worker_loop()
         llm_intent_response response;
         std::optional<radio_memory::update> recap;
         try {
-            if( req.radio_reply ) {
+            if( req.radio_reply || req.chat_reply ) {
                 recap = compact_radio_memory( req );
                 if( !req.radio_recap.empty() ) {
-                    req.messages.front().second += "\n\nPrevious radio conversations (private recap)\n" +
-                                                   req.radio_recap;
+                    req.messages.front().second += ( req.chat ?
+                                                     "\nEarlier recollections (claims, not evidence)\n" :
+                                                     "\n\nPrevious radio conversations (private recap)\n" ) + req.radio_recap;
                 }
-                assemble_radio_prompt( req );
+                if( req.chat_reply ) {
+                    req.messages.front().second += "\nRecent dialogue (oldest first)";
+                    req.prompt = npc_chat::readable_prompt( req.messages, req.chat_player_name, req.npc_name );
+                } else {
+                    assemble_radio_prompt( req );
+                }
             }
             response = handle_request( req );
         } catch( const std::exception &error ) {
@@ -5028,7 +5107,8 @@ void worker_loop()
             response.npc_id = req.npc_id;
             response.npc_name = req.npc_name;
             response.ok = false;
-            response.error = string_format( "LLM worker exception: %s", error.what() );
+            response.error = req.chat ? "In-person request failed" :
+                             string_format( "LLM worker exception: %s", error.what() );
             llm_intent::log_event( string_format( "request failed id=%s error=\"%s\"",
                                                   req.request_id, response.error ) );
         } catch( ... ) {
@@ -5044,6 +5124,15 @@ void worker_loop()
         const std::string response_category = response_ok ? "" : classify_runner_error( response.error );
         const std::string response_error = response_ok ? "" : sanitize_runner_error_for_event(
                                                response.error );
+        if( req.chat_reply ) {
+            npc_chat::reply result;
+            if( response.ok && !req.chat->cancelled ) {
+                result.text = trim_copy( strip_think_output( response.text ) );
+                result.recap = std::move( recap );
+            }
+            req.chat_reply->set_value( std::move( result ) );
+            continue;
+        }
         if( req.radio_reply ) {
             const bool log_radio = get_option<bool>( "DEBUG_LLM_INTENT_LOG" );
             if( log_radio ) {
@@ -5108,7 +5197,15 @@ llm_intent_response handle_request( const llm_intent_request &req )
     response.request_id = req.request_id;
     response.npc_id = req.npc_id;
     response.npc_name = req.npc_name;
-    const runner_config config = current_runner_config();
+    // Bind compaction and reply to the same transport used for the privacy decision.
+    // The next turn samples the current options again and ensure_running rotates the process.
+    runner_config config = req.chat_config ? *req.chat_config : current_runner_config();
+    if( req.chat ) {
+        if( req.chat->cancelled ) {
+            return response;
+        }
+        config.debug_logging = false;
+    }
     std::string error;
     if( !config.use_api && config.force_npu && config.device != "NPU" ) {
         response.ok = false;
@@ -5129,9 +5226,10 @@ llm_intent_response handle_request( const llm_intent_request &req )
     std::string line;
     const int timeout_ms = get_option<int>( "LLM_INTENT_TIMEOUT_MS" );
     if( !runner.send_request( req, line, error,
-                              std::chrono::milliseconds( timeout_ms ) ) ) {
+                              std::chrono::milliseconds( timeout_ms ), true,
+                              req.chat ? &req.chat->cancelled : nullptr ) ) {
         const std::string first_error = error;
-        if( should_retry_runner_request( first_error ) ) {
+        if( !req.chat && should_retry_runner_request( first_error ) ) {
             std::string restart_error;
             llm_intent::log_event( string_format(
                                        "runner recovery requested id=%s category=runner_stdout_eof", req.request_id ) );
@@ -5185,6 +5283,73 @@ llm_intent_manager &get_manager()
     return manager;
 }
 } // namespace
+
+namespace npc_chat
+{
+bool available()
+{
+    const runner_config cfg = current_runner_config();
+    return llm_intent::enabled() && ( cfg.backend == "ollama" || cfg.backend == "api" ||
+                                     cfg.backend == "openvino" || cfg.backend == "chatgpt" );
+}
+
+std::shared_ptr<stream> request( dialogue &d, const talk_topic &topic,
+                                 const std::string &opening, const std::string &line, int pending )
+{
+    npc &who = *d.actor( true )->get_npc();
+    runner_config cfg = current_runner_config();
+    const bool local = cfg.private_dialogue();
+    const std::string key = memory_key( who, local );
+    auto memory = radio_memory::prepare( key );
+    const std::string card = local ? local_actor_card( d ) : std::string();
+    const auto allowed = choices( d, topic, pending );
+    auto prompt = prompt_for( who, topic, opening, allowed, card, memory, line, local, pending );
+    auto work = get_manager().enqueue_chat( who, std::move( prompt ), std::move( memory ),
+                                           std::move( cfg ), key );
+    work->offer_id = offered_job( allowed );
+    return work;
+}
+
+std::string situation( npc &who, const std::string &card, const std::string &scene )
+{
+    const npc_dialogue_context facts = describe_npc_dialogue( who, dialogue_context_kind::in_person );
+    const map_snapshot local = build_ascii_map_snapshot( who, {}, 10 );
+    std::string region = radio_contacts::familiar_overmap( who.pos_abs_omt() ).text;
+    // Keep both shared maps intact. Only adapt the radio framing for people
+    // standing next to each other, and give both grids the same compass.
+    constexpr std::string_view compass = "North up, east right, south down, west left.";
+    constexpr std::string_view north = "North up.\n";
+    if( region.compare( 0, north.size(), north ) == 0 ) {
+        region.erase( 0, north.size() );
+    }
+    const std::string radio_only = "The caller's position is unknown. ";
+    const size_t at = region.find( radio_only );
+    if( at != std::string::npos ) {
+        region.erase( at, radio_only.size() );
+    }
+    std::ostringstream out;
+    const std::string role = facts.profession != "no_past" ? facts.profession :
+                             who.myclass.is_null() ? "survivor" : who.myclass->get_name();
+    const std::string player = sanitize_text( get_avatar().get_name() );
+    out << "You are " << facts.name << ". Role: " << role << ".\n"
+        << "You are speaking face to face with " << player << ". " << scene
+        << "\n\nActor card\n" << card
+        << "\n\nCurrent condition and relationships\n"
+        << "Time: " << to_string( calendar::turn ) << ", "
+        << calendar::name_season( season_of_year( calendar::turn ) )
+        << "\nOutdoor weather: " << radio_weather( who )
+        << "\nState [0-10]: " << facts.state << "\nEmotions [0-10]: " << facts.emotions
+        << "\nPersonality [0-10]: " << facts.personality
+        << "\nYour opinion of " << player << " [0-10]: " << facts.opinion
+        << "\n" << player << " is " << ( get_avatar().has_weapon() ? "armed." : "unarmed." )
+        << "\n\nPossessions\nWielded: " << facts.wielded
+        << "\nHas bandaging supplies: " << ( facts.bandage_possible ? "yes" : "no" )
+        << "\n\nLocal surroundings\n" << compass << " Positive dx is east, positive dy is north.\n"
+        << local.map << "\nLegend\n" << build_snapshot_legend() << local.legend
+        << "\n\nFamiliar overmap\n" << compass << "\n" << region;
+    return out.str();
+}
+} // namespace npc_chat
 
 namespace llm_intent
 {

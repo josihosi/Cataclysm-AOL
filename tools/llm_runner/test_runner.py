@@ -22,6 +22,63 @@ import runner
 
 
 class RunnerFinalResponseTest(unittest.TestCase):
+    def test_local_dialogue_preview_is_speech_only_and_requires_normal_stop(self):
+        chunks = [
+            {"message": {"thinking": "private", "content": "<thi"}},
+            {"message": {"content": "nk>hidden</think>Not yet."}},
+            {"message": {"content": "|rea"}},
+            {"message": {"content": "ct|anger|quote"}, "done": True, "done_reason": "stop"},
+        ]
+
+        def wire(packets):
+            return io.BytesIO(b"".join(json.dumps(p).encode() + b"\n" for p in packets))
+
+        def show():
+            return io.BytesIO(b'{"model_info":{"architecture":"synthetic"}}')
+
+        with patch.object(runner.urllib.request, "build_opener") as opener, patch.object(
+                runner, "write_response") as emit:
+            send = opener.return_value.open
+            send.side_effect = [show(), wire(chunks)]
+            reply = runner.local_ollama_chat("http://127.0.0.1:11434", {"model": "demo"}, "a")
+            emit.assert_called_once_with({"request_id": "a", "speech_preview": "Not yet."})
+            self.assertEqual(runner.ollama_final_text(reply), "Not yet.|react|anger|quote")
+            send.side_effect = [show(), wire(chunks[:-1])]
+            with self.assertRaises(ValueError):
+                runner.local_ollama_chat("http://localhost", {"model": "demo"}, "b")
+            send.side_effect = [show(), wire([{"done": True, "done_reason": "length"}])]
+            with self.assertRaises(ValueError):
+                runner.local_ollama_chat("http://localhost", {"model": "demo"}, "c")
+            send.reset_mock()
+            send.side_effect = [io.BytesIO(b'{"remote_host":"cloud"}')]
+            with self.assertRaises(ValueError):
+                runner.local_ollama_chat("http://localhost", {"model": "alias", "messages": ["private"]}, None)
+            self.assertEqual(send.call_count, 1)
+            self.assertNotIn(b"private", send.call_args.args[0].data)
+
+    def test_nonstreamed_dialogue_requires_complete_text_and_no_provider_tools(self):
+        turns = [{"role": "user", "content": "Good morning."}]
+        request = {"request_id": "chat", "messages": turns, "prompt": "Good morning.",
+                   "repetition_penalty": 1.0, "in_person": True}
+        args = argparse.Namespace(api_provider="openai", api_model="fixture", api_key_env="",
+                                  ollama_model="fixture", ollama_url="http://fixture.invalid")
+        for reason in ("length", "content_filter", "tool_calls"):
+            completion = unittest.mock.Mock(return_value={"choices": [{
+                "message": {"content": "All right.|trade"}, "finish_reason": reason,
+            }]})
+            with patch.dict(sys.modules, {"any_llm": SimpleNamespace(completion=completion)}), \
+                 patch.object(sys, "stdin", io.StringIO(json.dumps(request))), \
+                 patch.object(sys, "stdout", io.StringIO()) as reply:
+                self.assertEqual(runner.run_api_mode(args, None), 0)
+                self.assertFalse(json.loads(reply.getvalue())["ok"])
+        truncated = {"message": {"content": "All right.|trade"}, "done": False}
+        with patch.object(runner.urllib.request, "urlopen",
+                          return_value=io.BytesIO(json.dumps(truncated).encode())), \
+             patch.object(sys, "stdin", io.StringIO(json.dumps(request))), \
+             patch.object(sys, "stdout", io.StringIO()) as reply:
+            self.assertEqual(runner.run_ollama_mode(args, None), 0)
+            self.assertFalse(json.loads(reply.getvalue())["ok"])
+
     def test_radio_turns_are_preserved_by_all_three_backends(self):
         turns = [
             {"role": "user", "content": "Radio check."},

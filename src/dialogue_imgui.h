@@ -13,12 +13,18 @@
 #include "panels.h"
 #include "translations.h"
 
+namespace npc_chat
+{
+struct panel;
+}
+
 class dialogue_imgui
 {
         friend class dialogue_imgui_impl;
     public:
         explicit dialogue_imgui( dialogue *conversation ) : conversation( conversation ) {
         }
+        bool in_person = false;
         void draw_dialogue_imgui( bool is_computer, bool is_not_conversation,
                                   const std::string &remote_name,
                                  const std::function<bool( const talk_topic & )> &transition = {} );
@@ -93,6 +99,10 @@ class dialogue_imgui_impl : public cataimgui::window
         cataimgui::scroll scroll_to = cataimgui::scroll::none;
 
         bool hide_ui = false;
+        bool in_person = false;
+        bool native_only = false;
+        npc_chat::panel *chat = nullptr;
+        std::string last_player_line;
 
         bool user_clicked_response_button = false;
 
