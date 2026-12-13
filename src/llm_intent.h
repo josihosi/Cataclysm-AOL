@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,6 +16,21 @@ namespace llm_intent
 {
 // Offered labels and native pickup matching must use the same normalization.
 std::string normalize_item_label( std::string_view text );
+struct item_sighting {
+    std::string name;
+    int quantity;
+    int dx;
+    int dy;
+};
+// Read-only view. Offsets are relative to the listener, positive east and south.
+std::vector<item_sighting> item_sightings( npc &listener, bool own_pack );
+bool private_dialogue();
+std::function<bool()> current_session();
+void heard_nearby( const npc &speaker, const std::string &speech, int volume );
+void player_said( const std::vector<npc *> &audience, const npc *addressed,
+                  const std::string &speech );
+std::vector<npc *> addressed_candidates( const std::vector<npc *> &candidates,
+                                         const std::string &utterance );
 void enqueue_request( npc &listener, const std::string &player_utterance );
 void enqueue_request( const npc &listener, const std::string &player_utterance );
 void enqueue_ambient_request( npc &listener, const std::string &player_utterance );

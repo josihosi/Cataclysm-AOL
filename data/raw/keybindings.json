@@ -22,6 +22,75 @@
   },
   {
     "type": "keybinding",
+    "id": "NPC_GIVE_USE",
+    "category": "NPC_CHAT",
+    "name": "Give to use",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F2" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_HOLD",
+    "category": "NPC_CHAT",
+    "name": "Give to carry",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F3" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_TRADE",
+    "category": "NPC_CHAT",
+    "name": "Trade",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F4" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_ORDERS",
+    "category": "NPC_CHAT",
+    "name": "Orders",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F5" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_MORE",
+    "category": "NPC_CHAT",
+    "name": "More actions",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F6" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_OPTIONS",
+    "category": "NPC_CHAT",
+    "name": "All choices",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F7" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_PROMISES",
+    "category": "NPC_CHAT",
+    "name": "Promises",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F8" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_REVIEW_CONFIRM",
+    "category": "NPC_CHAT",
+    "name": "Confirm proposal",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F9" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "QUIT",
+    "category": "NPC_CHAT",
+    "name": "Exit conversation",
+    "bindings": [ { "input_method": "keyboard_any", "key": "ESC" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "NPC_RADIO_CHECK_IN",
+    "name": "Check in by radio",
+    "bindings": [ { "input_method": "keyboard_any", "key": "r" } ]
+  },
+  {
+    "type": "keybinding",
     "id": "RADIO_CHAT_FOCUS",
     "category": "RADIO_CHAT",
     "name": "Switch between message and controls",

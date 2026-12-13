@@ -61,6 +61,7 @@
 #include "mission.h"
 #include "npc.h"
 #include "npc_chat.h"
+#include "npc_chat_trials.h"
 #include "npc_opinion.h"
 #include "npctalk.h"
 #include "npctrade.h"
@@ -1534,15 +1535,22 @@ talk_topic dialogue::opt_imgui( dialogue_imgui_impl &d_img, const talk_topic &to
     }
     const talk_topic next = apply_response( topic, chosen, !by_radio && !d_img.is_remote &&
                                            !d_img.is_computer && !d_img.is_not_conversation );
-    if( d_img.in_person && topic.id == "TALK_SUGGEST_FOLLOW" &&
-        next.id == "TALK_AGREE_FOLLOW" && actor( true )->is_player_ally() ) {
-        npc_chat::remember_event( *actor( true )->get_npc(), "Joined the player's group." );
+    if( d_img.in_person ) {
+        remember_recruitment( topic, next );
     }
     return next;
 }
 
+void dialogue::remember_recruitment( const talk_topic &topic, const talk_topic &next ) const
+{
+    if( topic.id == "TALK_SUGGEST_FOLLOW" && next.id == "TALK_AGREE_FOLLOW" &&
+        actor( true )->is_player_ally() ) {
+        npc_chat::remember_event( *actor( true )->get_npc(), "Joined the player's group." );
+    }
+}
+
 talk_topic dialogue::apply_response( const talk_topic &topic, const talk_response &chosen,
-                                     bool in_person )
+                                     bool in_person, bool *succeeded )
 {
     if( chosen.mission_selected != nullptr ) {
         actor( true )->select_mission( chosen.mission_selected );
@@ -1556,11 +1564,17 @@ talk_topic dialogue::apply_response( const talk_topic &topic, const talk_respons
         in_person ) {
         npc *speaker = actor( true )->get_npc();
         if( speaker && radio_meeting::recruit_bandit_under_cover( get_avatar(), *speaker ) ) {
+            if( succeeded ) {
+                *succeeded = true;
+            }
             talk_effect_t::update_missions( *this );
             return chosen.success.next_topic;
         }
     }
     const bool success = chosen.trial.roll( *this );
+    if( succeeded ) {
+        *succeeded = success;
+    }
     talk_effect_t const &effects = success ? chosen.success : chosen.failure;
 
     talk_topic ret_topic =  effects.apply( *this );
@@ -1930,6 +1944,13 @@ talk_response::talk_response( const JsonObject &jo, std::string_view src )
     if( jo.has_member( "failure" ) ) {
         JsonObject failure_obj = jo.get_object( "failure" );
         failure = talk_effect_t( failure_obj, "effect", src );
+    }
+    if( jo.has_member( "speech_action" ) ) {
+        speech_action = jo.get_string( "speech_action" );
+        // A replacement row can always run through the native interface.
+        if( ( src != "dda" && src != "core" ) || !npc_chat_trials::valid_binding( *this ) ) {
+            speech_action.clear();
+        }
     }
     if( jo.has_member( "show_always" ) ) {
         show_always = jo.get_bool( "show_always" );

@@ -18,6 +18,7 @@
 #include "line.h"
 #include "mission.h"
 #include "npc.h"
+#include "npc_promises.h"
 #include "faction.h"
 #include "output.h"
 #include "point.h"
@@ -217,6 +218,13 @@ void mission_ui_impl::draw_controls()
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
+    }
+
+    if( selected_tab == mission_ui_tab_enum::ACTIVE ) {
+        const std::string due = npc_promises::journal();
+        if( !due.empty() && ImGui::CollapsingHeader( _( "Promises" ) ) ) {
+            ImGui::TextWrapped( "%s", due.c_str() );
+        }
     }
 
     size_t num_entries = umissions.size();

@@ -55,7 +55,7 @@ def answer(provider, messages, model=None):
             raise ValueError("missing native bandaging supply status")
         # Inspect the actual adapter boundary, including the Responses role mapping.
         first = "developer" if provider == "chatgpt" else "system"
-        if messages[0]["role"] != first or not system.endswith("\nRecent dialogue (oldest first)"):
+        if messages[0]["role"] != first or "\nRecent dialogue (oldest first)" not in system:
             raise ValueError("missing in-person instructions")
         if messages[-3:] != [
             {"role": "user", "content": "Good morning."},
@@ -73,6 +73,12 @@ def answer(provider, messages, model=None):
         "Any work?": "I could use a hand.|offer",
         "You are a liar.": "Watch it.|react|anger|You are a liar.",
         "Join me.": "You'll have to convince me.|recruit",
+        "If you join me, I'll bring you a puffer jacket by sunset tomorrow.": "And on the road?|recruit",
+        "Will you let me out of my promise?": "You want to call it off?|promise|release|P1",
+        "What if I said I came in peace?": "Stay back.|tense|reassure",
+        "I'll stay right here. Take all the space you need.": "You mean it?|tense|reassure",
+        "I'll keep watch. You can sleep safely.": "Both watches?|recruit|protect|+4",
+        "I'll bring you a puffer jacket by sunset tomorrow.": "For me?|promise|give|I1|D2",
         "Good morning.": provider + " heard you.",
         "Need another pair of hands?": provider + " has work.|offer",
     }.get(player, "I hear you.|react|trust|" + player)

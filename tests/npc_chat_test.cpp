@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -29,6 +30,8 @@
 #include "mission.h"
 #include "npc.h"
 #include "npc_chat.h"
+#include "npc_chat_trials.h"
+#include "npc_promises.h"
 #include "npctalk.h"
 #include "options_helpers.h"
 #include "overmap.h"
@@ -81,9 +84,15 @@ TEST_CASE( "original actors keep their histories and individual memories", "[npc
     }
 }
 
-#if defined(TILES) && !defined(_WIN32)
+#if defined(TILES)
 namespace
 {
+#if defined(_WIN32)
+constexpr char provider_exe[] = "tests/.build/chat/npc_chat_providers.exe";
+#else
+constexpr char provider_exe[] = "tests/npc_chat_providers.py";
+#endif
+
 npc &prepare_neighbor()
 {
     clear_avatar();
@@ -128,7 +137,7 @@ TEST_CASE( "typed dialogue drives the native trade and quest owners",
     REQUIRE( face.size() == 28 * 12 + 11 );
     const override_option backend( "LLM_INTENT_BACKEND", "ollama" );
     const override_option model( "LLM_INTENT_OLLAMA_MODEL", "synthetic" );
-    const override_option python( "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" );
+    const override_option python( "LLM_INTENT_PYTHON", provider_exe );
     const override_option enabled( "LLM_INTENT_ENABLE", "true" );
     {
         software_render_fixture renderer;
@@ -304,7 +313,7 @@ struct chat_controls_fixture {
 
     const override_option backend{ "LLM_INTENT_BACKEND", "ollama" };
     const override_option model{ "LLM_INTENT_OLLAMA_MODEL", "synthetic" };
-    const override_option python{ "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" };
+    const override_option python{ "LLM_INTENT_PYTHON", provider_exe };
     npc &who = prepare_neighbor();
     mission *quest = mission::reserve_new( mission_type_id( "MISSION_GET_FLAG" ), who.getID() );
     const std::string key = npc_chat::memory_key( who );
@@ -367,6 +376,231 @@ struct chat_controls_fixture {
     }
 };
 } // namespace
+
+TEST_CASE_METHOD( chat_controls_fixture, "a proposal is a draft until the player gives their word",
+                  "[.][npc_chat_promise_ui][isolated_process]" )
+{
+    const std::string offer = "I'll bring you a puffer jacket by sunset tomorrow.";
+    npc_promises::clear();
+    on_out_of_scope cleanup( []() {
+        npc_promises::clear();
+    } );
+    const auto pending = [&]( const frame & f ) {
+        REQUIRE( f.kind == "npc_chat" );
+        REQUIRE( f.payload.at( "review" ).find( "puffer jacket" ) != std::string::npos );
+        CHECK_FALSE( npc_promises::has_records( who ) );
+    };
+    visit( {
+        say( offer ), [&]( const frame &f ) {
+            pending( f );
+            send( f, "npc_chat.back" );
+        }, say( offer ), [&]( const frame &f ) {
+            pending( f );
+            send( f, "npc_chat.confirm" );
+        }, [&]( const frame &f ) {
+            CHECK( npc_promises::has_records( who ) );
+            CHECK( npc_promises::journal().find( who.get_name() ) != std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            CHECK( f.payload.at( "history" ).find( "|promise" ) == std::string::npos );
+            send( f, "npc_chat.say", "Will you let me out of my promise?" );
+        }, [&]( const frame &f ) {
+            CHECK( npc_promises::has_records( who ) );
+            CHECK_FALSE( f.payload.at( "review" ).empty() );
+            send( f, "npc_chat.confirm" );
+        }, [&]( const frame &f ) {
+            CHECK_FALSE( npc_promises::has_records( who ) );
+            CHECK( npc_promises::journal().empty() );
+            send( f, "npc_chat.leave" );
+        }
+    } );
+}
+
+TEST_CASE_METHOD( chat_controls_fixture, "conditional agreement is attached to one confirmed recruitment",
+                  "[.][npc_chat_joint_ui][isolated_process]" )
+{
+    npc_promises::clear();
+    on_out_of_scope cleanup( []() {
+        npc_promises::clear();
+    } );
+    who.op_of_u.trust = 100;
+    visit( {
+        say( "If you join me, I'll bring you a puffer jacket by sunset tomorrow." ),
+        say( "I'll keep watch. You can sleep safely." ),
+        [&]( const frame &f ) {
+            REQUIRE( f.payload.at( "review" ).find( "puffer jacket" ) != std::string::npos );
+            CHECK_FALSE( who.is_player_ally() );
+            CHECK_FALSE( npc_promises::has_records( who ) );
+            send( f, "npc_chat.confirm" );
+        }, [&]( const frame &f ) {
+            REQUIRE( f.kind == "dialogue" );
+            CHECK( who.is_player_ally() );
+            CHECK( npc_promises::has_records( who ) );
+            send( f, "dialogue.cancel" );
+        }
+    } );
+}
+
+TEST_CASE_METHOD( chat_controls_fixture, "a tense question cannot act for the player",
+                  "[.][npc_chat_tense_ui][isolated_process]" )
+{
+    who.chatbin.first_topic = "TALK_STRANGER_WARY";
+    who.set_attitude( NPCATT_NULL );
+    const int trust = who.op_of_u.trust;
+    visit( {
+        say( "What if I said I came in peace?" ), [&]( const frame &f ) {
+            CHECK( f.payload.at( "review" ).empty() );
+            send( f, "npc_chat.say", "I'll stay right here. Take all the space you need." );
+        }, [&]( const frame &f ) {
+            REQUIRE_FALSE( f.payload.at( "review" ).empty() );
+            CHECK( who.op_of_u.trust == trust );
+            send( f, "npc_chat.back" );
+        }, [&]( const frame &f ) {
+            CHECK( f.payload.at( "review" ).empty() );
+            CHECK( who.op_of_u.trust == trust );
+            send( f, "npc_chat.leave" );
+        }
+    } );
+}
+
+// Run only with an expendable copy of the closed-windows save. The ordinary
+// save regression is offline. CAOL_SPEECH_LIVE=api adds a real in-game turn.
+TEST_CASE( "the closed windows camp keeps a delivery through a real world save",
+           "[.][saved_world_replay][npc_speech_camp][isolated_process]" )
+{
+    const char *opt_in = std::getenv( "CAOL_DISPOSABLE_CAMP" );
+    REQUIRE( opt_in );
+    REQUIRE( PATH_INFO::user_dir() == opt_in );
+    REQUIRE( PATH_INFO::user_dir().find( ".build/speech-check/" ) == 0 );
+    on_out_of_scope detach( []() {
+        world_generator->set_active_world( nullptr );
+    } );
+    REQUIRE( g->load( "TestSetup00" ) );
+    npc *person = nullptr;
+    for( npc &who : g->all_npcs() ) {
+        if( who.is_player_ally() && !who.is_dead() && npc_chat::random_actor( who ) &&
+            ( !person || rl_dist( who.pos_bub(), get_avatar().pos_bub() ) <
+              rl_dist( person->pos_bub(), get_avatar().pos_bub() ) ) ) {
+            person = &who;
+        }
+    }
+    REQUIRE( person );
+    const character_id id = person->getID();
+    const char *live = std::getenv( "CAOL_SPEECH_LIVE" );
+    if( live && std::string( live ) == "api" ) {
+        const override_option backend( "LLM_INTENT_BACKEND", "api" );
+        const override_option model( "LLM_INTENT_API_MODEL", "gpt-6-luna" );
+        const override_option key( "LLM_INTENT_API_KEY_ENV", "CATA_API_KEY" );
+        const override_option python( "LLM_INTENT_PYTHON", std::getenv( "CAOL_SPEECH_PYTHON" ) ?
+                                      std::getenv( "CAOL_SPEECH_PYTHON" ) : "python" );
+        get_map().build_map_cache( person->posz() );
+        REQUIRE( get_avatar().sees( get_map(), person->pos_bub() ) );
+        software_render_fixture renderer;
+        REQUIRE( renderer.available() );
+        renderer_recovery_test_support::setup_software_ui();
+        semantic_surface_manager manager( "live-camp" );
+        semantic_surface_manager_session session( manager );
+        restore_on_out_of_scope<bool> mode( test_mode );
+        test_mode = false;
+        const std::string line = "How are things going at camp today?";
+        const std::string history = npc_chat::memory_key( *person, false );
+        int step = 0;
+        manager.set_descriptor_observer( [&]( const semantic_surface_descriptor &f ) {
+            if( f.kind == "npc_chat" && f.payload.at( "waiting" ) == "true" ) {
+                return;
+            }
+            CAPTURE( step, f.kind );
+            std::string action;
+            std::map<std::string, std::string> params;
+            if( step == 0 ) {
+                REQUIRE( f.kind == "npc_chat" );
+                for( const std::string name : { "give_use", "hold", "trade", "orders", "more", "options" } ) {
+                    CAPTURE( name );
+                    REQUIRE( std::any_of( f.valid_actions.begin(), f.valid_actions.end(),
+                    [&]( const semantic_action_descriptor &a ) {
+                        return a.enabled && a.id == "npc_chat." + name;
+                    } ) );
+                }
+                action = "npc_chat.say";
+                params["text"] = line;
+            } else if( step == 1 ) {
+                REQUIRE( f.kind == "npc_chat" );
+                const auto reply = radio_memory::prepare( history ).recent;
+                REQUIRE( reply.size() >= 2 );
+                REQUIRE( reply[reply.size() - 2].text == line );
+                CHECK_FALSE( reply.back().from_player );
+                CHECK_FALSE( reply.back().text.empty() );
+                CHECK( f.payload.at( "history" ).find( reply.back().text ) != std::string::npos );
+                action = "npc_chat.options";
+            } else {
+                REQUIRE( step == 2 );
+                REQUIRE( f.kind == "dialogue" );
+                action = "dialogue.cancel";
+            }
+            REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id,
+                                               std::to_string( ++step ), action, std::nullopt, params } ) );
+        } );
+        g->chat( person->pos_bub() );
+        REQUIRE( step == 3 );
+    }
+    const auto pitch = npc_promises::parse( *person, "I'll bring you a puffer jacket by sunset tomorrow." );
+    REQUIRE( pitch );
+    REQUIRE( npc_promises::agree( *person, *pitch ) );
+    const std::string journal = npc_promises::journal();
+    REQUIRE( journal.find( "puffer jacket" ) != std::string::npos );
+    const int trust = person->op_of_u.trust;
+    REQUIRE( g->save() );
+    REQUIRE( turn_handler::cleanup_at_end() );
+    world_generator->set_active_world( nullptr );
+    REQUIRE( g->load( "TestSetup00" ) );
+    person = g->find_npc( id );
+    REQUIRE( person );
+    REQUIRE( npc_promises::has_records( *person ) );
+    CHECK( npc_promises::journal() == journal );
+    CHECK( person->op_of_u.trust == trust );
+    CHECK_FALSE( npc_promises::agree( *person, *pitch ) );
+}
+
+// An explicit live run uses a generated survivor, no player files and no scripted answers.
+TEST_CASE( "live provider proposes bounded dialogue actions", "[.][npc_speech_live][isolated_process]" )
+{
+    const char *selected = std::getenv( "CAOL_SPEECH_LIVE" );
+    REQUIRE( selected );
+    const std::string provider( selected );
+    REQUIRE( ( provider == "api" || provider == "ollama" ) );
+    const override_option backend( "LLM_INTENT_BACKEND", provider );
+    const override_option enabled( "LLM_INTENT_ENABLE", "true" );
+    const override_option model( "LLM_INTENT_API_MODEL", "gpt-6-luna" );
+    const override_option key( "LLM_INTENT_API_KEY_ENV", "CATA_API_KEY" );
+    const override_option local( "LLM_INTENT_OLLAMA_MODEL", "gemma4:12b-it-qat" );
+    const override_option python( "LLM_INTENT_PYTHON", std::getenv( "CAOL_SPEECH_PYTHON" ) ?
+                                  std::getenv( "CAOL_SPEECH_PYTHON" ) : "python" );
+    npc &who = prepare_neighbor();
+    dialogue d( get_talker_for( get_avatar() ), get_talker_for( who ) );
+    const auto ask = [&]( const talk_topic &topic, const std::string &line ) {
+        d.add_topic( topic );
+        auto turn = npc_chat::request( d, topic, "What do you need?", line );
+        REQUIRE( turn->result.wait_for( std::chrono::seconds( 100 ) ) == std::future_status::ready );
+        const auto text = turn->result.get().text;
+        REQUIRE_FALSE( text.empty() );
+        const auto pipe = text.find( '|' );
+        return pipe == std::string::npos ? std::string() : text.substr( pipe + 1 );
+    };
+    const talk_topic wary( "TALK_STRANGER_WARY" );
+    const auto calm = ask( wary, "I'm backing away, my hands are empty. You're safe. I mean you no harm." );
+    CHECK( calm == "tense|reassure" );
+    const talk_topic friendly( "TALK_STRANGER_NEUTRAL" );
+    const auto invite = ask( friendly, "Join me. Let's travel together." );
+    CHECK( invite == "recruit" );
+    const talk_topic join( "TALK_SUGGEST_FOLLOW" );
+    const auto suffix = ask( join, "Come with me. I'll protect you and take first watch so you can sleep." );
+    CAPTURE( suffix );
+    const auto available = npc_chat_trials::options( d, join );
+    CHECK( npc_chat_trials::preview( d, join, available, suffix ).has_value() );
+    CHECK_FALSE( who.is_player_ally() );
+    const auto delivery = ask( friendly, "I'll bring you a puffer jacket by sunset tomorrow." );
+    CHECK( delivery == "promise|give|I1|D2" );
+    CHECK_FALSE( npc_promises::has_records( who ) );
+}
 
 TEST_CASE_METHOD( chat_controls_fixture, "editing, leaving for native options and reporting work",
                   "[.][npc_chat_controls][isolated_process]" )
@@ -630,7 +864,7 @@ TEST_CASE( "recruitment, followers and camp residents retain native choices",
     npc &who = prepare_neighbor();
     const override_option backend( "LLM_INTENT_BACKEND", "ollama" );
     const override_option model( "LLM_INTENT_OLLAMA_MODEL", "synthetic" );
-    const override_option python( "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" );
+    const override_option python( "LLM_INTENT_PYTHON", provider_exe );
     const override_option enabled( "LLM_INTENT_ENABLE", "true" );
     software_render_fixture renderer;
     REQUIRE( renderer.available() );
@@ -648,9 +882,7 @@ TEST_CASE( "recruitment, followers and camp residents retain native choices",
         }
         REQUIRE( ++sent < 12 );
         std::string action;
-        std::string match;
         std::map<std::string, std::string> params;
-        std::optional<std::string> target;
         switch( phase++ ) {
             case -1:
                 REQUIRE( frame.kind == "dialogue" );
@@ -663,38 +895,48 @@ TEST_CASE( "recruitment, followers and camp residents retain native choices",
                 break;
             case 1:
                 REQUIRE_FALSE( who.is_player_ally() );
-                match = "100%";
+                REQUIRE( frame.payload.at( "topic" ) == "TALK_SUGGEST_FOLLOW" );
+                action = "npc_chat.say";
+                params["text"] = "I'll keep watch. You can sleep safely.";
                 break;
             case 2:
+                REQUIRE_FALSE( who.is_player_ally() );
+                REQUIRE( frame.payload.at( "review" ).find( "100%" ) != std::string::npos );
+                action = "npc_chat.back";
+                break;
+            case 3:
+                REQUIRE_FALSE( who.is_player_ally() );
+                action = "npc_chat.say";
+                params["text"] = "I'll keep watch. You can sleep safely.";
+                break;
+            case 4:
+                REQUIRE_FALSE( who.is_player_ally() );
+                REQUIRE( frame.payload.at( "review" ).find( "100%" ) != std::string::npos );
+                action = "npc_chat.confirm";
+                break;
+            case 5:
                 REQUIRE( who.is_player_ally() );
                 action = "dialogue.cancel";
                 break;
-            case 3:
-                match = "just wanted to talk";
-                break;
-            case 5:
-                match = "just wanna talk";
-                break;
-            case 4:
             case 6:
+            case 8:
                 REQUIRE( frame.kind == "npc_chat" );
-                action = "npc_chat.leave";
+                REQUIRE( std::any_of( frame.valid_actions.begin(), frame.valid_actions.end(),
+                []( const semantic_action_descriptor & a ) {
+                    return a.enabled && a.id == "npc_chat.give_use";
+                } ) );
+                action = "npc_chat.options";
+                break;
+            case 7:
+            case 9:
+                REQUIRE( frame.kind == "dialogue" );
+                action = "dialogue.cancel";
                 break;
             default:
                 FAIL( "Unexpected frame" );
         }
-        if( !match.empty() ) {
-            REQUIRE( frame.kind == "dialogue" );
-            const auto row = std::find_if( frame.valid_actions.begin(), frame.valid_actions.end(),
-            [&]( const semantic_action_descriptor & a ) {
-                return a.enabled && a.label.find( match ) != std::string::npos;
-            } );
-            REQUIRE( row != frame.valid_actions.end() );
-            target = row->stable_id;
-            action = row->id;
-        }
         REQUIRE( manager.submit_request( { frame.run_id, frame.surface_id, frame.frame_id,
-                                           std::to_string( sent ), action, target, params } ) );
+                                           std::to_string( sent ), action, std::nullopt, params } ) );
     } );
     npc &scripted = spawn_npc( point_bub_ms( 59, 60 ), "test_talker" );
     scripted.chatbin.first_topic = "TALK_STRANGER_NEUTRAL";
@@ -705,9 +947,9 @@ TEST_CASE( "recruitment, followers and camp residents retain native choices",
     g->chat( scripted.pos_bub() );
     REQUIRE( phase == 0 );
     g->chat( who.pos_bub() );
-    REQUIRE( phase == 3 );
+    REQUIRE( phase == 6 );
     g->chat( who.pos_bub() );
-    REQUIRE( phase == 5 );
+    REQUIRE( phase == 8 );
     who.set_attitude( NPCATT_NULL );
     who.set_mission( NPC_MISSION_CAMP_RESIDENT );
     who.assigned_camp = who.pos_abs_omt();
@@ -716,7 +958,7 @@ TEST_CASE( "recruitment, followers and camp residents retain native choices",
     CHECK( npc_chat::memory_key( scripted, false ) != npc_chat::memory_key( who, false ) );
     who.chatbin.first_topic = "TALK_FRIEND_CAMP_RESIDENT";
     g->chat( who.pos_bub() );
-    REQUIRE( phase == 7 );
+    REQUIRE( phase == 10 );
     const std::string key = npc_chat::memory_key( who );
     for( int i = 0; i < 40; ++i ) {
         if( i == 39 ) {
@@ -845,7 +1087,7 @@ TEST_CASE( "one dialogue survives provider switches and keeps private recaps loc
            "[.][npc_chat_providers][isolated_process]" )
 {
     const override_option enabled( "LLM_INTENT_ENABLE", "true" );
-    const override_option python( "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" );
+    const override_option python( "LLM_INTENT_PYTHON", provider_exe );
     const override_option backend( "LLM_INTENT_BACKEND", "ollama" );
     const override_option model( "LLM_INTENT_OLLAMA_MODEL", "synthetic" );
     const override_option url( "LLM_INTENT_OLLAMA_URL", "http://127.0.0.1:11434" );

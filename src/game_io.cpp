@@ -6,6 +6,7 @@
 #include "game.h"
 
 #include "radio_memory.h"
+#include "npc_promises.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -634,6 +635,7 @@ void game::await_retirement_protection()
 void game::load_master()
 {
     radio_memory::clear();
+    npc_promises::clear();
     const cata_path datafile = PATH_INFO::world_base_save_path() / SAVE_MASTER;
     read_from_file_optional( datafile, [this, &datafile]( std::istream & is ) {
         unserialize_master( datafile, is );

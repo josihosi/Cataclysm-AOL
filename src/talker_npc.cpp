@@ -27,6 +27,7 @@
 #include "mission_companion.h"
 #include "mutation.h"
 #include "npc.h"
+#include "npc_promises.h"
 #include "npc_opinion.h"
 #include "npctalk.h"
 #include "npctrade.h"
@@ -468,19 +469,28 @@ std::string talker_npc::give_item_to( const bool to_use )
                    given.typeId().str(), new_weapon_value );
     if( to_use ) {
         // Eating first, to avoid evaluating bread as a weapon
+        const int before = given.charges;
+        const std::optional<item> offered = npc_promises::has_records( *me_npc ) ?
+                                             std::optional<item>( given ) : std::nullopt;
         const consumption_result consume_res = try_consume( *me_npc, loc, reason );
         if( consume_res != REFUSED ) {
             player_character.mod_moves( -to_moves<int>( 1_seconds ) );
             if( consume_res == CONSUMED_ALL ) {
                 player_character.i_rem( &given );
+                if( offered ) {
+                    npc_promises::given_for_use( *me_npc, *offered, offered->count_by_charges() ? before : 1 );
+                }
             } else if( given.is_container() ) {
                 given.on_contents_changed();
+            } else if( offered && given.count_by_charges() && before > given.charges ) {
+                npc_promises::given_for_use( *me_npc, *offered, before - given.charges );
             }
         }// wield it if its a weapon
         else if( new_weapon_value > cur_weapon_value ) {
-            me_npc->wield( given );
-            reason = me_npc->chat_snippets().snip_give_wield.translated();
-            taken = true;
+            taken = me_npc->wield( given );
+            if( taken ) {
+                reason = me_npc->chat_snippets().snip_give_wield.translated();
+            }
         }// HACK: is_gun here is a hack to prevent NPCs wearing guns if they don't want to use them
         else if( !given.is_gun() && given.is_armor() ) {
             //if it is impossible to wear return why
@@ -528,9 +538,15 @@ std::string talker_npc::give_item_to( const bool to_use )
     }
 
     if( taken ) {
+        const std::optional<item> accepted = to_use && npc_promises::has_records( *me_npc ) ?
+                                             std::optional<item>( given ) : std::nullopt;
         player_character.i_rem( &given );
         player_character.mod_moves( -to_moves<int>( 1_seconds ) );
         me_npc->has_new_items = true;
+        if( accepted ) {
+            npc_promises::given_for_use( *me_npc, *accepted,
+                                         accepted->count_by_charges() ? accepted->charges : 1 );
+        }
     }
 
     return reason;

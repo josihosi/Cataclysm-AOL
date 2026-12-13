@@ -36,6 +36,7 @@
       },
       {
         "text": "Don't worry, I'm not going to hurt you.",
+        "speech_action": "reassure",
         "trial": { "type": "PERSUADE", "difficulty": 50, "mod": [ [ "BRAVERY", 2 ], [ "FEAR", -2 ], [ "TRUST", 2 ] ] },
         "success": { "topic": "TALK_STRANGER_NEUTRAL", "effect": "stranger_neutral", "opinion": { "trust": 1, "fear": -1 } },
         "failure": { "topic": "TALK_DONE", "effect": "flee" }
@@ -105,6 +106,7 @@
       },
       {
         "text": "Calm down.  I'm not going to hurt you.",
+        "speech_action": "reassure",
         "trial": {
           "type": "PERSUADE",
           "difficulty": 30,
@@ -115,6 +117,7 @@
       },
       {
         "text": "Screw you, no.",
+        "speech_action": "refuse",
         "trial": {
           "type": "INTIMIDATE",
           "difficulty": 25,
@@ -132,6 +135,7 @@
     "responses": [
       {
         "text": "Calm down.  I'm not going to hurt you.",
+        "speech_action": "reassure",
         "trial": {
           "type": "PERSUADE",
           "difficulty": 35,
@@ -142,6 +146,7 @@
       },
       {
         "text": "Screw you, no.",
+        "speech_action": "refuse",
         "trial": {
           "type": "INTIMIDATE",
           "difficulty": 30,

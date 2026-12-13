@@ -53,6 +53,8 @@
 #include "itype.h"
 #include "iuse.h"
 #include "lightmap.h"
+#include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "map.h"
 #include "map_iterator.h"
 #include "map_scale_constants.h"
@@ -4372,6 +4374,58 @@ namespace multi_activity_actor
 void activity_failure_message( Character &you, activity_id new_activity,
                                const requirement_failure_reasons &fail_reason, bool no_locations )
 {
+    // Called after an actual exhausted scan, never for a check-only probe.
+    // Preserve the observation, not a diagnosis of the camp's current stock.
+    if( you.is_npc() && you.as_npc()->is_player_ally() ) {
+        const zone_manager &mgr = zone_manager::get_manager();
+        const faction_id fac = _fac_id( you );
+        const zone_type_id zone = get_zone_for_act( tripoint_bub_ms::zero, mgr, new_activity, fac );
+        std::string reason = "unknown";
+        if( no_locations ) {
+            reason = !zone.is_null() && zone.is_valid() &&
+                     !mgr.has_near( zone, you.pos_abs(), MAX_VIEW_DISTANCE, fac ) ?
+                     "no_zone" : "no_location";
+        } else if( fail_reason.no_path || fail_reason.skip_location_blocking ||
+                   fail_reason.no_craft_disassembly_location_route_found ) {
+            reason = "no_path";
+        } else if( fail_reason.skip_location_no_zone ) {
+            reason = "no_zone";
+        } else if( fail_reason.skip_location_no_skill ) {
+            reason = "skill";
+        } else if( fail_reason.skip_location_no_location ) {
+            reason = "no_location";
+        }
+        you.set_value( "npc_last_work_turn", to_turns<int>( calendar::turn - calendar::turn_zero ) );
+        you.set_value( "npc_last_work_activity", new_activity.str() );
+        you.set_value( "npc_last_work_reason", reason );
+        you.set_value( "npc_last_work_zone", zone.str() );
+
+        // A visible resident can give one short report instead of a duplicate
+        // system message. Leave ordinary activity messages alone elsewhere.
+        npc &worker = *you.as_npc();
+        if( worker.assigned_camp && worker.is_active() && llm_intent::enabled() &&
+            ( reason == "no_zone" || reason == "no_path" || reason == "skill" ) ) {
+            const int volume = worker.indoor_voice();
+            if( worker.is_mute() || worker.in_sleep_state() || worker.is_hallucination() ||
+                !worker.rules.has_flag( ally_rule::allow_complain ) || get_avatar().in_sleep_state() ||
+                !get_avatar().can_hear( worker.pos_bub(), volume ) ||
+                !get_avatar().sees( get_map(), worker ) ||
+                !basecamp_ai::should_show_camp_job_report( worker, basecamp_ai::camp_job_report_kind::no_progress,
+                        new_activity.str() + ":" + reason + ":" + zone.str() ) ) {
+                return;
+            }
+            const std::string task = new_activity.obj().verb().translated();
+            const std::string speech = reason == "no_path" ?
+                                       string_format( _( "I can't reach the site for %s." ), task ) :
+                                       reason == "skill" ?
+                                       string_format( _( "I'm short on skills for %s." ), task ) :
+                                       zone.is_valid() ? string_format( _( "I couldn't find a %s zone." ), zone->name() ) :
+                                       string_format( _( "Where should I work on %s?" ), task );
+            add_msg( _( "%1$s says, \"%2$s\"" ), worker.disp_name(), speech );
+            llm_intent::heard_nearby( worker, speech, volume );
+            return;
+        }
+    }
 
     if( no_locations ) {
         add_msg( m_neutral,

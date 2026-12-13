@@ -18,7 +18,9 @@
 #include "radio_encounter_fixture_helpers.h"
 #include "radio_contacts.h"
 #include "radio_meeting.h"
+#include "radio_meeting_handoff.h"
 #include "radio_meeting_travel.h"
+#include "radio_memory.h"
 #include "sdl_renderer_recovery.h"
 #include "semantic_surface.h"
 #include "talker.h"
@@ -118,6 +120,14 @@ TEST_CASE( "radio traveler delivery uses the loaded dialogue exactly once",
     REQUIRE( accepted == radio_meeting::acceptance::agreed );
     REQUIRE( missions.size() == 1 );
     REQUIRE( radio_meeting::has_traveler_order( speaker ) );
+    const std::string before = radio_meeting::status_for( player, speaker, true );
+    CHECK_FALSE( before.empty() );
+    const auto recall = [&]( bool local ) {
+        return radio_memory::recall( player.getID(), id, local, radio_memory::audience::face_to_face );
+    };
+    radio_memory::append( radio_memory::key_for( contact, player.getID() ), true,
+                          "private meeting marker", channel );
+    CHECK( recall( true ).find( "private meeting marker" ) == std::string::npos );
     REQUIRE( std::find( speaker.chatbin.missions_assigned.begin(),
                         speaker.chatbin.missions_assigned.end(), quest ) != speaker.chatbin.missions_assigned.end() );
     player.i_add( item( rock ) );
@@ -218,6 +228,11 @@ TEST_CASE( "radio traveler delivery uses the loaded dialogue exactly once",
     CHECK( ordinary_after );
     REQUIRE( quest->is_complete( id ) );
     CHECK_FALSE( radio_meeting::has_traveler_order( speaker ) );
+    const std::string after = radio_meeting::status_for( player, speaker, true );
+    CHECK_FALSE( after.empty() );
+    CHECK( after != before );
+    CHECK( recall( true ).find( "private meeting marker" ) != std::string::npos );
+    CHECK( recall( false ).find( "private meeting marker" ) == std::string::npos );
     CHECK( std::find( speaker.chatbin.missions_assigned.begin(),
                       speaker.chatbin.missions_assigned.end(), quest ) == speaker.chatbin.missions_assigned.end() );
     CHECK( player.charges_of( rock ) == 1 );

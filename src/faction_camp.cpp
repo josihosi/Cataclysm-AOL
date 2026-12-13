@@ -58,6 +58,7 @@
 #include "kill_tracker.h"
 #include "list.h"
 #include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "llm_prompt_templates.h"
 #include "localized_comparator.h"
 #include "map.h"
@@ -76,6 +77,7 @@
 #include "mission_companion.h"
 #include "mongroup.h"
 #include "npc.h"
+#include "npc_chat_actions.h"
 #include "npctalk.h"
 #include "omdata.h"
 #include "options.h"
@@ -1690,10 +1692,16 @@ static std::string camp_request_spoken_status( const camp_llm_request &request )
 
 static void add_camp_request_bark( const npc &speaker, const std::string &text )
 {
-    if( text.empty() ) {
+    if( text.empty() || speaker.is_mute() || speaker.in_sleep_state() ) {
         return;
     }
-    add_msg( _( "%1$s says, \"%2$s\"" ), speaker.disp_name(), text );
+    const int volume = speaker.indoor_voice();
+    if( get_avatar().can_hear( speaker.pos_bub(), volume ) ) {
+        add_msg( _( "%1$s says, \"%2$s\"" ), speaker.disp_name(), text );
+    }
+    if( llm_intent::enabled() ) {
+        llm_intent::heard_nearby( speaker, text, volume );
+    }
 }
 
 static void add_debounced_camp_request_bark( const npc &speaker,
@@ -2496,7 +2504,11 @@ static std::optional<int> parse_camp_request_id_reference( std::string text )
     } ) ) {
         return std::nullopt;
     }
-    return std::stoi( text );
+    const ret_val<int> parsed = try_parse_integer<int>( text, false );
+    if( !parsed.success() ) {
+        return std::nullopt;
+    }
+    return parsed.value();
 }
 
 static std::optional<int> parse_camp_signed_int( std::string_view raw_text )
@@ -2938,7 +2950,11 @@ static std::optional<parsed_camp_craft_order> parse_camp_craft_order_payload( st
     if( !first_token.empty() && std::all_of( first_token.begin(), first_token.end(), []( const char ch ) {
         return std::isdigit( static_cast<unsigned char>( ch ) );
     } ) ) {
-        count = std::max( std::stoi( first_token ), 1 );
+        const auto requested_count = parse_camp_request_id_reference( first_token );
+        if( !requested_count ) {
+            return std::nullopt;
+        }
+        count = std::max( *requested_count, 1 );
         consumed_count = true;
     } else {
         const int parsed_count = parse_spoken_count_word( first_token );
@@ -5583,46 +5599,12 @@ void basecamp::job_assignment_ui()
         } else if( navigate_ui_list( action, selection, 5, stationed_npcs.size(), true ) ) {
         } else if( action == "CONFIRM" ) {
             if( cur_npc ) {
-                while( true ) {
-                    uilist smenu;
-                    smenu.text = _( "Assign job priority (0 to disable)" );
-    int count = 0;
-    std::vector<activity_id> job_vec = cur_npc->job.get_prioritised_vector();
-    smenu.addentry( count++, true, 'C', _( "Clear all priorities" ) );
-    smenu.addentry( count++, true, 'S', _( "Set all priorities" ) );
-for( const activity_id &elem : job_vec ) {
-    player_activity test_act = player_activity( elem );
-        const int priority = cur_npc->job.get_priority_of_job( elem );
-        smenu.addentry( count, true, MENU_AUTOASSIGN, string_format( _( "%s : %s" ), test_act.get_verb(),
-                        std::to_string( priority ) ) );
-        count++;
+                npc_chat::actions::edit_duties( *cur_npc );
+            }
+        } else if( action == "QUIT" ) {
+            break;
+        }
     }
-    smenu.query();
-    if( smenu.ret == UILIST_CANCEL ) {
-    break;
-}
-if( smenu.ret == 0 ) {
-    cur_npc->job.clear_all_priorities();
-    } else if( smenu.ret == 1 ) {
-    int priority = 0;
-    query_int( priority, false, _( "Priority for all jobs " ) );
-        cur_npc->job.set_all_priorities( priority );
-    } else if( smenu.ret > 1 && smenu.ret <= static_cast<int>( job_vec.size() ) + 1 ) {
-        activity_id sel_job = job_vec[size_t( smenu.ret - 2 )];
-        player_activity test_act = player_activity( sel_job );
-        int priority = 0;
-        query_int( priority, false, _( "Priority for %s " ), test_act.get_verb() );
-        cur_npc->job.set_task_priority( sel_job, priority );
-    } else {
-        break;
-    }
-}
-}
-} else if( action == "QUIT" )
-{
-    break;
-}
-}
 }
 
 void basecamp::start_menial_labor()

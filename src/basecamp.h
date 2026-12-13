@@ -869,6 +869,9 @@ class basecamp
             const std::string &requested_item_query = "",
             const character_id &heard_by_npc_id = character_id() );
         bool handle_heard_camp_request( npc &listener, const std::string &utterance );
+        const std::vector<camp_llm_request> &get_camp_requests() const {
+            return camp_requests;
+        }
         bool approve_crafting_request( int request_id );
         bool complete_crafting_request( const mission_id &miss_id, const npc &worker,
                                         const std::string &note_text = "" );

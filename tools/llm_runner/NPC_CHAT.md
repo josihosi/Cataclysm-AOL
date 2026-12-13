@@ -1,10 +1,16 @@
 # In-person NPC dialogue
 
-Use **Chat** and select a nearby rolled survivor. With followers or camp residents, choose the social conversation entry from their normal menu. Type a sentence and press Enter. Escape or Leave closes the conversation. Type `options` for the native choices at the current topic.
+Use **Chat** and select a nearby generated survivor. Eligible followers, guards and camp residents open directly in conversation. Type a sentence and press Enter. Escape closes a draft review first, then the conversation. **All choices** or `options` returns to the current native topic. Named and scripted characters retain authored dialogue.
+
+The action row follows native availability. F2 gives an item to use, F3 gives it to carry, F4 opens trade, F5 opens orders, F6 opens more actions, F7 shows all choices and F8 reviews existing promises. F9 confirms an explicit proposal. These defaults can be rebound. Opening a picker requires no inference. Backing out leaves the decision unspent.
 
 * `Can we trade?` shows the reply and opens barter. Closing barter returns to this conversation.
 * `Any work?` can bring up a job. Ask follow-up questions while **Accept quest** is visible. Click that button or type exactly `accept quest` to take the job. `Accept quest?` is a question. Type `decline quest` to dismiss the offer. On a later visit, `report` opens the native mission inquiry.
-* `Join me` opens the native recruitment choices and chances. The game resolves the trial.
+* `Join me` opens the negotiation. Answer a concern in your own words. A reply such as `Who takes second watch?|recruit|protect|+4` proposes the existing protection argument. The game adds the signed integer (−8 through +8) to that response's trial difficulty before the ordinary chance calculation and cap. The player sees the resulting chance before spending the attempt. Need, friendship and pressure use their own responses. A second copy of the same pitch in the same discussion keeps the original proposal.
+* A wary or aggressive survivor can consider reassurance or refusal. Confirm before the trial. A model cannot surrender for the player. A progress report, admission or completion claim goes through the assigned mission's current dialogue, including any lie trial. A model never sees an undisclosed failure flag.
+* `I'll bring you a puffer jacket by sunset tomorrow.` offers a concrete delivery. The exact item, quantity and time appear for review. Try `Instead, I'll bring you two puffer jackets by noon tomorrow.` to revise an open agreement. Only a newly confirmed revision changes the deadline. Check **Missions → Active → Promises** away from the recipient. Deliver beside them through **Promises**. A successful gift for use can also count. Carrying and barter give no credit. The instant of the deadline counts. A missed commitment costs one trust, and late delivery preserves that history. A first on-time fulfillment for those goods earns one trust.
+* With a single open delivery you can ask `Will you let me out of my promise?` The other person can decline. An explicit waiver requires your confirmation and never counts as delivery.
+* A two-way radio check-in is available with **r** in **Followers** when contact is possible. Range, hearing and identity limit who remembers a line. Each person has a shared history across roles. Private local history stays separate from hosted history.
 * `Tell me your story` can open a conditioned background branch. The native dialogue owns its checks, payments and rewards.
 
 ## Providers and privacy
@@ -26,6 +32,16 @@ The runner request has two views of the same turn. The readable `prompt` labels 
 The actor card and current facts precede two north-up maps. Read each grid with the legend immediately below it. The local grid shows the actor at `|` and the overmap uses `@`. Quest recollections describe eligible work. Confirmed events come from the game. Earlier recollections and speech can include claims or unfulfilled promises.
 
 The in-person possessions section contains only the wielded item's base name and whether the NPC has bandaging supplies. The latter comes from `npc::has_healing_options().bandage`. It says nothing about willingness, skill or treatment of a particular patient. The actor has no stock list. Ask to browse goods to open native barter after the reply. A question about one item carries no authority to promise it or transfer it.
+
+## Windows regression checks
+
+Run from the checkout root with the UCRT64 compiler on PATH and a tiles test executable. The helper builds a tiny launcher for Windows because CreateProcess cannot run a Python shebang. Supply the executable path after the script name.
+
+```powershell
+python -B tools/llm_runner/check_npc_chat_windows.py tests/cata_test.exe
+```
+
+The optional hidden `[npc_speech_live]` case uses a newly generated survivor. Run it separately with `CAOL_SPEECH_LIVE=api` for gpt-6-luna or `CAOL_SPEECH_LIVE=ollama` for gemma4:12b-it-qat. Set `CAOL_SPEECH_PYTHON` to the runner environment and use a disposable test user directory. The API case uses the existing CATA_API_KEY environment variable and makes four real requests. It checks the provider's proposed actions. A character can decline or ask for clarification, so examine unexpected replies before changing rules.
 
 ## Mac regression checks
 

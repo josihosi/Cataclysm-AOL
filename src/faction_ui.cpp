@@ -30,16 +30,19 @@
 #include "game.h"
 #include "input_context.h"
 #include "line.h"
+#include "llm_runner_status.h"
 #include "localized_comparator.h"
 #include "map.h"
 #include "mission_companion.h"
 #include "mod_manager.h"
 #include "mtype.h"
 #include "npc.h"
+#include "npc_chat.h"
 #include "output.h"
 #include "overmapbuffer.h"
 #include "pimpl.h"
 #include "point.h"
+#include "radio_ui.h"
 #include "skill.h"
 #include "stomach.h"
 #include "string_formatter.h"
@@ -174,6 +177,16 @@ static std::vector<npc *> get_known_faction_radio_representative( const faction 
     return applicable_repres;
 }
 
+static bool can_check_in( const npc &who )
+{
+    const avatar &player = get_avatar();
+    return llm_intent::enabled() && npc_chat::random_actor( who ) && who.is_player_ally() &&
+           !who.is_enemy() && !who.has_companion_mission() && !who.is_dead_state() &&
+           !who.in_sleep_state() && !who.is_mute() && !who.is_deaf() &&
+           !player.is_deaf() && !player.is_mute() &&
+           can_radio_contact( player, who ) == radio_contact_result::YES;
+}
+
 bool faction_ui::execute()
 {
     ctxt.register_action( "UP", to_translation( "Move cursor up" ) );
@@ -189,6 +202,7 @@ bool faction_ui::execute()
     ctxt.register_action( "PREV_TAB" );
     ctxt.register_action( "MOUSE_MOVE" );
     ctxt.register_action( "CONFIRM" );
+    ctxt.register_action( "NPC_RADIO_CHECK_IN" );
     ctxt.register_action( "QUIT" );
     ctxt.register_action( "HELP_KEYBINDINGS" );
     ctxt.set_timeout( 16 );
@@ -198,6 +212,20 @@ bool faction_ui::execute()
         last_action = ctxt.handle_input();
         if( last_action == "QUIT" || !get_is_open() ) {
             break;
+        }
+
+        if( last_action == "NPC_RADIO_CHECK_IN" && selected_tab == tab_mode::TAB_FOLLOWERS &&
+            picked_follower ) {
+            if( !can_check_in( *picked_follower ) ) {
+                popup( _( "No radio contact with this follower." ) );
+                continue;
+            }
+            hide_ui = true;
+            radio_ui::check_in( picked_follower->get_name(), [id = picked_follower->getID()]() -> npc * {
+                npc *who = g->find_npc( id );
+                return who && can_check_in( *who ) ? who : nullptr;
+            } );
+            return true;
         }
 
         if( last_action == "CONFIRM" ) {
@@ -572,6 +600,10 @@ void faction_ui::your_follower_display()
         const std::string hint_desc = string_format(
                                           _( "Press [%s] to talk to this follower" ), ctxt.get_desc( "CONFIRM" ) );
         cataimgui::draw_colored_text( hint_desc, c_light_gray, col_width );
+        if( can_check_in( *picked_follower ) ) {
+            cataimgui::draw_colored_text( string_format( _( "[%s] Check in by radio" ),
+                                          ctxt.get_desc( "NPC_RADIO_CHECK_IN" ) ), c_light_green, col_width );
+        }
     }
 
 

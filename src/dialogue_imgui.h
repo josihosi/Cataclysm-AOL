@@ -103,6 +103,8 @@ class dialogue_imgui_impl : public cataimgui::window
         bool native_only = false;
         npc_chat::panel *chat = nullptr;
         std::string last_player_line;
+        // Pending only for the current invitation. No contract until explicit agreement.
+        std::string conditional_offer;
 
         bool user_clicked_response_button = false;
 

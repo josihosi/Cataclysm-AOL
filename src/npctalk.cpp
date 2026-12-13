@@ -701,14 +701,16 @@ int Character::calc_spell_training_cost( const bool knows, int difficulty, int l
 
 namespace
 {
-static npc *select_llm_ambient_speech_target( const avatar &speaker, int hear_volume )
+static npc *select_llm_ambient_speech_target( const avatar &speaker, int hear_volume,
+        const npc *addressed )
 {
     if( g == nullptr ) {
         return nullptr;
     }
     map &here = get_map();
     std::vector<npc *> candidates = g->get_npcs_if( [&]( const npc & guy ) {
-        if( guy.is_player_ally() || guy.is_hallucination() ) {
+        if( guy.is_player_ally() || guy.is_hallucination() || guy.is_dead_state() ||
+            guy.in_sleep_state() || guy.is_mute() || ( addressed && addressed != &guy ) ) {
             return false;
         }
         if( guy.get_attitude() == NPCATT_KILL || guy.get_attitude() == NPCATT_FLEE ||
@@ -825,16 +827,11 @@ static std::string strip_llm_direct_address_prefix( const std::string &utterance
     return utterance;
 }
 
-static std::vector<npc *> filter_llm_hearers_by_direct_address( const std::vector<npc *> &hearers,
+} // namespace
+
+std::vector<npc *> llm_intent::addressed_candidates( const std::vector<npc *> &hearers,
         const std::string &utterance )
 {
-    if( hearers.empty() ) {
-        return {};
-    }
-    if( hearers.size() == 1 ) {
-        return { hearers.front() };
-    }
-
     std::vector<npc *> full_name_matches;
     std::vector<npc *> short_name_matches;
     for( npc *guy : hearers ) {
@@ -857,10 +854,21 @@ static std::vector<npc *> filter_llm_hearers_by_direct_address( const std::vecto
     if( !full_name_matches.empty() ) {
         return full_name_matches;
     }
-    if( short_name_matches.size() == 1 ) {
-        return short_name_matches;
-    }
-    return hearers;
+    return short_name_matches;
+}
+
+namespace
+{
+
+static bool camp_speech( const std::string &line )
+{
+    return basecamp_ai::parse_heard_camp_craft_order( line ) ||
+           basecamp_ai::parse_structured_camp_craft_order( line ) ||
+           basecamp_ai::parse_structured_camp_job_token( line ) ||
+           basecamp_ai::parse_heard_camp_clear_query( line ) ||
+           basecamp_ai::parse_heard_camp_cancel_query( line ) ||
+           basecamp_ai::parse_heard_camp_approval_query( line ) ||
+           basecamp_ai::parse_heard_camp_status_query( line );
 }
 
 enum class sentence_speech_mode {
@@ -1848,31 +1856,61 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                            string_format( _( "%s %s %s" ), u.disp_name(), sound_verb, message ),
                            false );
 
-            std::vector<npc *> hearers = get_npcs_if( [&]( const npc & guy ) {
-                return guy.can_hear( u.pos_bub(), llm_hear_volume ) && guy.is_player_ally();
-            } );
-            if( allow_out_of_hearing_bark ) {
-                npc *out_of_hearing_follower = select_llm_out_of_hearing_follower( u, llm_hear_volume,
-                                               bark_is_yelled );
-                if( out_of_hearing_follower != nullptr ) {
-                    out_of_hearing_follower->say( next_llm_out_of_hearing_bark( bark_is_yelled ),
-                                                  bark_is_yelled ? sounds::sound_t::alert : sounds::sound_t::speech );
-                }
-            }
-
             const bool llm_or_debug = llm_intent::enabled() ||
                                       get_option<bool>( "DEBUG_LLM_INTENT_UI" ) ||
                                       get_option<bool>( "DEBUG_LLM_INTENT_LOG" );
             if( llm_or_debug ) {
                 const std::string utterance = !yell_msg.empty() ? yell_msg : message;
-                const std::vector<npc *> addressed_hearers = filter_llm_hearers_by_direct_address( hearers,
-                        utterance );
-                const bool direct_address_filtered = addressed_hearers.size() < hearers.size();
-                hearers = addressed_hearers;
-
+                // Identify a named person before restricting who heard. Otherwise a closer
+                // stranger can replace an addressed ally, including one out of earshot.
+                const auto present = get_npcs_if( []( const npc & guy ) {
+                    return !guy.is_hallucination() && !guy.is_dead_state();
+                } );
+                // A follower outside the bubble can still be named. Only the
+                // present, audible listeners below may answer or act on it.
+                auto names = present;
+                for( const character_id &id : get_follower_list() ) {
+                    npc *known = find_npc( id );
+                    if( known && !known->is_dead_state() && !known->is_hallucination() &&
+                        std::find( present.begin(), present.end(), known ) == present.end() ) {
+                        names.push_back( known );
+                    }
+                }
+                const auto matches = llm_intent::addressed_candidates( names, utterance );
+                const npc *addressed = matches.size() == 1 ? matches.front() : nullptr;
+                const bool group_address = llm_direct_address_matches( utterance, "everyone" ) ||
+                                   llm_direct_address_matches( utterance, "everybody" ) ||
+                                   llm_direct_address_matches( utterance, "all of you" ) ||
+                                   llm_direct_address_matches( utterance, "team" );
+                const bool camp_request = camp_speech( addressed ?
+                                          strip_llm_direct_address_prefix( utterance, *addressed ) : utterance );
+                std::vector<npc *> audience;
+                std::vector<npc *> hearers;
+                for( npc *person : present ) {
+                    if( person->in_sleep_state() || !person->can_hear( u.pos_bub(), llm_hear_volume ) ) {
+                        continue;
+                    }
+                    audience.push_back( person );
+                    if( person->is_player_ally() && ( !addressed || addressed == person ) ) {
+                        hearers.push_back( person );
+                    }
+                }
+                if( llm_intent::enabled() ) {
+                    llm_intent::player_said( audience, addressed, utterance );
+                }
+                if( allow_out_of_hearing_bark && matches.size() < 2 ) {
+                    npc *distant = select_llm_out_of_hearing_follower( u, llm_hear_volume, bark_is_yelled );
+                    if( distant && ( !addressed || addressed == distant ) && !distant->in_sleep_state() ) {
+                        distant->say( next_llm_out_of_hearing_bark( bark_is_yelled ),
+                                      bark_is_yelled ? sounds::sound_t::alert : sounds::sound_t::speech );
+                    }
+                }
                 npc *ambient_target = nullptr;
-                if( !direct_address_filtered ) {
-                    ambient_target = select_llm_ambient_speech_target( u, llm_hear_volume );
+                if( matches.size() > 1 ) {
+                    add_msg( _( "That could mean more than one person. Try their full name." ) );
+                    hearers.clear();
+                } else if( !group_address && !camp_request && ( !addressed || !addressed->is_player_ally() ) ) {
+                    ambient_target = select_llm_ambient_speech_target( u, llm_hear_volume, addressed );
                     if( ambient_target != nullptr ) {
                         hearers.clear();
                     }
@@ -1952,17 +1990,36 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                         }
                     }
 
-                    for( camp_hearer_group &group : camp_groups ) {
-                        if( group.camp != nullptr && !group.hearers.empty() &&
-                            group.camp->handle_heard_camp_request( *group.hearers.front(),
-                                    strip_llm_direct_address_prefix( utterance, *group.hearers.front() ) ) ) {
-                            continue;
+                    if( camp_request && camp_groups.size() > 1 ) {
+                        add_msg( _( "Which camp? Address one of the residents by name." ) );
+                        camp_groups.clear();
+                        llm_hearers.clear();
+                    }
+                    bool camp_answered = false;
+                    for( camp_hearer_group &camp_group : camp_groups ) {
+                        if( camp_group.camp != nullptr && !camp_group.hearers.empty() &&
+                            camp_group.camp->handle_heard_camp_request( *camp_group.hearers.front(),
+                                    strip_llm_direct_address_prefix( utterance, *camp_group.hearers.front() ) ) ) {
+                            camp_answered = true;
+                            break;
                         }
-                        llm_hearers.insert( llm_hearers.end(), group.hearers.begin(), group.hearers.end() );
+                        llm_hearers.insert( llm_hearers.end(), camp_group.hearers.begin(), camp_group.hearers.end() );
                     }
 
                     hearers = std::move( llm_hearers );
-                    llm_intent::enqueue_requests( hearers, utterance );
+                    if( camp_answered || camp_request ) {
+                        hearers.clear();
+                    } else if( !group_address && hearers.size() > 1 ) {
+                        const auto nearest = std::min_element( hearers.begin(), hearers.end(),
+                        [&]( const npc *lhs, const npc *rhs ) {
+                            const int a = rl_dist( u.pos_bub(), lhs->pos_bub() );
+                            const int b = rl_dist( u.pos_bub(), rhs->pos_bub() );
+                            return a != b ? a < b : lhs->getID() < rhs->getID();
+                        } );
+                        hearers = { *nearest };
+                    }
+                    llm_intent::enqueue_requests( hearers, addressed ?
+                                                  strip_llm_direct_address_prefix( utterance, *addressed ) : utterance );
                     if( ambient_target != nullptr ) {
                         llm_intent::log_event( string_format( "ambient target %s (%d) for utterance\n%s",
                                                               ambient_target->get_name(), ambient_target->getID().get_value(), utterance ) );
@@ -1973,12 +2030,11 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                     const char *mode_name = sentence_mode == sentence_speech_mode::whisper ? "whispered" :
                                             sentence_mode == sentence_speech_mode::yell ? "yelled" : "said";
                     std::vector<std::string> heard_by;
-                    heard_by.reserve( hearers.size() + ( ambient_target != nullptr ? 1 : 0 ) );
-                    for( const npc *guy : hearers ) {
-                        heard_by.push_back( guy->get_name() + " [ally]" );
-                    }
-                    if( ambient_target != nullptr ) {
-                        heard_by.push_back( ambient_target->get_name() + " [ambient]" );
+                    heard_by.reserve( audience.size() );
+                    for( const npc *guy : audience ) {
+                        const bool responder = guy == ambient_target ||
+                                               std::find( hearers.begin(), hearers.end(), guy ) != hearers.end();
+                        heard_by.push_back( guy->get_name() + ( responder ? " [reply]" : " [heard]" ) );
                     }
                     if( heard_by.empty() ) {
                         add_msg( "LLM intent test: player %s sentence %s (no NPCs heard it)", mode_name, message );

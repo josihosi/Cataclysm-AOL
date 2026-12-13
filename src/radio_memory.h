@@ -34,6 +34,9 @@ struct turn {
     std::string text;
     bool meeting_event = false;
     air_identity air;
+    uint64_t event_id = 0;
+    int observed_turn = 0;
+    int frequency = 0;
 
     void serialize( JsonOut &json ) const;
     void deserialize( const JsonValue &json );
@@ -59,10 +62,22 @@ struct update {
     std::string recap;
 };
 
-std::string key_for( const radio_contacts::human_contact &contact, character_id caller );
+// Unqualified legacy transcripts have unknown provenance. They remain local.
+std::string key_for( const radio_contacts::human_contact &contact, character_id caller,
+                     bool local = true );
+std::string personal_key( character_id caller, character_id listener, bool local );
+std::string two_way_key( character_id caller, character_id listener, bool local );
+uint64_t revision();
+uint64_t publication();
+// The same event may reach several listeners. Only their individual copies are readable.
+void witness( const std::string &key, uint64_t event_id, const air_identity &speaker,
+              const std::string &speech );
+void identify_traveler( character_id caller, character_id traveler );
+enum class audience { nearby, face_to_face, scanner, companion };
+std::string recall( character_id caller, character_id listener, bool local, audience target );
 void append( const std::string &key, bool from_player, const std::string &text, int channel = 0 );
 void append_heard( const std::string &key, const air_identity &air, const std::string &text,
-                   int channel );
+                   int channel, uint64_t event_id = 0 );
 std::string known_name( const std::string &listener, const std::string &identity );
 std::string heard_line( const turn &line );
 void append_meeting_event( const std::string &key, const std::string &text );

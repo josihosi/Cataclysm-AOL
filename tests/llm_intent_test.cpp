@@ -321,6 +321,26 @@ TEST_CASE( "llm_intent_leading_separator_reaches_visible_speech_and_action_route
     CHECK( memory.back().actions == std::vector<std::string> { "equip_melee" } );
 }
 
+TEST_CASE( "llm_intent_quoted_and_denied_orders_are_speech_only", "[llm_intent][speech_memory]" )
+{
+    override_option enabled( "LLM_INTENT_ENABLE", "true" );
+    setup_snapshot_test_scene();
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 50, 0 ) );
+    npc &listener = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Listener NPC" );
+    listener.set_fac( faction_your_followers );
+    listener.set_attitude( NPCATT_FOLLOW );
+    for( const char *line : { "", "Don't wait here.", "Don’t wait here.", "She said wait here.",
+                              "Remember when we waited here?", "Yesterday I asked you to wait here.",
+                              "“Wait here” is a quote." } ) {
+        CAPTURE( line );
+        llm_intent::process_response_for_test( listener, "quoted", line, "Ready.|wait_here" );
+        CHECK_FALSE( listener.has_llm_intent_actions() );
+    }
+    llm_intent::process_response_for_test( listener, "requested", "Wait here.", "Ready.|wait_here" );
+    CHECK( listener.get_llm_intent_actions_for_test() ==
+           std::vector<llm_intent_action> { llm_intent_action::wait_here } );
+}
+
 TEST_CASE( "llm_intent_final_suffix_reaches_native_speech_and_actions",
            "[llm_intent][response_output]" )
 {
