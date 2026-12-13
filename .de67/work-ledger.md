@@ -2,11 +2,69 @@
 
 ## First new assignment — camp bulletin board
 
-- [ ] R-CAMP-BOARD — Josef prioritizes the redesigned camp board ahead of the radio journeys and subsequent new assignments. Phase 2 prepares a separate board contract in `camp-board/FS.md` from `camp-board/WEC.md`. Keep existing claims and receipts with their owners. [The existing FS](FS.md) continues to govern the other work. Keep both specifications separate.
-  - [Frozen board contract](camp-board/FS.md) · [Board brief](camp-board/WEC.md) · Mac dev `6e8d463ae862`. This queue entry covers `R-CAMP-BOARD-00` through `R-CAMP-BOARD-14`. All 15 are open.
-  - [Approved interactive board](camp-board/Camp-board-revised.html) · Open locally to compare layout and interactions. Check native behavior against the baseline in sections 0 and 14 of the board contract.
-  - **Activation still required.** Native setup resolves only [the root FS](FS.md). Before board delivery, the native loader and acceptance projection must explicitly select `.de67/camp-board/FS.md` for this entry, show its 15 open IDs and preserve the root contract and its separate acceptance history. Queue order alone cannot activate it. Keep radio next for new work.
-  - Phase 2 context audit. Host and project instructions reached the phase owner and fresh probe coordinator. Nonce-only workers did not report instruction receipt. No reviewer ran. Existing project guidance, packed policy, test guidance and mutation queue retain their scopes. No board gameplay or playtest credit.
+Josef requests the [camp board](camp-board/FS.md) first on Mac dev. Use the [approved interactive sketch](camp-board/Camp-board-revised.html) and the [board brief](camp-board/WEC.md). Keep the board separate from radio and campaign work. Preserve prior claims and evidence. Follow the playable order 00–14, starting with the baseline. Retain all 32 action kinds and check variants and consequences. At each checkpoint report what changed, how Josef can try it and what remains unproved. Use Luna for live C-AOL game input.
+
+Phase 2 context audit. Host and project instructions reached the phase owner and fresh probe coordinator. Nonce-only workers did not report instruction receipt. No reviewer ran. Existing project guidance, packed policy, test guidance and mutation queue retain their scopes. No board gameplay or playtest credit.
+
+- [ ] R-CAMP-BOARD-00 — Establish an observable comparison for every original action and independent entry.
+  - DFS slices: `R-CAMP-BOARD-00-S001`
+  - [Board section 0](camp-board/FS.md#0-establish-the-baseline) · `.de67/camp-board/FS.md` · Establish the baseline.
+
+- [ ] R-CAMP-BOARD-01 — Replace the direction tabs with one accessible camp selector and working native actions.
+  - DFS slices: `R-CAMP-BOARD-01-S001`
+  - [Board section 1](camp-board/FS.md#1-seven-tab-native-layout) · `.de67/camp-board/FS.md` · Seven-tab native layout.
+
+- [ ] R-CAMP-BOARD-02 — Preserve full identities, separate return eligibility and reversible visibility across saves.
+  - DFS slices: `R-CAMP-BOARD-02-S001`
+  - [Board section 2](camp-board/FS.md#2-listings-returns-and-visibility) · `.de67/camp-board/FS.md` · Listings, returns and visibility.
+
+- [ ] R-CAMP-BOARD-03 — Show accurate attention, presence and progress without advancing the simulation.
+  - DFS slices: `R-CAMP-BOARD-03-S001`
+  - [Board section 3](camp-board/FS.md#3-overview) · `.de67/camp-board/FS.md` · Overview.
+
+- [ ] R-CAMP-BOARD-04 — Keep the right person selected through inspection, conversation, repeated offers and changes of post.
+  - DFS slices: `R-CAMP-BOARD-04-S001`
+  - [Board section 4](camp-board/FS.md#4-people-and-personal-actions) · `.de67/camp-board/FS.md` · People and personal actions.
+
+- [ ] R-CAMP-BOARD-05 — Preserve the union of ordinary orders, stopping, movement and the full rules editor.
+  - DFS slices: `R-CAMP-BOARD-05-S001`
+  - [Board section 5](camp-board/FS.md#5-personal-orders-and-rules) · `.de67/camp-board/FS.md` · Personal orders and rules.
+
+- [ ] R-CAMP-BOARD-06 — Edit the real job priorities across workers without changing AI scheduling.
+  - DFS slices: `R-CAMP-BOARD-06-S001`
+  - [Board section 6](camp-board/FS.md#6-recurring-duties) · `.de67/camp-board/FS.md` · Recurring Duties.
+
+- [ ] R-CAMP-BOARD-07 — Show genuine gaps and let the player repair them on the loaded map.
+  - DFS slices: `R-CAMP-BOARD-07-S001`
+  - [Board section 7](camp-board/FS.md#7-coverage-shifts-and-zone-manager) · `.de67/camp-board/FS.md` · Coverage, shifts and Zone Manager.
+
+- [ ] R-CAMP-BOARD-08 — Attribute a work problem to the right attempt and distinguish absence of evidence.
+  - DFS slices: `R-CAMP-BOARD-08-S001`
+  - [Board section 8](camp-board/FS.md#8-explain-actual-failures) · `.de67/camp-board/FS.md` · Explain actual failures.
+
+- [ ] R-CAMP-BOARD-09 — Keep all 17 mission paths playable, including choices made after departure.
+  - DFS slices: `R-CAMP-BOARD-09-S001`
+  - [Board section 9](camp-board/FS.md#9-missions) · `.de67/camp-board/FS.md` · Missions.
+
+- [ ] R-CAMP-BOARD-10 — Separate local blueprints from the four overmap projects and recover old work.
+  - DFS slices: `R-CAMP-BOARD-10-S001`
+  - [Board section 10](camp-board/FS.md#10-construction) · `.de67/camp-board/FS.md` · Construction.
+
+- [ ] R-CAMP-BOARD-11 — Search real supplies and manage food and locker policy without moving stock on inspection.
+  - DFS slices: `R-CAMP-BOARD-11-S001`
+  - [Board section 11](camp-board/FS.md#11-stores) · `.de67/camp-board/FS.md` · Stores.
+
+- [ ] R-CAMP-BOARD-12 — Keep the chosen provider, worker, batch and outcome attached to exactly one order through every entry.
+  - DFS slices: `R-CAMP-BOARD-12-S001`
+  - [Board section 12](camp-board/FS.md#12-one-crafting-request-lifecycle) · `.de67/camp-board/FS.md` · One crafting request lifecycle.
+
+- [ ] R-CAMP-BOARD-13 — Bind every route to the intended camp, preserve local restrictions and settle consequential changes once.
+  - DFS slices: `R-CAMP-BOARD-13-S001`
+  - [Board section 13](camp-board/FS.md#13-administration-and-access) · `.de67/camp-board/FS.md` · Administration and access.
+
+- [ ] R-CAMP-BOARD-14 — Demonstrate the complete replacement in natural play and established automation across supported builds.
+  - DFS slices: `R-CAMP-BOARD-14-S001`
+  - [Board section 14](camp-board/FS.md#14-whole-route-comparison) · `.de67/camp-board/FS.md` · Whole-route comparison.
 
 ## Next new assignment — Mac mini radio journeys
 

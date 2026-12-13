@@ -32,6 +32,87 @@ identities are preserved below; superseded execution prose is not a new campaign
 Status markers: `[x]` denotes scoped prior evidence, not a campaign or soak pass. A line beginning
 `- [ ] 🔴 R-CAMPAIGN-...` or `- [ ] 🔴 R-SOAK-...` identifies missing or unproved work.
 
+## Camp board reference index
+
+[Separate frozen board specification](camp-board/FS.md) · [Approved interactive reference](camp-board/Camp-board-revised.html)
+
+These references bind the existing board IDs to their own contract. The camp board file governs each referenced outcome and its proof. The radio and campaign specifications below retain their original scope.
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-00-S001 claim=R-CAMP-BOARD-00 -->
+- [ ] 🔴 R-CAMP-BOARD-00 — Establish an observable comparison for every original action and independent entry.
+  - [Board section 0](camp-board/FS.md#0-establish-the-baseline) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-00-S001 claim=R-CAMP-BOARD-00 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-01-S001 claim=R-CAMP-BOARD-01 -->
+- [ ] 🔴 R-CAMP-BOARD-01 — Replace the direction tabs with one accessible camp selector and working native actions.
+  - [Board section 1](camp-board/FS.md#1-seven-tab-native-layout) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-01-S001 claim=R-CAMP-BOARD-01 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-02-S001 claim=R-CAMP-BOARD-02 -->
+- [ ] 🔴 R-CAMP-BOARD-02 — Preserve full identities, separate return eligibility and reversible visibility across saves.
+  - [Board section 2](camp-board/FS.md#2-listings-returns-and-visibility) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-02-S001 claim=R-CAMP-BOARD-02 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-03-S001 claim=R-CAMP-BOARD-03 -->
+- [ ] 🔴 R-CAMP-BOARD-03 — Show accurate attention, presence and progress without advancing the simulation.
+  - [Board section 3](camp-board/FS.md#3-overview) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-03-S001 claim=R-CAMP-BOARD-03 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-04-S001 claim=R-CAMP-BOARD-04 -->
+- [ ] 🔴 R-CAMP-BOARD-04 — Keep the right person selected through inspection, conversation, repeated offers and changes of post.
+  - [Board section 4](camp-board/FS.md#4-people-and-personal-actions) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-04-S001 claim=R-CAMP-BOARD-04 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-05-S001 claim=R-CAMP-BOARD-05 -->
+- [ ] 🔴 R-CAMP-BOARD-05 — Preserve the union of ordinary orders, stopping, movement and the full rules editor.
+  - [Board section 5](camp-board/FS.md#5-personal-orders-and-rules) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-05-S001 claim=R-CAMP-BOARD-05 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-06-S001 claim=R-CAMP-BOARD-06 -->
+- [ ] 🔴 R-CAMP-BOARD-06 — Edit the real job priorities across workers without changing AI scheduling.
+  - [Board section 6](camp-board/FS.md#6-recurring-duties) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-06-S001 claim=R-CAMP-BOARD-06 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-07-S001 claim=R-CAMP-BOARD-07 -->
+- [ ] 🔴 R-CAMP-BOARD-07 — Show genuine gaps and let the player repair them on the loaded map.
+  - [Board section 7](camp-board/FS.md#7-coverage-shifts-and-zone-manager) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-07-S001 claim=R-CAMP-BOARD-07 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-08-S001 claim=R-CAMP-BOARD-08 -->
+- [ ] 🔴 R-CAMP-BOARD-08 — Attribute a work problem to the right attempt and distinguish absence of evidence.
+  - [Board section 8](camp-board/FS.md#8-explain-actual-failures) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-08-S001 claim=R-CAMP-BOARD-08 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-09-S001 claim=R-CAMP-BOARD-09 -->
+- [ ] 🔴 R-CAMP-BOARD-09 — Keep all 17 mission paths playable, including choices made after departure.
+  - [Board section 9](camp-board/FS.md#9-missions) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-09-S001 claim=R-CAMP-BOARD-09 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-10-S001 claim=R-CAMP-BOARD-10 -->
+- [ ] 🔴 R-CAMP-BOARD-10 — Separate local blueprints from the four overmap projects and recover old work.
+  - [Board section 10](camp-board/FS.md#10-construction) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-10-S001 claim=R-CAMP-BOARD-10 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-11-S001 claim=R-CAMP-BOARD-11 -->
+- [ ] 🔴 R-CAMP-BOARD-11 — Search real supplies and manage food and locker policy without moving stock on inspection.
+  - [Board section 11](camp-board/FS.md#11-stores) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-11-S001 claim=R-CAMP-BOARD-11 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-12-S001 claim=R-CAMP-BOARD-12 -->
+- [ ] 🔴 R-CAMP-BOARD-12 — Keep the chosen provider, worker, batch and outcome attached to exactly one order through every entry.
+  - [Board section 12](camp-board/FS.md#12-one-crafting-request-lifecycle) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-12-S001 claim=R-CAMP-BOARD-12 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-13-S001 claim=R-CAMP-BOARD-13 -->
+- [ ] 🔴 R-CAMP-BOARD-13 — Bind every route to the intended camp, preserve local restrictions and settle consequential changes once.
+  - [Board section 13](camp-board/FS.md#13-administration-and-access) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-13-S001 claim=R-CAMP-BOARD-13 -->
+
+<!-- DE67:DFS-SLICE:BEGIN id=R-CAMP-BOARD-14-S001 claim=R-CAMP-BOARD-14 -->
+- [ ] 🔴 R-CAMP-BOARD-14 — Demonstrate the complete replacement in natural play and established automation across supported builds.
+  - [Board section 14](camp-board/FS.md#14-whole-route-comparison) in `.de67/camp-board/FS.md` governs this checkpoint. Read that section, the common functional contract and Acceptance and proof in that file before work. Compare the [approved sketch](camp-board/Camp-board-revised.html) with the native DEV behavior. Follow the section’s Try, Automated and Live checks.
+<!-- DE67:DFS-SLICE:END id=R-CAMP-BOARD-14-S001 claim=R-CAMP-BOARD-14 -->
+
 <!-- DE67:DFS-SLICE:BEGIN id=R-RADIO-NATIVE-JOURNEYS-S001 claim=R-RADIO-NATIVE-JOURNEYS -->
 ## Mac mini radio journeys
 
