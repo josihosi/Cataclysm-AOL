@@ -1,8 +1,15 @@
 # Current work ledger
 
-## First new assignment — Mac mini radio journeys
+## First new assignment — camp bulletin board
 
-- [ ] R-RADIO-NATIVE-JOURNEYS — Qualify and play the Windows Closed radio laboratory on the Mac before other new assignments. Existing workers, claims, resumptions and receipts retain their owners. [Active test contract](FS.md#mac-mini-radio-journeys) · [Archived feature contract](archive/FS-2026-12-02-76429518180-16f7988ac7e7.md) · [Original radio WEC](radio-play/WEC.md).
+- [ ] R-CAMP-BOARD — Josef prioritizes the redesigned camp board ahead of the radio journeys and subsequent new assignments. Phase 2 prepares a separate board contract in `camp-board/FS.md` from `camp-board/WEC.md`. Keep existing claims and receipts with their owners. [The existing FS](FS.md) continues to govern the other work. Keep both specifications separate.
+  - [Frozen board contract](camp-board/FS.md) · [Board brief](camp-board/WEC.md) · Mac dev `6e8d463ae862`. This queue entry covers `R-CAMP-BOARD-00` through `R-CAMP-BOARD-14`. All 15 are open.
+  - **Activation still required.** Native setup resolves only [the root FS](FS.md). Before board delivery, the native loader and acceptance projection must explicitly select `.de67/camp-board/FS.md` for this entry, show its 15 open IDs and preserve the root contract and its separate acceptance history. Queue order alone cannot activate it. Keep radio next for new work.
+  - Phase 2 context audit. Host and project instructions reached the phase owner and fresh probe coordinator. Nonce-only workers did not report instruction receipt. No reviewer ran. Existing project guidance, packed policy, test guidance and mutation queue retain their scopes. No board gameplay or playtest credit.
+
+## Next new assignment — Mac mini radio journeys
+
+- [ ] R-RADIO-NATIVE-JOURNEYS — Qualify and play the Windows Closed radio laboratory on the Mac after the camp board and before subsequent new assignments. Existing workers, claims, resumptions and receipts retain their owners. [Active test contract](FS.md#mac-mini-radio-journeys) · [Archived feature contract](archive/FS-2026-12-02-76429518180-16f7988ac7e7.md) · [Original radio WEC](radio-play/WEC.md).
   - DFS slices: `R-RADIO-NATIVE-JOURNEYS-S001`
   - Phase 2 preparation. Windows `764295181807670c4fbf5f924104b469c794a8a6` and mission loader fix `b93ab777036e` are on Mac dev. Mac integration `846643dc601a52cabeae0c2eb0dfcb99fd55fd09` fixes C++17 captures. The dirty merged native test binary (SHA-256 `96d66191ec05795642e9b0ff029c8a88bc0dbef4533a24d31ef61513659b4e42`, seed 12345) exited cleanly. The radio/floor/storm, remote bridge and loaded ramp run passed 1,425 assertions in 13 cases. The radio/floor/storm, river detour and frontier guard resume run passed 4,862 in 13, with overlapping cases. These controls supersede the reported startup obstruction at their tested scope. The original Bandit 005 rerun and receipts stay with that assignment.
   - Mac custody. The six overlapping paths retain their original staged/unstaged split. Recovery stash `7f02b82464df21e15b887ed959cae67d4e078f44` has the pre-sync working tree and its second parent holds the index. The Mac trace closes before the Windows diagnostic gate. Windows frontier bridge travel keeps its validated coarse edge. Other structural bridge handoffs keep Mac physical traversal. These local candidate edits stay with their existing owners.
@@ -135,15 +142,21 @@ workspace-setup/checkpoint results are recorded below. No Phase 3 or campaign la
   verify its receipt and the actual remote SHA after committing, without a second routine push.
   Git records the final checkpoint identity. No unresolved preparation blocker remains.
 
-### Unaccepted campaign obligations
+### Campaign obligations
 
-These are the eight frozen FS claims, with no task launch or inherited acceptance:
+The six checked entries retain their original scope. Their receipts match the pre-sync Mac ledger at `51ab0b3f8e1` and the bound acceptance records. Bandit economy and coverage/load remain open. No campaign receipt applies to the board.
 
-- [ ] R-CAMPAIGN-REPLAY — Independent setup/game seeds, resumable attempts and honest reached coverage.
-- [ ] R-CAMPAIGN-FAILURES — Detect, fresh-process replay and group the first broken invariant.
-- [ ] R-CAMPAIGN-HUMAN-TRAVEL — Split crossings, native local execution, return and the next decision.
+- [x] R-CAMPAIGN-REPLAY — Independent setup/game seeds, resumable attempts and honest reached coverage.
+  - Durable acceptance: #1 via `R-CAMPAIGN-REPLAY-proof-reconciliation-002`; SQLite evidence is authoritative.
+- [x] R-CAMPAIGN-FAILURES — Detect, fresh-process replay and group the first broken invariant.
+  - Durable acceptance: #1 via `R-CAMPAIGN-FAILURES-proof-reconciliation-005`; SQLite evidence is authoritative.
+- [x] R-CAMPAIGN-HUMAN-TRAVEL — Split crossings, native local execution, return and the next decision.
+  - Durable acceptance: #1 via `R-CAMPAIGN-HUMAN-TRAVEL-connected-roster-journey-007`; SQLite evidence is authoritative.
 - [ ] R-CAMPAIGN-BANDIT-ECONOMY — Finite resources, physical payment custody and once-only home credit.
-- [ ] R-CAMPAIGN-CANNIBAL-ECONOMY — Supply pressure, member availability and provisional/final returns.
-- [ ] R-CAMPAIGN-MIGO-RESPONSE — Real perception, resident identity and individual retreat across handoffs.
-- [ ] R-CAMPAIGN-MIGO-ECONOMY — Population and matched loaded, active-unloaded and frozen brood time.
+- [x] R-CAMPAIGN-CANNIBAL-ECONOMY — Supply pressure, member availability and provisional/final returns.
+  - Durable acceptance: #1 via `R-CAMPAIGN-CANNIBAL-ECONOMY-connected-scavenge-transit-021`; SQLite evidence is authoritative.
+- [x] R-CAMPAIGN-MIGO-RESPONSE — Real perception, resident identity and individual retreat across handoffs.
+  - Durable acceptance: #1 via `R-CAMPAIGN-MIGO-RESPONSE-proof-reconciliation-005`; SQLite evidence is authoritative.
+- [x] R-CAMPAIGN-MIGO-ECONOMY — Population and matched loaded, active-unloaded and frozen brood time.
+  - Durable acceptance: #1 via `R-CAMPAIGN-MIGO-ECONOMY-claim-reconciliation-010`; SQLite evidence is authoritative.
 - [ ] R-CAMPAIGN-COVERAGE-LOAD — Measured pilot, connected expansion, long cycles and genuine mixed work.
