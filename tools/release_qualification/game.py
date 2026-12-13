@@ -116,10 +116,11 @@ class Player:
             require(self.process.child.poll() is None, "game exited before input")
             time.sleep(.15)
 
-    def act(self, action, confirm=False, exiting=False):
+    def act(self, action, confirm=False, exiting=False, *, stable_id=None):
         frame = self.frame
         choices = [v for v in frame["valid_actions"] if v["id"] == action and v["enabled"]
-                   and (not confirm or v["label"] == "YES")]
+                   and (not confirm or v["label"] == "YES")
+                   and (stable_id is None or v.get("stable_id") == stable_id)]
         require(len(choices) == 1, f"{frame['kind']} did not advertise {action}")
         req = {key: frame[key] for key in ("run_id", "surface_id", "frame_id")}
         req.update(action_id=action, request_id=uuid.uuid4().hex)
@@ -131,6 +132,17 @@ class Player:
         self.advance(req, exiting)
         self.durations.append(round(time.monotonic() - start, 3))
         return req["request_id"]
+
+    def wait_minute(self):
+        self.act("world.wait")
+        # A character with an alarm clock first chooses between waiting
+        # and setting an alarm. Only select the exact native wait binding.
+        actions = self.frame["valid_actions"]
+        if any(a["id"] == "menu.choose" and a.get("stable_id") == "wait-mode:wait-a-while" for a in actions):
+            self.act("menu.choose", stable_id="wait-mode:wait-a-while")
+        elif any(a["id"] == "wait.duration_menu" for a in actions):
+            self.act("wait.duration_menu")
+        self.act("wait.1m")
 
     def yes(self, text, exiting=False):
         require(self.frame["kind"] == "prompt" and text in self.frame["payload"]["text"],
@@ -194,10 +206,7 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
         require(player.frame["game_turn"] > turn, "ordinary turns did not advance")
         if not reload_only:
             waited = player.frame["game_turn"]
-            player.act("world.wait")
-            if any(a["id"] == "wait.duration_menu" for a in player.frame["valid_actions"]):
-                player.act("wait.duration_menu")
-            player.act("wait.1m")
+            player.wait_minute()
             require(player.frame["kind"] == "world" and player.frame["game_turn"] >= waited + 60,
                     "timed wait interrupted or short")
         result["played_turns"] = player.frame["game_turn"] - turn

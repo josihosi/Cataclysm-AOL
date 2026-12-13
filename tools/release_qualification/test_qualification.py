@@ -113,6 +113,37 @@ with open('../spill', 'rb+') as f:
             with self.assertRaises(ValueError):
                 game.verify_reload(saved, {**frame, **override})
 
+    def test_alarm_clock_path(self):
+        def frame(number, actions):
+            return dict(frame_id=str(number), surface_id="wait", run_id="qa", kind="menu",
+                        valid_actions=[dict(id=k, stable_id=s, enabled=True) for k, s in actions])
+
+        alarm = ("menu.choose", "wait-mode:set-alarm")
+        wait = ("menu.choose", "wait-mode:wait-a-while")
+        for offered in ([], [alarm, wait], [alarm], [wait, wait]):
+            with self.subTest(offered=offered), tempfile.TemporaryDirectory() as d:
+                request = Path(d)/"request"
+                player = game.Player(None, request, None, "qa")
+                player.frame = frame(0, [("world.wait", "")])
+                menus = [frame(2, [("wait.1m", "")]), frame(3, [])]
+                if offered:
+                    menus.insert(0, frame(1, offered))
+
+                def advance(*_):
+                    player.frame = menus.pop(0)
+                player.advance = advance
+                if offered and offered.count(wait) != 1:
+                    with self.assertRaises(ValueError):
+                        player.wait_minute()
+                    self.assertEqual(len(request.read_text().splitlines()), 1)
+                    continue
+                player.wait_minute()
+                rows = [json.loads(line) for line in request.read_text().splitlines()]
+                self.assertEqual([r["action_id"] for r in rows],
+                                 ["world.wait"] + (["menu.choose"] if offered else []) + ["wait.1m"])
+                if offered:
+                    self.assertEqual(rows[1]["stable_id"], wait[1])
+
     def test_exact_selectors(self):
         with tempfile.TemporaryDirectory() as d:
             xml = Path(d)/"result"
@@ -167,7 +198,7 @@ class Verdict(unittest.TestCase):
                 v = report.REFERENCE if side == "stable" else data
                 version = {"build type": system, "build number": v["build"], "commit sha": v["commit"],
                            "target branch": "master"}
-                data["checks"][side] = dict(version=version, binary="f"*64, setup=sample(), cache_growth=1, trials=[
+                data["checks"][side] = dict(version=version, binary="f"*64, setup=sample(), trust=[], cache_growth=1, trials=[
                     dict(id=uuid.uuid4().hex, binary="f"*64, status="pass", seed=67, initial="c"*64,
                          play=phase(1, 63), reload=phase(64, 1)) for _ in range(2)])
             write_json(self.root/("qa-"+system)/(system+".json"), data)
@@ -256,6 +287,27 @@ class Verdict(unittest.TestCase):
         del data["checks"]["candidate"]["setup"]
         write_json(path, data)
         self.evaluate("Incomplete")
+
+    def test_mac_trust_is_visible_and_compared(self):
+        path = self.root/"qa-macos/macos.json"
+        data = report.read(path)
+        data["checks"]["candidate"]["trust"] = ["no ticket"]
+        write_json(path, data)
+        self.evaluate("Hold")
+        data["checks"]["stable"]["trust"] = ["no ticket"]
+        write_json(path, data)
+        self.assertIn("no ticket", report.markdown(self.evaluate("Ship")))
+
+    def test_shared_package_failure_is_incomplete(self):
+        path = self.root/"qa-macos/macos.json"
+        data = report.read(path)
+        for side in report.SIDES:
+            data["checks"][side]["trials"][0].update(status="failed", error="missing wait action")
+        data["status"] = "failed"
+        write_json(path, data)
+        result = self.evaluate("Incomplete")
+        self.assertFalse(result["regressions"])
+        self.assertIn("also on stable", str(result["missing"]))
 
     def test_writes_regression(self):
         path = self.root/"qa-linux/linux.json"

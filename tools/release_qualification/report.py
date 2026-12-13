@@ -128,9 +128,15 @@ def package(root, system, report):
     if data.get("error"):
         raise ValueError(data["error"])
     require(data["mode"] == "full" and data["inventory_unchanged"] is True, "incomplete host checks")
+    if system == "macos":
+        before, after = (data["checks"][side]["trust"] for side in SIDES)
+        require(isinstance(before, list) and isinstance(after, list), "missing macOS trust diagnostics")
+        report["macos_trust"] = dict(stable=before, candidate=after)
+        report["regressions"].extend("macOS " + item for item in after if item not in before)
     starts = set()
     trials = set()
     stats = {}
+    stable_errors = set()
     for side in SIDES:
         batch = data["checks"][side]
         expected = REFERENCE if side == "stable" else report
@@ -143,8 +149,15 @@ def package(root, system, report):
         samples = []
         for i, t in enumerate(batch["trials"]):
             if t["status"] != "pass":
-                message = f"{system} {side} run {i+1} {t.get('error', '')}"
-                report["missing" if side == "stable" else "regressions"].append(message)
+                error = t.get("error", "")
+                message = f"{system} {side} run {i+1} {error}"
+                if side == "stable":
+                    stable_errors.add(error)
+                    report["missing"].append(message)
+                elif error in stable_errors:
+                    report["missing"].append(message + " (also on stable)")
+                else:
+                    report["regressions"].append(message)
                 continue
             require(re.fullmatch("[0-9a-f]{32}", t["id"]) and t["id"] not in trials,
                     "missing or duplicate trial")
@@ -215,6 +228,9 @@ def markdown(r):
                 old, new = (statistics.median(sides[s][key]) for s in SIDES)
                 changes.append(f"{(new-old)/unit:+.2f}")
             lines.append("| " + " | ".join([system] + changes) + " |")
+    if r.get("macos_trust", {}).get("candidate"):
+        notes = r["macos_trust"]["candidate"]
+        lines.append("\n**macOS distribution limitations** — " + ". ".join(notes) + ".")
     for key, title in (("regressions", "New failures"), ("known", "Also on stable"),
                        ("resolved", "Stable failures now passing"), ("missing", "Incomplete checks")):
         values = r[key]
