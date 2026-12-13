@@ -4,6 +4,7 @@
 
 - [ ] R-CAMP-BOARD — Josef prioritizes the redesigned camp board ahead of the radio journeys and subsequent new assignments. Phase 2 prepares a separate board contract in `camp-board/FS.md` from `camp-board/WEC.md`. Keep existing claims and receipts with their owners. [The existing FS](FS.md) continues to govern the other work. Keep both specifications separate.
   - [Frozen board contract](camp-board/FS.md) · [Board brief](camp-board/WEC.md) · Mac dev `6e8d463ae862`. This queue entry covers `R-CAMP-BOARD-00` through `R-CAMP-BOARD-14`. All 15 are open.
+  - [Approved interactive board](camp-board/Camp-board-revised.html) · Open locally to compare layout and interactions. Check native behavior against the baseline in sections 0 and 14 of the board contract.
   - **Activation still required.** Native setup resolves only [the root FS](FS.md). Before board delivery, the native loader and acceptance projection must explicitly select `.de67/camp-board/FS.md` for this entry, show its 15 open IDs and preserve the root contract and its separate acceptance history. Queue order alone cannot activate it. Keep radio next for new work.
   - Phase 2 context audit. Host and project instructions reached the phase owner and fresh probe coordinator. Nonce-only workers did not report instruction receipt. No reviewer ran. Existing project guidance, packed policy, test guidance and mutation queue retain their scopes. No board gameplay or playtest credit.
 

@@ -10,6 +10,12 @@ This is the separate camp bulletin board contract. The linked WEC and Josef gove
 
 `[x]` means demonstrated on the production route. Each open red ID identifies missing, wrong or unproved behavior. The numbers follow the playable checkpoints in the WEC. All are open. Reading the source establishes the comparison points below, without claiming gameplay verification.
 
+## Approved interactive reference
+
+[Open the revised camp board](Camp-board-revised.html) in a browser from this checkout. Use it when building and reviewing each section. Compare the seven tabs, the compact Needs attention list beside the ASCII camp, how People keeps the same recipient for repeated offers, and how Duties lets you edit a person or a duty from the grid.
+
+**Preserve every existing action.** If the sketch omits a valid choice or simplifies a consequence, retain the native behavior and give the choice a home in the new layout. Follow sections 0 and 14 to compare all 32 action kinds and their variants against DEV, including prior saves, disabled choices, cancellation, costs, returns and failures. The sample people, map, recipes, timers, scripted replies, Test setup and Reset controls are for trying the sketch only.
+
 ## Functional contract
 
 Return to camp → see a specific return, a pending order, two builders and a missing Fishing Spot → receive the right goods once, decide the order, fix the zone, change priorities, offer items repeatedly and bring someone along → let ordinary turns show the consequences.

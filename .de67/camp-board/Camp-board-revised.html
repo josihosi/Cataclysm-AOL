@@ -1,0 +1,2096 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>Cedar Mill | Camp bulletin board</title>
+<style>
+:root{color-scheme:dark;--bg:#060b14;--bg2:#091323;--panel:#0a1422;--hi:#122742;--edge:#375369;--line:#25394f;--fg:#c5d5e0;--muted:#89a1b5;--cyan:#67e1eb;--yellow:#ffd47c;--green:#99df95;--red:#ff917e;--pink:#e6acfa;--white:#f0f7ff;--blue:#85b2ff;--mono:Consolas,'Lucida Console','SFMono-Regular',Menlo,'Liberation Mono',monospace;--sz:clamp(14px,1.13vw,17px)}
+*{box-sizing:border-box;scrollbar-color:#3a5771 #070d18;scrollbar-width:thin}html,body{margin:0;background:#03070d;color:var(--fg);font:var(--sz)/1.44 var(--mono);font-variant-numeric:tabular-nums}body{min-height:100vh;background:linear-gradient(180deg,#071222 0,#03070d 45%);padding:clamp(6px,1.25vw,22px) 1.5vw 6px}
+button,input,select,textarea{font:inherit;background:#0a1626;color:var(--white);border:1px solid var(--edge);border-radius:0;padding:5px 9px;min-width:0;line-height:1.35;max-width:100%}button{cursor:pointer;color:var(--cyan);background:#102438;border-color:#264860;transition:background .08s,color .08s}button:enabled:hover,button:focus-visible,button.cursor{background:#96e6ec!important;color:#04111c!important;border-color:#96e6ec!important;outline:0}
+button:enabled:hover *,button:focus-visible *,button.cursor *{color:inherit!important}button:disabled{color:#6e8292;background:#101926;border-color:#243448;cursor:default}
+button.primary,.btn.primary{background:#174049;color:#97fff5;border-color:#418285;font-weight:700}button.warn{color:var(--yellow);background:#2c2319;border-color:#755636}button.danger{color:var(--red);background:#29191d;border-color:#764239}button.flat{background:transparent;color:var(--cyan);border-color:transparent;padding-inline:4px}button.small,.small button{font-size:.92em;padding:3px 7px}input:focus,select:focus,textarea:focus{outline:2px solid var(--yellow);outline-offset:1px}input[type=number]{color:var(--yellow);width:6ch;min-width:4ch;padding:3px 2px 3px 5px}input[type=checkbox],input[type=radio]{accent-color:#79dcd3}input[type=range]{accent-color:var(--cyan)}a{color:var(--cyan)}
+b,strong,.white,h1,h2,h3,h4{color:var(--white)}.muted,small{color:var(--muted)}.red{color:var(--red)}.green{color:var(--green)}.yellow,.gold{color:var(--yellow)}.cyan{color:var(--cyan)}.pink{color:var(--pink)}.blue{color:var(--blue)}.small,small{font-size:.9em}.right{text-align:right}.end{margin-left:auto;text-align:right}.center{text-align:center}.dim{opacity:.72}.stack{display:flex;flex-direction:column;gap:10px;min-width:0}.row,.acts,.across{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}.across{justify-content:space-between}.acts{gap:6px;margin-block:10px 0}.acts:first-child{margin-top:0}.row>*{min-width:0}.split{display:grid;grid-template-columns:minmax(0,55fr) minmax(0,45fr);gap:14px;align-items:start}.split>*{min-width:0}.wide{width:100%}.mono,pre,code,kbd{font-family:var(--mono)}pre{line-height:1.18;margin:5px 0;max-width:100%;overflow:auto}p{margin:6px 0 12px}p:last-child{margin-bottom:0}h1,h2,h3,h4{font-size:1.03em;line-height:1.3;margin:10px 0}hr{border:none;border-top:1px dashed var(--edge);margin:10px 0}kbd{color:var(--yellow);font-weight:bold;white-space:nowrap}strong{font-weight:bold}
+#screen{max-width:1320px;margin:auto;background:var(--bg);border:1px solid #47617a;box-shadow:0 12px 45px #0007;min-height:min(810px,calc(100vh - 57px));display:flex;flex-direction:column;position:relative}
+#mast{display:flex;gap:15px;align-items:center;justify-content:space-between;background:#0b1524;padding:12px 17px;border-bottom:1px solid var(--line);font-size:.95em}.brand{display:flex;align-items:center;gap:13px;font-weight:bold}.brand .glyph{color:var(--yellow);font-size:1.16em}.identity{color:var(--white);font-size:1.26em;font-weight:700;letter-spacing:.045em;line-height:1.2}.subhead{color:var(--muted);font-size:.82em;letter-spacing:.14em}.clock{display:flex;align-items:center;gap:13px;font-weight:600;flex-wrap:wrap;justify-content:flex-end}.clock button{padding:4px 8px}
+#navigation{display:flex;background:#0d192a;border-bottom:1px solid var(--edge);position:sticky;top:0;z-index:5}
+#navigation button{flex:auto;border:none;border-right:1px solid var(--line);background:transparent;color:#bfd0de;padding:11px 6px;white-space:nowrap;font-size:.96em;text-align:center}#navigation button:last-child{border-right:none}#navigation button.sel{background:#82d8dd;color:#06131d;font-weight:bold}#navigation button.sel kbd{color:#124056}
+#stage{padding:14px 17px 18px;flex:1;min-width:0;overflow-wrap:anywhere}#foot{border-top:1px solid var(--edge);background:#0b1524;padding:8px 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;font-size:.9em}.msg{display:flex;align-items:center;gap:8px;min-width:0}.msgtext{max-width:82ch;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}#keys{max-width:1320px;margin:6px auto 0;color:var(--muted);display:flex;gap:8px 21px;align-items:center;flex-wrap:wrap;font-size:.82em}#keys .flat{padding:2px 3px;color:var(--muted)}
+fieldset.box{margin:0 0 11px;padding:12px 14px 14px;min-width:0;width:100%;border:1px solid var(--edge);background:var(--panel)}.stack>fieldset.box{margin:0}fieldset.box:last-child{margin-bottom:0}fieldset.box>legend{color:var(--cyan);font-weight:bold;padding:0 8px;text-transform:uppercase;letter-spacing:.07em;font-size:.93em;line-height:1.25;max-width:100%}
+.line{display:flex;align-items:baseline;justify-content:space-between;gap:7px;padding:4px 0;border-bottom:1px dotted #253b4d}.line:last-child{border:0}.line>:last-child{text-align:right;min-width:0}.line>:first-child{color:#9eafbf}.scrolltable{overflow:auto;max-width:100%;width:100%}table{border-collapse:collapse;font-size:.96em;width:100%;text-align:left}th,td{padding:7px 8px;border-bottom:1px solid #1b2f41;text-align:left;vertical-align:middle}thead{color:#92abba;background:#101e31}th{font-size:.9em;color:#9eb4c9;font-weight:500;letter-spacing:.035em;text-transform:uppercase}tbody tr:last-child>td{border-bottom:0}tbody tr:hover{background:#12243a}tr:nth-child(even){background:#0c1929}td:first-child{color:var(--white)}td button{padding:3px 8px}table .acts{margin:0}
+.status{font-size:.94em;letter-spacing:.03em;line-height:1.3;margin:1px 0 9px}.summary{display:grid;grid-template-columns:repeat(4,1fr);margin:2px 0 12px;border:1px solid var(--edge);background:var(--bg2)}.summary button{display:grid;text-align:left;background:transparent;border:0;border-right:1px solid var(--edge);padding:10px 15px;gap:3px}.summary button:last-child{border-right:0}.sumN{font-size:1.21em;font-weight:bold;color:var(--white)}.sumK{font-weight:500;font-size:.88em;color:var(--muted);letter-spacing:.035em}.sup{font-size:.8em;font-weight:400}.dash{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px;align-items:stretch}.dash>.box{margin:0}.notice{display:grid;gap:2px;width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;padding:9px 5px;text-align:left;grid-template-columns:3ch minmax(0,1fr) 2ch;align-items:center}.notice:last-child{border-bottom:0}.notice .detail{display:block;color:#9eb1c6;font-size:.9em;margin-top:3px}.notice .sign{font-size:1.2em;align-self:start;font-weight:bold}.notice .arrow{color:#72c6cd;text-align:right}.notice strong{font-weight:650}.art{white-space:pre;line-height:1.12;overflow:hidden;margin:5px auto 11px;font-size:clamp(12px,1.02vw,17px);text-align:center;user-select:none}.statline{display:flex;justify-content:space-between;gap:10px}.statline strong{white-space:nowrap}
+#layer{background:#02060cc9;position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:2.5vh 3vw}#layer[hidden],[hidden]{display:none!important}
+#pop{background:#0a1422;width:min(760px,94vw);max-height:95vh;overflow:auto;border:1px solid #75c4d2;box-shadow:0 0 0 4px #07111c,0 0 0 5px #365569,0 12px 50px #0009;overflow-wrap:anywhere;overscroll-behavior:contain}
+#pop>header{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:8px 15px;color:var(--yellow);background:#102239;font-weight:bold;letter-spacing:.045em;border-bottom:1px solid var(--edge);position:sticky;top:0;z-index:2}#content{padding:16px 18px 19px}#pop button.close{font-size:.88em;color:#b6cadd;padding:3px 6px}#content .split{gap:9px}#toast{position:fixed;z-index:50;bottom:25px;left:50%;transform:translateX(-50%);background:#102c32;border:1px solid #55aba9;padding:9px 19px;max-width:94%;width:max-content;color:#ccf7e2;pointer-events:none;box-shadow:0 4px 20px #0009}body.dialog{overflow:hidden}.run td:last-child{text-align:right}
+@media(min-width:1051px) and (max-height:850px){body{padding:7px 1vw 5px}#stage{padding:11px 15px}#mast{padding-block:9px}.art{font-size:13px}.notice{padding:6px 4px}.summary button{padding-block:7px}fieldset.box{padding:10px 12px}#navigation button{padding-block:9px}}
+@media(max-width:1050px){#navigation{display:grid;grid-template-columns:repeat(4,1fr)}#navigation button{padding:7px 4px;border-bottom:1px solid var(--line)}#navigation button:nth-child(5){grid-column:span 2}.dash{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.art{font-size:1.15vw}#stage{padding:12px}.split{gap:10px}fieldset.box{padding:10px}.summary button{padding:9px}.sumN{font-size:1.1em}}
+@media(max-width:790px){body{padding:0}#screen{border-left:0;border-right:0}.dash,.split{grid-template-columns:1fr;gap:11px}.art{font-size:clamp(11px,2.1vw,15px)}#mast{gap:8px;padding:10px}.brand{gap:7px}.clock{gap:7px}.clock .sky{display:none}.summary{grid-template-columns:1fr 1fr}.summary button{border-bottom:1px solid var(--line)}#foot{padding:5px 10px}.summary button:nth-child(even){border-right:0}#keys{padding:5px 9px 10px}.run .time{display:none}}
+@media(max-width:570px){:root{--sz:13px}#mast{flex-wrap:wrap}.clock{justify-content:space-between;width:100%}.glyph,.subhead{display:none}#navigation{grid-template-columns:repeat(3,1fr);position:relative}#navigation button{padding:7px 0;font-size:12px}#navigation button:nth-child(5){grid-column:auto}#navigation button:last-child{grid-column:span 3}#stage{padding:8px}#foot{flex-wrap:wrap}#foot .msg{max-width:100%}#keys{gap:6px 12px}.summary button{padding:8px}.art{font-size:clamp(8px,2.15vw,12px)}#content{padding:10px}th,td{padding:5px 4px}button{padding:6px 7px}fieldset.box{padding:9px}.scrolltable table{min-width:380px}.scrolltable table.run{min-width:0}.run th,.run td{font-size:12px}.run button{padding:5px}.notice{padding:9px 0}#pop>header{padding:7px 10px}.identity{letter-spacing:.02em}}
+.crewGrid .crewNum.empty:not(:focus){color:#7b91a6;background:#0a1422;border-color:#26394e}
+.crewGrid .crewNum:not(.empty){color:#ffda82;font-weight:bold;background:#192739}
+.crewGrid td:first-child,.crewGrid th:first-child{position:sticky;left:0;background:#0a1626;z-index:1}
+.crewGrid td .coverage{padding-inline:1px}
+.run td:last-child,.run th:last-child{text-align:right}.run td:last-child .acts{justify-content:flex-end}
+.run td:nth-child(3){white-space:nowrap}.run td:nth-child(4){width:21ch}
+.dash .art{margin-top:auto;margin-bottom:auto}
+.dash .box:last-child{display:flex;flex-direction:column;justify-content:space-evenly}
+.dash .box:last-child .across{margin-top:7px}
+button,input,select{scroll-margin-block:72px}
+.quickUse:before{content:var(--useKey,"[U] ");color:var(--yellow)}.quickUse:hover:before,.quickUse:focus-visible:before{color:inherit}
+.cmPager{margin-top:5px;border-top:1px solid var(--line)}.cmPager[hidden]{display:none}
+@media(max-width:790px){.cmPager{display:none}}
+#mast .brand{min-width:0}#mast .identity{overflow-wrap:anywhere}
+@media(max-width:570px){.run td:nth-child(4){width:9ch}.run td:nth-child(3){white-space:normal}.run td:first-child button{padding-inline:0}.run{table-layout:fixed}.run th:first-child{width:7ch}.run th:nth-child(3){width:7ch}.run th:last-child{width:10ch}#foot button{white-space:nowrap}.crewGrid th,.crewGrid td{font-size:12px}.dash .art{font-size:clamp(8px,2.85vw,13px)}}
+
+:root{--accent:#69d5db}
+button.primary:disabled,button.flat:disabled,button.warn:disabled,button.danger:disabled{background:#0d1724;color:#75899b;border-color:#26394b;font-weight:400}
+#screen{max-width:1220px;min-height:min(738px,calc(100vh - 65px))}
+#mast{padding-block:13px}.boardName{font-weight:bold;font-size:.92em;letter-spacing:.14em;color:#9eb4c9}
+#stage{padding:18px 22px 22px}
+#navigation button{padding-block:11px}
+#keys{max-width:1220px;font-size:.85em;gap:12px}
+#keys .end{color:#7b94a9;font-size:.92em;letter-spacing:.1em}
+.hints{display:flex;flex-wrap:wrap;gap:6px 24px;color:var(--muted)}
+#foot{font-size:.87em;padding-block:6px}
+.homegrid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);align-items:stretch;gap:14px}
+.homegrid>.box{margin:0;padding:10px 16px}
+.campArt{display:grid;place-items:center;min-width:0}
+.campArt .art{font-size:clamp(10px,1.16vw,16px);line-height:1.16;letter-spacing:.015em;margin:8px 0}
+.notice{padding:16px 3px;grid-template-columns:2.6ch minmax(14ch,.82fr) minmax(0,1.3fr) 1.4ch;align-items:center}
+.notice .detail{font-size:.95em;color:#aac0d1;margin:0}
+.notice .what{color:var(--white);font-weight:bold}
+.notice .sign{align-self:center}
+.totals{display:grid;grid-template-columns:repeat(4,1fr);margin:18px 0 15px;border-block:1px solid var(--line);background:#091320}
+.metric{color:#97afc4;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 15px;border-right:1px solid var(--line)}
+.metric:last-child{border:0}.metric span:last-child{font-weight:bold}
+.adminPane{max-width:780px;margin:0 auto}
+.adminPane .box{margin-bottom:20px;padding:15px 20px 19px}
+.dutyTop{margin-bottom:7px}.crewGrid th:last-child,.crewGrid td:last-child{min-width:14ch;white-space:normal;font-size:.9em}
+.crewGrid .coverage{min-width:9ch;text-align:left}.crewGrid .coverage .muted{color:#9db1c4}
+.cause{padding:3px 0 13px}.line+table,.acts+.scrolltable,.scrolltable+fieldset,.line+fieldset{margin-top:12px}
+#content .scrolltable{margin-bottom:10px}
+.zTitle{font-weight:bold;margin:0 0 12px;color:var(--cyan)}
+.zoneShell{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);gap:20px}.zoneShell>div{min-width:0}
+#zmap{display:grid;grid-template-columns:repeat(31,1fr);font-size:clamp(12px,1.65vw,18px);font-weight:600;line-height:1;padding:8px;background:#03070d;border:1px solid var(--edge);text-align:center;user-select:none;touch-action:manipulation;cursor:crosshair}
+#zmap:focus{outline:1px solid var(--cyan)}
+#zmap span{display:block;min-width:0;padding-block:2px}
+#zmap .marked{background:#1b5261;color:#c0f9ff}
+#zmap .zfocus{background:var(--yellow);color:#152136;outline:1px solid var(--yellow);z-index:1}
+#ztile{color:var(--muted);margin:9px 0 0}.legendKey{display:grid;grid-template-columns:1fr 1fr;gap:3px;color:var(--muted);padding-block:8px;border-block:1px solid var(--line);font-size:.9em}
+@media(min-width:1051px) and (max-height:850px){#stage{padding:13px 17px}.notice{padding-block:14px}#navigation button{padding-block:9px}#mast{padding-block:10px}.totals{margin-block:14px}.metric{padding-block:11px}}
+@media(max-width:1050px){#stage{padding:12px}.homegrid{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}.metric{padding:9px}.notice{padding-block:9px;grid-template-columns:2ch minmax(0,1fr) 2ch}.notice .detail{grid-column:2}.notice .arrow{grid-column:3;grid-row:1/3}.notice .sign{grid-column:1;grid-row:1/3}.campArt .art{font-size:1.27vw}#navigation button{padding-block:7px}}
+@media(max-width:790px){.homegrid{grid-template-columns:1fr}.campArt .art{font-size:clamp(10px,2.65vw,14px)}.totals{grid-template-columns:1fr 1fr;margin-block:10px}.metric:nth-child(even){border:0}#foot{gap:4px}#keys{padding:0 9px}.hints{gap:4px 12px}.zoneShell{grid-template-columns:1fr;gap:8px}#zmap{width:100%;max-width:460px;margin:auto;font-size:clamp(12px,3.8vw,18px)}#zmap span{padding-block:1px}.legendKey{grid-template-columns:repeat(4,1fr);font-size:.78em}.zoneShell .stack{gap:4px}.boardName{font-size:.8em}#mast{flex-wrap:nowrap}}
+@media(max-width:500px){#stage{padding:9px}.homegrid{gap:4px}.homegrid>.box{padding:7px 10px}.hints{font-size:11px}.notice{padding-block:8px}.boardName{letter-spacing:.04em}.crewGrid th:last-child,.crewGrid td:last-child{min-width:18ch}#keys{padding-bottom:6px}.totals{font-size:12px}.metric{padding:8px 6px;gap:6px}.adminPane .box{padding:11px}.legendKey{grid-template-columns:repeat(3,1fr)}#zmap{padding:6px}}
+
+#zmap .otherZone{background:#242d44}
+.pending{max-height:335px;overflow:auto;scrollbar-gutter:stable}
+.bind{max-width:6ch;text-align:center}
+#lnq{margin:12px 0 6px}
+#lnrows{max-height:52vh;overflow:auto}
+#lnrows td:last-child{text-align:right}
+#lnrows .scrolltable{overflow:visible}
+#lnrows thead{position:sticky;top:0;z-index:2}
+#lnrows td{padding:4px 8px}
+#pop .across>.acts{margin-top:0}
+#pop table .acts{margin:0}
+#pop .zTitle{margin-block:0 12px}
+#pop .flat.yellow{color:var(--yellow)}
+#pop .stack, #stage .stack{max-width:100%}
+#pop #content>fieldset+fieldset,#content>.line+.box,#content>.acts+.box,#stage>.acts+.box,#stage>.acts+.split,#stage>.acts+style+.split,#stage>.acts+style+.box{margin-top:12px}
+#stage fieldset .scrolltable{scrollbar-gutter:auto}
+#stage .run .acts{gap:4px}
+#foot{flex-wrap:wrap}
+#keys{padding-bottom:7px}
+#foot button{font-size:.96em}
+#foot button.flat{padding-block:3px}
+#stage .crewGrid{font-variant-numeric:tabular-nums}
+#stage .crewGrid tr:focus-within{background:#122d41}
+#stage .crewGrid input{appearance:textfield;-moz-appearance:textfield;text-align:center}
+#stage .crewGrid input::-webkit-outer-spin-button,#stage .crewGrid input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+#stage .cmrows th,#stage .cmrows td{white-space:normal}
+#stage .cmrows td button{font-size:1em}
+#stage .cmrows td:first-child{width:53%}
+#stage .cmrows td:last-child{white-space:nowrap}
+#stage .line>span:first-child{flex-shrink:0;max-width:55%}
+#content .row input{max-width:100%}
+#content .row label{min-width:0}
+#stage .pending>.notice:first-child{border-top:0}
+#stage .pending>.notice:only-child{padding-block:14px}
+@media(min-width:1051px){#stage .pending .notice{grid-template-columns:1.75ch minmax(15ch,.9fr) minmax(0,1.3fr) 1.25ch;gap:8px}#stage .pending .notice .detail{font-size:.91em}}
+@media(max-width:570px){#foot .hints{gap:8px 14px}#foot{padding:7px 10px}#foot>.row{width:100%;justify-content:space-between}
+ #stage .scrolltable table:not(.crewGrid):not(.run),#content .scrolltable table:not(.crewGrid):not(.run){min-width:0}
+ #stage td,#content td{overflow-wrap:normal;word-break:normal}#stage .cmrows td:first-child{width:48%}
+ #pop{max-height:94dvh}#layer{padding:1.5vh 2vw}
+ .pending{max-height:300px}#screen #stage .pending .notice{gap:2px 6px}
+ #keys{gap:8px} #keys .end{margin-left:6px;margin-right:auto}
+ #navigation button{font-size:12px}
+}
+
+.storeList>.scrolltable{max-height:clamp(280px,100vh - 337px,570px);scroll-padding-top:3em;overscroll-behavior:contain}
+.storeList thead{position:sticky;top:0;z-index:1}
+.storeList td{padding-block:3px}
+.storeList td button{text-align:left}
+.storeList td:nth-child(5){max-width:29ch}
+.cmrows button.unavailable{color:var(--muted)}
+.storeList input[type="search"]{font-size:.94em}
+.storeList input{margin-bottom:8px}
+.scrolltable:focus-visible{outline:1px solid var(--cyan)}
+.cmchart button:focus-visible{outline:2px solid var(--yellow);z-index:3}
+details>summary{cursor:pointer;color:var(--cyan);padding-block:5px}
+details>summary:focus-visible{outline:1px solid var(--yellow)}
+#pop:has(.cmchart){width:min(835px,94vw)}
+#pop .cmchart button{min-height:1.55em}
+#pop .cmchart button:not(:disabled){background:#0b1a2c}
+#pop .cmchart .primary{color:#061626!important;background:var(--cyan)!important}
+.cmchart .routeMark{color:var(--yellow)!important}
+#navigation button:disabled{color:#6b8190!important}
+@media(min-width:791px){#stage .cmrows .scrolltable{max-height:clamp(230px,100vh - 360px,560px)}}
+@media(max-width:570px){#stage .storeList table{font-size:11px}#stage .storeList tr td,#stage .storeList tr th{padding:5px 3px}#stage .storeList td:last-child{overflow-wrap:anywhere}#navigation{position:sticky}}
+</style></head>
+<body>
+<div id="screen">
+<header id="mast"></header><nav id="navigation" aria-label="Camp board"></nav>
+<main id="stage"></main><footer id="foot"></footer></div>
+<div id="keys"></div>
+<div id="layer" hidden><div id="pop" role="dialog" aria-modal="true" aria-labelledby="popname" tabindex="-1"><header><span id="popname"></span><button class="flat close" onclick="closeModal()">[Esc] Close</button></header><div id="content"></div></div></div>
+<div id="toast" role="status" hidden></div>
+<script>
+'use strict';
+
+var S, current='overview', detail='', tickID=0, returnFocus=null, toastID, handlers=new Map(), buttonID=0;
+const tabs={overview:'Overview',people:'People',duties:'Duties',missions:'Missions',construction:'Construction',stores:'Stores',admin:'Administration'};
+const el=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+function wire(html,fn,cls='',disabled=false,title=''){
+ const key=++buttonID;handlers.set(key,fn);
+ return '<button type="button" class="'+cls+'"'+(disabled?' disabled':'')+(title?' title="'+esc(title)+'"':'')+' onclick="act('+key+')">'+html+'</button>';
+}
+function act(key){
+ const fn=handlers.get(key);if(!fn)return;
+ const active=document.activeElement,wasHere=active?.matches('#content button:focus-visible'),title=el('popname').textContent;
+ const same=()=>[...el('content').querySelectorAll('button')].filter(n=>n.textContent===active.textContent);
+ const grid=wasHere&&active.matches('.cmchart button,.cmgrid button')?Array.from(active.parentElement.children).indexOf(active):-1;
+ const index=wasHere?same().indexOf(active):-1;
+ fn();
+ if(grid>=0&&el('popname').textContent===title){
+  const nodes=Array.from(document.querySelectorAll('#content .cmchart button,#content .cmgrid button'));
+  const next=nodes[grid]?.disabled?(nodes.slice(grid).find(n=>!n.disabled)||nodes.find(n=>!n.disabled)):nodes[grid];
+  if(next){next.focus({preventScroll:true});return}
+ }
+ if(index>=0&&!el('layer').hidden&&el('popname').textContent===title)same()[index]?.focus({preventScroll:true})
+}
+function btn(label,...args){return wire(esc(label),...args)}
+function tag(s,cls='cyan'){return '<span class="'+cls+'">'+esc(s)+'</span>'}
+function bar(n,max,w=12){const take=Math.min(w,Math.max(0,Math.round(w*n/(max||1))));return '['+'#'.repeat(take)+'.'.repeat(w-take)+']'}
+function box(name,body,cls=''){return '<fieldset class="box '+cls+'"><legend>'+esc(name)+'</legend>'+body+'</fieldset>'}
+function split(a,b){return '<div class="split"><div>'+a+'</div><div>'+b+'</div></div>'}
+function acts(...args){return '<div class="acts">'+args.join('')+'</div>'}
+function line(k,v){return '<div class="line"><span>'+esc(k)+'</span><span>'+v+'</span></div>'}
+function table(headers,rows,cls=''){
+ return '<div class="scrolltable"><table class="'+cls+'"><thead><tr>'+headers.map(x=>'<th scope="col">'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+}
+function modal(name,body){
+ if(el('layer').hidden)returnFocus=document.activeElement;
+ const position=!el('layer').hidden&&el('popname').textContent===name?el('pop').scrollTop:0;
+ document.body.classList.add('dialog');
+ el('screen').inert=el('keys').inert=true;el('layer').hidden=false;
+ el('popname').textContent=name;el('content').innerHTML=body;
+ el('pop').scrollTop=position;el('pop').focus({preventScroll:true});
+}
+function closeModal(){
+ if(el('layer').hidden)return;
+ document.body.classList.remove('dialog');el('layer').hidden=true;
+ el('screen').inert=el('keys').inert=false;
+ el('content').innerHTML='';
+ if(returnFocus?.isConnected)returnFocus.focus({preventScroll:true});
+ returnFocus=null;
+}
+function confirmBox(title,body,ok,fn){
+ modal(title,body+acts(btn(ok,()=>{closeModal();fn()},/abandon|remove|recall|erase|cancel |reset/i.test(ok)?'danger':'primary'),btn('Cancel',closeModal)));
+}
+const pad=n=>String(n).padStart(2,'0');
+function stamp(h=S.now){const m=Math.round(h*60);return 'D'+pad(Math.floor(m/1440)+1)+' '+pad(Math.floor(m/60)%24)+':'+pad(m%60)}
+
+function log(t){
+ clearTimeout(toastID);el('toast').textContent=t;el('toast').hidden=false;
+ toastID=setTimeout(()=>el('toast').hidden=true,2200)
+}
+function person(id){return S.people.find(p=>p.id===id)}
+function busy(id){return S.runs.find(r=>r.who===id)}
+
+
+function fmtTime(hours){
+ if(!(hours>0))return 'Now';
+ const mins=Math.max(1,Math.round(hours*60));
+ return [[Math.floor(mins/1440),'d'],[Math.floor(mins%1440/60),'h'],[mins%60,'m']].filter(v=>v[0]).map(v=>v.join('')).join(' ')
+}
+function eta(end){return end<=S.now?'Ready':fmtTime(end-S.now)+' left'}
+function assigned(){return S.people.filter(p=>!p.lost&&!['player','left'].includes(p.role)&&(p.role==='resident'||p.home))}
+function stationed(){return S.people.filter(p=>!p.lost&&p.role==='resident')}
+function patrolPlan(){
+ if(!S.zones.patrol||!S.zoneList)return [];
+ const tiles=new Set();
+ for(const zone of S.zoneList.patrol.filter(z=>z.enabled)){
+  const [x,y,a,b]=zone.rect;
+  for(let i=x;i<=a;i++)for(let j=y;j<=b;j++)tiles.add(i+','+j)
+ }
+ const hour=S.now%24,day=hour>=6&&hour<19,alarm=S.alarm>S.now;
+ const plan=stationed().filter(p=>p.prio[11]>0&&!busy(p.id)).map(p=>{
+  const priority=p.prio[11],amount=p.prio.reduce((n,x)=>n+Math.max(0,x),0);
+  const percent=alarm||!p.prio.slice(0,11).some(x=>x>=priority)?100:Math.max(1,Math.floor(priority*100/amount));
+  return {id:p.id,priority,percent}
+ }).sort((a,b)=>b.priority-a.priority||b.percent-a.percent||a.id.localeCompare(b.id));
+ plan.forEach((v,i)=>{v.shift=alarm?'Alarm':i%2?'Night':'Day';v.active=false});
+ for(const shift of ['Day','Night','Alarm']){
+  const rows=plan.filter(v=>v.shift===shift),n=Math.min(rows.length,tiles.size);
+  const h=shift==='Night'?11:13,elapsed=day?hour-6:(hour+5)%24;
+  rows.forEach((r,i)=>{
+   r.reserve=i>=n;
+   const duration=Math.min(h,Math.max(1/6,h*r.percent/100));
+   const offset=n<=1?0:(h-duration)*i/(n-1);
+   r.active=!r.reserve&&(alarm||((shift==='Day')===day&&elapsed>=offset&&elapsed<offset+duration));
+  })
+ }
+ return plan
+}
+function patrolDetails(){
+ const rows=patrolPlan();
+ return (S.alarm>S.now?line('Camp alarm',tag(eta(S.alarm),'yellow')):'')+
+ (rows.length?table(['Guard','Shift','Duty','Status'],rows.map(r=>[esc(person(r.id).name),r.shift,r.percent+'%',r.active?tag('On patrol','green'):tag(r.reserve?'Reserve':'Off shift','muted')])):'')+
+ assigned().filter(p=>p.prio[11]&&!rows.some(r=>r.id===p.id)).map(p=>line(esc(p.name),tag(!S.zones.patrol?'No post':busy(p.id)?'On assignment':'Away','muted'))).join('')
+}
+function watch(){return person(patrolPlan().find(r=>r.active)?.id)}
+function onPatrol(id){const p=person(id);return !!p?.prio?.[11]&&patrolPlan().some(r=>r.id===id&&r.active)}
+function free(){return stationed().filter(p=>!busy(p.id)&&!onPatrol(p.id))}
+function availableWorkers(){return S.people.filter(p=>!p.lost&&!p.remote&&(['resident','guard'].includes(p.role)||(!S.radio&&p.role==='follower'))&&!busy(p.id)&&!onPatrol(p.id))}
+function launch(obj,hours){
+ const run={...obj,id:++tickID,start:S.now,end:S.now+hours};
+ S.runs.push(run);return run
+}
+function removeRun(run){S.runs=S.runs.filter(r=>r!==run)}
+function finishRun(r){
+ if(!S.runs.includes(r)||S.now<r.end)return;
+ if(r.type==='order')finishOrder(r);
+ else if(r.type==='request')finishRequest(r);
+ else finishMission(r);
+}
+function crewOf(r){return r.crewId==null?[r]:S.runs.filter(a=>a.crewId===r.crewId)}
+function recallRun(r,globalRecall=false){
+ if(!S.runs.includes(r))return render();
+ if(r.type==='request'&&!globalRecall&&!S.radio&&!isHidden('requests'))return recallRequest(r);
+ const name=person(r.who).name;
+ if(r.type==='order'){
+  if(S.radio)return;
+  return confirmBox('Stop activity?',esc(name+' / '+r.title),'Stop activity',()=>{removeRun(r);render();log('Stopped '+r.title)})
+ }
+ if(S.now<r.start+24)return modal('Emergency recall',esc(name)+' can be recalled in '+fmtTime(r.start+24-S.now)+'.');
+ const crew=crewOf(r),left=Math.max(0,r.end-S.now),remaining=crew.length>1?left*crew.length/(crew.length-1):0;
+ const msg=crew.length>1?line('Remaining crew',crew.filter(t=>r!==t).map(t=>esc(person(t.who).name)).join(', '))+line('Revised time',fmtTime(remaining)):'<p class="yellow">Progress and spent supplies will be lost.</p>';
+ confirmBox('Emergency recall?',line(esc(name),esc(r.title))+msg+(r.type==='request'?tag('Order #'+r.ticket+' will be cancelled.','yellow'):''),
+ 'Recall '+name,()=>{
+  if(!S.runs.includes(r))return render();
+  if(r.type==='request')cancelCraftRun(r);
+  else{
+   for(const a of crew)if(a!==r){a.end=S.now+remaining}
+   removeRun(r)
+  }
+  render();log(name+' recalled from '+r.title+'.')
+ })
+}
+function emergencyRecall(){
+ const list=activeRows().filter(r=>r.type!=='order');
+ modal('Emergency recall',list.length?table(['Worker','Assignment','Away',''],list.map(r=>[
+  esc(person(r.who).name),esc(r.title),fmtTime(S.now-r.start),
+  r.start+24<=S.now?btn('Recall',()=>recallRun(r,true),'warn'):tag('In '+fmtTime(r.start+24-S.now),'muted')
+ ]))+'<div class="muted small">Available after 24 hours. Spent supplies are lost.</div>':'Nobody out.')
+}
+function activeRows(){return S.runs.slice().sort((a,b)=>a.end-b.end)}
+function runList(runs=activeRows()){
+ if(!runs.length)return '<p class="muted">No active assignments.</p>';
+ return table(['Worker','Assignment','Return',''],runs.map(r=>{
+  const ready=S.now>=r.end,p=person(r.who),local=r.type==='order';
+  const canRecall=S.now>=r.start+24||(!S.radio&&r.type==='request'&&!isHidden('requests'));
+  return [esc(p.name),esc(r.title),tag(local?'Local':eta(r.end),ready?'green':'yellow'),
+    local?(S.radio?'':btn('Stop',()=>recallRun(r),'flat')):ready?btn(r.type==='request'?'Receive':'Review',()=>finishRun(r),'primary'):
+    canRecall?btn('Recall',()=>recallRun(r),'flat'):tag('Out','muted')]
+ }),'run')
+}
+function advance(h){
+ if(!(Number.isFinite(h)&&h>0))return;
+ const before=S.now;S.now+=h;
+ const orders=S.runs.filter(r=>r.type==='order'&&r.end<=S.now);
+ if(typeof tickPeople==='function')tickPeople(before);
+ for(const r of orders)if(S.runs.includes(r))finishOrder(r,true);
+ tickStores(before);
+ const n=S.runs.filter(r=>r.end>before&&r.end<=S.now).length;
+ render();
+ log('+'+fmtTime(h)+(orders.length?' / '+orders.length+' local activities ended':'')+(n?' / '+n+' assignment'+(n>1?'s':'')+' ready.':''))
+}
+function testClock(){
+ const next=activeRows().find(r=>r.end>S.now&&Number.isFinite(r.end));
+ modal('Advance sketch time',line('Current time',stamp())+line('Next event',next?esc(person(next.who).name)+' / '+eta(next.end):tag('None','muted'))+
+ acts(btn('Next return',()=>advance(next.end-S.now),'primary',!next),...[1/6,1,3,6,12,24,48,72].map(n=>btn('+'+fmtTime(n),()=>advance(n)))))
+}
+
+function resetBoard(){
+ tickID=0;clearTimeout(toastID);el('toast').hidden=true;
+ S={name:'Cedar Mill',now:8,leader:'you',nextVote:0,runs:[],ended:false,radio:false,entry:'board',closed:'',hidden:{},alarm:0,scenario:'normal',
+  player:{food:5,water:3,cloth:6,wood:4,metal:4,bandages:3,tools:2,seeds:6,planks:2,herbs:2,rod:0},
+  people:[['Mara','Fabrication',5,3],['Eli','Survival',4,1],['Jo','Survival',5,2],['Ruth','Health care',5,4],['Finn','Mechanics',4,1],['Ada','Food handling',4,3],['Nell','Tailoring',3,2],['Beck','Electronics',3,1]].map(([name,skill,level,speech])=>({id:name.toLowerCase(),name,skill,level,speech,role:name==='Beck'?'follower':'resident',prio:Array(12).fill(0)})),
+  stock:{food:42,pantry:12,wood:18,cloth:2,metal:14,tools:6,seeds:9,herbs:8,water:29,bandages:4,planks:10,gear:8,rod:0},
+  zones:{patrol:true,locker:false}};
+ initPeople();initStores();initMissions();initZones();
+ go('overview')
+}
+function askReset(){confirmBox('Reset this sketch?','Restore the starting residents, map and supplies. Changes made in this tab will be lost.','Reset camp',resetBoard)}
+function scene(){
+ const dark=S.now%24>=19||S.now%24<6;
+ const art=[
+ dark?'    +      .            *           _    *      ':'             .--.                  \\ | /       ',
+ dark?'  .          *     (          .    (_ )      .  ':'       .-.__/    \`-.__     (       - O -       ',
+ '          +        )               / | \\      ',
+ '    ^     |       (     __               ^    ',
+ '   /|\\   /|\\     [ ]   /  \\______    ^  /|\\   ',
+ '  //|\\\\ / | \\  __|_|__/____\\_____\\  /|\\//|\\\\  ',
+ ' / /| \\\\  |   /______/| [] |  [] | //|\\\\ |    ',
+ '    |     |   | []  | | __ |     |   |   |    ',
+ ' ___|_____|___|_____|_|_||_|_____|___|___|___ ',
+ '   .    .      .      /    \\      .      .   ',
+ ' ~~~  ~~~~~  ~~~~~~  |======| ~~~   ~~~~~ ~~~ ',
+ ' ~  ~~~   ~~~~  ~~~  |======|  ~~~~   ~~~~  ~ '
+ ];
+ return '<pre class="art" aria-label="The old mill by the river">'+art.map((row,y)=>{
+  let out='',col='';
+  [...row.padEnd(48,' ')].forEach((ch,x)=>{
+   const tint=y>=10?(x>=21&&x<=28?'#cb9e71':dark?'#3f77a3':'#4aa3c4'):y<3?(x>=32&&x<41?'#ffda79':dark?'#7b9abc':'#8fa6c4'):y===9?'#9b8b68':(x<8||x>=35)?'#69b695':x<13?'#89a8c6':('[]'.includes(ch)&&y>=6?'#ffcc66':y===8?'#a4937d':y<6?'#779cc5':'#c6daec');
+   if(tint!==col){out+=(col?'</span>':'')+'<span style="color:'+tint+'">';col=tint}
+   out+=esc(ch)
+  });return out+'</span>'
+ }).join('\n')+'</pre>'
+}
+
+
+const adminEntries={workers:'Station a follower',jobs:'Assign job priorities',food:'Distribute food',meal:'Have a meal',requests:'Crafting requests',locker:'Locker policy',leadership:'Determine leadership',abandon:'Abandon camp'};
+function isHidden(key){return Object.hasOwn(S.hidden,key)}
+function hideListing(key,label,dir='C'){
+ S.hidden[key]={label,dir};
+ render();log('Hidden / '+label+'  ['+dir+']')
+}
+
+function hiddenMenu(){manageListings('hidden')}
+function manageListings(mode='all',dir='',query=''){
+ const camp=Object.entries(adminEntries).map(([key,name])=>({name,dir:'C',key,group:'Camp'}));
+ const list=[...(S.radio?[]:camp),...campPostings()];
+ const all=Object.entries(S.hidden).map(([key,v])=>({key,...v,name:v.label}));
+ const shown=mode==='hidden'?all:list;
+ const sites=[...new Set(['C',...shown.map(a=>a.dir)])];
+ const include=a=>!dir||dir===a.dir;
+ const toggle=a=>{
+   const term=el('lnq').value,scroll=el('lnrows').scrollTop;
+   if(isHidden(a.key))delete S.hidden[a.key];
+   else S.hidden[a.key]={label:a.name,dir:a.dir};
+   render();manageListings(mode,dir,term);el('lnrows').scrollTop=scroll
+ };
+ const rows=shown.filter(include).map(a=>[tag(a.dir,'muted'),esc(a.name),btn(isHidden(a.key)?'Reveal':'Hide',()=>toggle(a),isHidden(a.key)?'flat yellow':'flat')]);
+ const reveal=()=>{for(const t of all.filter(include))delete S.hidden[t.key];render();manageListings(mode,dir)};
+ modal('Board listings', '<div class="across">'+acts(btn('All',()=>manageListings('all'),mode==='all'?'primary':'flat'),btn('Hidden ('+all.length+')',()=>manageListings('hidden'),mode==='hidden'?'primary':'flat'))+
+ '<select aria-label="Facility" id="lnsite"><option value="">All sites</option>'+sites.map(d=>'<option value="'+esc(d)+'" '+(d===dir?' selected':'')+'>'+esc(d==='C'?'Center':d)+' · '+all.filter(a=>a.dir===d).length+' hidden</option>').join('')+'</select></div>'+
+ '<input id="lnq" type="search" class="wide" placeholder="Filter listings" aria-label="Filter listings" value="'+esc(query)+'">'+
+ '<div id="lnrows">'+(rows.length?table(['Site','Action',''],rows):'')+'<p id="lnempty" class="muted" hidden>No matching listings.</p></div>'+
+ acts(btn('Done',closeModal,'primary'),mode==='hidden'&&all.some(include)?btn(dir?'Reveal site':'Reveal all',reveal,'flat'):''));
+ el('lnsite').onchange=e=>manageListings(mode,e.target.value);
+ const filter=()=>{let n=0;for(const tr of el('lnrows').querySelectorAll('tbody tr')){tr.hidden=!tr.cells[1].textContent.toLowerCase().includes(el('lnq').value.trim().toLowerCase());n+=+!tr.hidden}el('lnempty').hidden=!!n};
+ el('lnq').oninput=filter;filter()
+}
+
+function overview(){
+ const rs=activeRows(),due=rs.filter(r=>r.end<=S.now&&r.type!=='order'),active=rs.filter(r=>r.end>S.now),guards=patrolPlan().filter(t=>t.active);
+ const seen=new Set(),notices=[];
+ for(const r of due){
+  const key=r.crewId==null?'r'+r.id:'g'+r.crewId;if(seen.has(key))continue;seen.add(key);
+  const crew=crewOf(r),title=crew.length>1?crew.length+' builders ready':person(r.who).name+(r.type==='mission'?' is back':' finished');
+  notices.push({label:title,note:r.title,tone:'green',fn:()=>finishRun(r)})
+ }
+ if(!S.radio){
+  notices.push(...alertsStores().filter(a=>a.sub!=='locker'&&!(a.ticket&&isHidden('requests'))&&!(a.sub==='food'&&isHidden('food'))));
+  if(!isHidden('jobs'))notices.push(...alertsPeople().filter(a=>!(a.tab==='people'&&isHidden('workers'))))
+ }
+ const needs=notices.map(a=>wire('<span class="sign '+a.tone+'">'+(a.tone==='green'?'+':'!')+'</span><span class="what">'+esc(a.label)+'</span><span class="detail">'+esc(a.note)+'</span><span class="arrow">&gt;</span>',a.fn||(()=>a.ticket?openRequest(a.ticket):go(a.tab,a.sub)),'notice')).join('');
+ const stat=(label,n,color='white')=>'<div class="metric"><span>'+esc(label)+'</span>'+tag(n,color)+'</div>';
+ const totals='<div class="totals">'+stat('Assigned',assigned().length)+stat('On site',stationed().filter(p=>!busy(p.id)||busy(p.id).type==='order').length,'green')+stat('Patrol',guards.length===1?person(guards[0].id).name:guards.length||'None',guards.length?'white':'yellow')+stat('Food',Math.round(S.stock.food*250).toLocaleString('en-US')+' kcal',S.stock.food<8?'yellow':'white')+'</div>';
+ const view='<div class="campArt">'+scene()+'</div>';
+ const running=active.length?table(['Worker','Task','Return'],active.map(r=>[esc(person(r.who).name),esc(r.title),r.type==='order'?tag('Local','muted'):tag(eta(r.end),'cyan')])):tag('No work in progress.','muted');
+ return '<div class="homegrid">'+box('Needs attention  /  '+notices.length,'<div class="pending">'+(needs||tag('Nothing pending.','green'))+'</div>')+view+'</div>'+totals+box('In progress  /  '+active.length,running)
+}
+function newName(){
+ modal('Rename camp','<label class="stack">Camp name <input type="text" id="rename" maxlength="25" autocomplete="off" value="'+esc(S.name)+'"></label>'+acts(btn('Save name',()=>{
+  const name=el('rename').value.trim().slice(0,25);if(!name){el('rename').focus();return}
+  log(S.name+' is now called '+name+'.');S.name=name;render()
+ },'primary'),btn('Cancel',closeModal)));
+ el('rename').select()
+}
+function leaderName(id=S.leader){return id==='you'&&!person('you')?'You':person(id)?.name||'You'}
+function chooseLeader(mode){
+ if(S.nextVote>=S.now||S.radio||isHidden('leadership'))return;
+ const ids=[S.leader,...S.people.filter(p=>!p.lost&&!['player','left'].includes(p.role)&&p.id!==S.leader).map(p=>p.id)];
+ const finish=(winner,score)=>{
+  const change=winner!==S.leader;
+  S.nextVote=S.now+72;
+  if(change){
+   const next=person(winner),old=person(S.leader);
+   if(old){old.role='follower';old.home=false;old.bag={...S.player}}
+   else {
+    const oldPlayer={id:'you',name:'Alex',skill:'Survival',level:3,speech:3,role:'follower',prio:Array(12).fill(0)};
+    initCompanion(oldPlayer);oldPlayer.bag={...S.player};S.people.push(oldPlayer)
+   }
+   S.player=Object.fromEntries([...new Set(Object.keys(S.player).concat(Object.keys(next.bag||{})))].map(k=>[k,next.bag?.[k]||0]));
+   next.role='player';next.home=false;next.bag={};S.leader=winner;
+   S.closed='succession';current='overview';detail=''
+  }
+  S.voteScore=score;render();
+  if(!change)modal('Faction leadership',line('Leader',tag(leaderName(),'green'))+(score===undefined?'':line('Popularity',String(score)))+'<p>You remain in charge.</p>'+acts(btn('Done',closeModal,'primary')))
+ };
+ const warning='<p class="yellow">You will play as the new leader.</p>';
+ if(mode==='Choose')return modal('Choose a leader',warning+acts(...ids.map(id=>btn(id===S.leader?'Stay in charge':person(id).name,()=>confirmBox('Leadership',line('Leader',esc(id===S.leader?leaderName():person(id).name))+warning,'Confirm',()=>finish(id)),'',false,'Choose the next player character'))));
+ confirmBox(mode==='Vote'?'Hold an election?':'Draw lots?',warning,mode==='Vote'?'Hold election':'Draw lots',()=>{
+  if(mode==='Draw')return finish(ids[Math.floor(Math.random()*ids.length)]);
+  const roll=max=>Math.floor(Math.random()*(max+1));
+  const result=ids.map(id=>({id,score:roll(5)+roll(2*(person(id)?.speech??3))})).sort((a,b)=>b.score-a.score)[0];
+  finish(result.id,result.score)
+ })
+}
+function abandonCamp(){
+ if(S.radio||isHidden('abandon'))return;
+ confirmBox('Abandon '+S.name+'?',line('Assignments cancelled',S.runs.length)+line('Posts released',assigned().length)+
+ '<p class="yellow">Recall workers and remove this camp? This cannot be undone.</p>','Abandon camp',()=>{
+  for(const r of S.runs.slice()){if(r.type==='request')cancelCraftRun(r);else removeRun(r)}
+  for(const p of assigned()){p.home=false;p.role='follower'}
+  S.ended=true;render()
+ })
+}
+function admin(){
+ const locked=S.nextVote>=S.now;
+ return '<div class="adminPane">'+box('Camp',line('Name',esc(S.name))+line('Assigned',String(assigned().length))+acts(btn('Rename camp',newName)))+
+  (isHidden('leadership')?'':box('Faction leadership',line('Leader',esc(leaderName()))+(locked?line('Next succession',fmtTime(S.nextVote-S.now+1/3600)):'')+
+    acts(btn('Choose directly',()=>chooseLeader('Choose'),'',locked),btn('Draw lots',()=>chooseLeader('Draw'),'',locked),btn('Hold election',()=>chooseLeader('Vote'),'',locked))))+
+  (isHidden('abandon')?'':box('Abandonment',btn('Abandon camp',abandonCamp,'danger')))+'</div>'
+}
+
+
+let snapshot='';
+function testSetup(){
+ const access=[['board','At the board'],['radio','By radio'],['absent','Outside a camp'],['denied','No access'],['empty','Unguarded camp']];
+ const accessNow=S.radio?'radio':S.entry;
+ const group=(list,value,fn)=>acts(...list.map(([id,n])=>btn((id===value?'› ':'')+n,()=>fn(id),id===value?'primary':'flat')));
+ const load=()=>{const data=JSON.parse(snapshot,(k,v)=>v==='~inf'?Infinity:v);S=data.state;tickID=data.counter;current='overview';detail='';render();log('Saved board restored.')};
+ modal('Sketch controls',
+  box('Entry',group(access,accessNow,k=>{
+   S.radio=k==='radio';S.entry=S.radio?'board':k;S.closed='';current='overview';detail='';render()
+  }))+
+  box('Mission outcomes',group([['normal','Normal'],['good','Favorable'],['bad','Adverse']],S.scenario,k=>{S.scenario=k;testSetup()})+
+  acts(btn(S.alarm>S.now?'End camp alarm':'Sound camp alarm',()=>{S.alarm=S.alarm>S.now?0:S.now+1;render()},'flat')))+
+  box('Checkpoint / this tab',acts(btn('Save state',()=>{snapshot=JSON.stringify({state:S,counter:tickID},(k,v)=>v===Infinity?'~inf':v);closeModal();log('Checkpoint saved for this tab.')},'',S.ended),btn('Restore',()=>confirmBox('Restore checkpoint?','Changes since the checkpoint will be lost.','Restore',load),'',!snapshot),btn('Reset camp',askReset,'flat')))+
+  '<div class="muted small">Offline prototype. Sample terrain, inventories, conversations, recipes and outcomes. No live save or model connection.</div>')
+}
+function openBoard(){
+ if(S.ended)return;
+ S.closed='';current='overview';detail='';render()
+}
+function closedView(){
+ let title='Bulletin board',body='';
+ if(S.ended){title='Camp abandoned';body='<p>'+esc(S.name)+' has disbanded. The board is no longer active.</p>'+btn('Restart sketch',resetBoard)}
+ else if(S.entry==='absent')body='<p>This bulletin board is not inside a camp.</p>';
+ else if(S.entry==='denied')body='<p>You don’t run this camp.</p>';
+ else if(S.entry==='empty'){
+  title='An unguarded camp';
+  body='<p>Nobody is here to protect '+esc(S.name)+'. Claim ownership?</p>'+acts(btn('Claim camp',()=>{
+   const take=plunder=>{
+    S.entry='board';S.closed='claim';S.plunder=plunder;
+    if(plunder)S.player.food+=Math.min(3,S.stock.food),S.stock.food=Math.max(0,S.stock.food-3);
+    render()
+   };
+   modal('Take supplies?', '<p>Taking food may anger the previous owners and their allies.</p>'+acts(btn('Leave supplies',()=>take(false),'primary'),btn('Take supplies',()=>take(true),'warn')))
+  },'primary'),btn('Leave',()=>{S.entry='denied';render()},'flat'))
+ }else{
+  if(S.closed==='succession'){
+   title='Leadership changed';
+   body=line('You now play as',tag(leaderName(),'green'))+(S.voteScore===undefined?'':line('Popularity',String(S.voteScore)))
+  }else if(S.closed==='claim'){
+   title='Camp claimed';body='<p>'+(S.plunder?'You took food from the stockpile. Relations worsened.':'You left the supplies in place.')+'</p>'
+  }else body='<p>'+esc(S.name)+'</p>';
+  body+=acts(btn(S.radio?'Contact camp':'Examine board',openBoard,'primary'))
+ }
+ return '<div class="adminPane">'+scene()+box(title,body)+'</div>'
+}
+function canOpen(tab){
+ if(S.closed||S.ended||S.entry!=='board')return false;
+ if(S.radio&&['duties','stores','admin'].includes(tab))return false;
+ return true
+}
+function go(tab,sub=''){
+ if(!Object.hasOwn(tabs,tab)||!canOpen(tab))return;
+ current=tab;detail=sub;render();window.scrollTo(0,0)
+}
+function render(){
+ closeModal();handlers.clear();
+ if(typeof inventoryMoved==='function')inventoryMoved();
+ const closed=!!S.closed||S.ended||S.entry!=='board';
+ if(!closed&&!canOpen(current)){current='overview';detail=''}
+ el('mast').innerHTML='<div class="brand"><div class="glyph">[ # ]</div><div class="identity">'+esc((S.entry==='absent'?'No camp':S.name).toUpperCase())+'</div></div><div class="boardName">'+(S.radio?'<span class="yellow">BY RADIO</span>':S.leader!=='you'&&!closed?'PLAYING AS '+esc(leaderName().toUpperCase()):'BULLETIN BOARD')+'</div>';
+ el('navigation').hidden=closed;
+ el('navigation').innerHTML=closed?'':Object.entries(tabs).map(([k,name],i)=>wire('<kbd>'+esc(keyName(''+(i+1)))+'</kbd> '+esc(name),()=>go(k),current===k?'sel':'',!canOpen(k),!canOpen(k)?'At the board only':'')).join('');
+ el('navigation').querySelector('.sel')?.setAttribute('aria-current','page');
+ document.documentElement.style.setProperty('--useKey',JSON.stringify('['+keyName('u')+'] '));const stage=el('stage');
+ stage.innerHTML=closed?closedView():current==='duties'&&isHidden('jobs')?box('Duties',acts(btn('Show job priorities',()=>{delete S.hidden.jobs;render()}))):({overview,people,duties,missions,construction,stores,admin})[current](detail);
+ el('foot').hidden=closed;
+ el('foot').innerHTML=closed?'':'<div class="hints"><span><kbd>← →</kbd> Section</span><span><kbd>&uarr; &darr;</kbd> Select</span><span><kbd>Enter</kbd> Confirm</span><span><kbd>Esc</kbd> Back</span></div><div class="row">'+btn('['+keyName('h')+'] Listings',()=>manageListings(),'flat')+btn('[?] Keys',help,'flat')+'</div>';
+ el('keys').innerHTML='<span class="end">SKETCH</span>'+btn('Advance time',testClock,'flat',closed)+btn('Test setup',testSetup,'flat')+btn('Reset',askReset,'flat');
+}
+const shortcuts={'1':'1','2':'2','3':'3','4':'4','5':'5','6':'6','7':'7','h':'h','/':'/','u':'u'};
+function keyName(action){return (shortcuts[action]||action).toUpperCase()}
+function bindings(){
+ const names={h:'Hidden listings',u:'Give to use','/':'Filter'};
+ const rows=Object.entries(shortcuts).map(([id,k])=>[names[id]||Object.values(tabs)[Number(id)-1],'<input class="bind" id="key-'+esc(id)+'" aria-label="'+esc(names[id]||Object.values(tabs)[Number(id)-1])+'" value="'+esc(k.toUpperCase())+'" maxlength="1" autocomplete="off">']);
+ function save(){
+  const v=Object.fromEntries(Object.keys(shortcuts).map(id=>[id,el('key-'+id).value.toLowerCase()]));
+  if(new Set(Object.values(v)).size!==rows.length||Object.values(v).some(k=>!(/^[a-z0-9/]$/i.test(k)))){el('bindError').textContent='Use a different letter, number or / for each action.';return}
+  Object.assign(shortcuts,v);render()
+ }
+ modal('Key bindings',table(['Action','Key'],rows)+'<div class="yellow" id="bindError"></div>'+acts(btn('Apply',save,'primary'),btn('Defaults',()=>{for(const k of Object.keys(shortcuts))el('key-'+k).value=k.toUpperCase()}),btn('Cancel',closeModal,'flat')))
+}
+function help(){
+ modal('Keys',table(['Key','Action'],[
+  [Object.keys(tabs).map((k,i)=>esc(keyName(String(i+1)))).join(' '),'Open a section'],['Left / Right','Switch sections'],['Up / Down','Select'],['Enter / Space','Activate'],['Tab / Shift+Tab','Move through fields'],['Esc','Close a dialog or go back'],[keyName('u'),'Give to use in People'],[keyName('h'),'Hidden listings'],[keyName('/'),'Filter the list'],['PgUp / PgDn','Page the list or dialog'],['Arrows, Enter','Pick two corners in Zone Manager'],['?','Keys']
+ ])+acts(btn('Change bindings',bindings),btn('Done',closeModal,'flat')))
+}
+
+;(()=>{
+const names={butcher:'Loot: Corpses',dissect:'Work: Dissect Corpses',construction:'Work: Construction Blueprint',repair:'Work: Vehicle Repair',strip:'Work: Vehicle Deconstruct',farm:'Work: Farm Plot',trees:'Work: Chop Trees',planks:'Loot: Wood',fishing:'Work: Fishing Spot',sorting:'Loot: Unsorted',disassembly:'Work: Disassembly',patrol:'Basecamp: Patrol',locker:'Basecamp: Locker',food:'Basecamp: Food',storage:'Basecamp: Storage',study:'Work: Study',mine:'Work: Mine Terrain',mop:'Work: Mop Tile',parts:'Loot: Spare Parts'};
+const W=31,H=15,CX=15,CY=7;
+const tiles=Array.from({length:H},(_,y)=>Array.from({length:W},(_,x)=>{
+ if(x>=29-Math.floor(y/5))return '~';
+ if((x<6&&y<6&&(x*7+y*13)%3)||((x+y)%5===0&&x<3))return 'T';
+ if((x===10||x===20)&&y>=3&&y<=10)return '|';
+ if((y===3||y===10)&&x>=10&&x<=20)return x===15?'+':x===12?'#':'-';
+ if(x>=22&&x<=25&&y>=2&&y<=4)return '=';
+ return '.'
+}));
+for(const [x,y,t] of [[15,7,'@'],[15,6,'&'],[11,7,'%'],[11,8,'%'],[12,8,'%'],[12,7,'%'],[5,9,'O'],[5,10,'O'],[6,9,'O'],[5,11,'O'],[6,11,'O'],[12,5,';'],[13,5,';'],[18,6,'!'],[16,5,':'],[17,5,'0'],[19,5,'g'],[8,5,'/'],[8,6,'/'],[19,8,':']])tiles[y][x]=t;
+const tileInfo={'0':['Tank and materials','cyan'],'g':['Loose gear','pink'],'.':['Ground','muted'],'~':['Deep water','blue'],'T':['Tree','green'],'=':['Tilled soil','yellow'],'O':['Vehicle','pink'],'%':['Corpse','red'],'/':['Log','yellow'],'@':['You','white'],'&':['Bulletin board','yellow'],':':['Items','cyan'],'!':['Food','green'],';':['Parts','cyan'],'#':['Window','blue'],'+':['Door','yellow'],'-':['Wall','white'],'|':['Wall','white']};
+const points={butcher:[11,7,12,8],dissect:[11,7,12,8],construction:[7,3,7,6],repair:[5,9,6,10],strip:[5,11,6,11],farm:[22,2,25,4],trees:[0,0,5,5],planks:[8,5,8,6],fishing:[29,6,30,9],sorting:[12,5,13,5],disassembly:[19,8,19,8],patrol:[9,11,20,11],locker:[19,5,19,5],food:[18,6,18,6],storage:[16,5,17,5],mine:[5,1,6,1],mop:[11,6,11,6],parts:[19,8,19,8],study:[14,8,14,8]};
+const pos=(x,y)=>[x===CX?'':Math.abs(x-CX)+(x>CX?'E':'W'),y===CY?'':Math.abs(y-CY)+(y>CY?'S':'N')].filter(Boolean).join(' ')||'Here';
+const rectangle=(a,b)=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];
+const inside=(r,x,y)=>r&&x>=r[0]&&y>=r[1]&&x<=r[2]&&y<=r[3];
+
+function initZones(){
+ S.zoneList={};S.zoneRects={};S.zoneUID=0;
+ for(const k of Object.keys(names)){
+  const option=k==='construction'?'Build Fence Posts':k==='farm'?'Wheat':'';
+  S.zoneList[k]=S.zones[k]?[{id:++S.zoneUID,name:names[k],rect:points[k].slice(),option,enabled:true}]:[];
+  sync(k)
+ }
+}
+function sync(k){
+ const first=S.zoneList[k].find(z=>z.enabled);
+ S.zones[k]=!!first;
+ if(first)S.zoneRects[k]=first.rect.slice();else delete S.zoneRects[k];
+ if(k==='construction')S.blueprint=first?.option||'';
+ if(k==='farm')S.crop=first?.option||'';
+}
+function zoneAt(k,x,y){return !!S.zoneList?.[k]?.some(z=>z.enabled&&inside(z.rect,x,y))}
+function zoneLabel(k){
+ const active=S.zoneList[k].filter(z=>z.enabled);
+ if(!active.length)return S.zoneList[k].length?'Disabled':'Not marked';
+ const a=active[0].rect;
+ return pos(a[0],a[1])+(a[0]===a[2]&&a[1]===a[3]?'':' · '+(a[2]-a[0]+1)+'x'+(a[3]-a[1]+1))+(active.length>1?' +'+(active.length-1):'')
+}
+function zoneHas(k,symbol){
+ return S.zoneList[k]?.some(z=>{
+  if(!z.enabled)return false;
+  const [x0,y0,x1,y1]=z.rect;
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)if(tiles[y][x]===symbol)return true;
+  return false
+ })||false
+}
+function allZones(filter=''){
+ if(S.radio)return;
+ const keys=Object.keys(names).filter(k=>!filter||k===filter);
+ const options='<select id="ztype" aria-label="Zone type"><option value="">All zone types</option>'+Object.entries(names).map(([k,n])=>'<option value="'+k+'" '+(filter===k?'selected':'')+'>'+esc(n)+'</option>').join('')+'</select>';
+ const rows=keys.flatMap(k=>S.zoneList[k].map(z=>[btn(z.name,()=>openZone(k,()=>allZones(filter),z.id),'flat'),pos(z.rect[0],z.rect[1]),esc(z.option||names[k].split(': ').at(-1)),btn(z.enabled?'Enabled':'Disabled',()=>{inventoryMoved();z.enabled=!z.enabled;sync(k);render();allZones(filter)},z.enabled?'flat':'warn')]));
+ const add=()=>filter?openZone(filter,()=>allZones(filter),-1):modal('Add zone',acts(...Object.entries(names).map(([k,n])=>btn(n,()=>openZone(k,allZones,-1)))));
+ modal('Zone Manager', '<div class="across">'+options+btn('+ Add zone',add,'primary')+'</div>'+(rows.length?table(['Name','From','Type',''],rows):'<p class="muted">No zones of this type.</p>')+acts(btn('Done',closeModal,'flat')));
+ el('ztype').onchange=e=>allZones(e.target.value)
+}
+function openZone(k,callback=null,uid=null){
+ if(!names[k]||S.radio)return;
+ const zones=S.zoneList[k],obj=uid===null?(zones.find(z=>z.enabled)||zones[0]):zones.find(z=>z.id===uid);
+ const existing=obj?.rect;
+ let cursor=(existing||points[k]).slice(0,2),start=null,selection=existing,edited=false;
+ const choices=k==='construction'?['Build Fence Posts','Build Fence','Board Up Window','Build Palisade Wall','Build Wooden Floor (no roof support)']:k==='farm'?['Wheat','Corn','Potato']:[];
+ const option=obj?.option||choices[0];
+ const pick=choices.length?'<label class="stack">'+(k==='construction'?'Blueprint':'Crop')+'<select id="zoption">'+choices.map(t=>'<option '+(option===t?'selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label>':'';
+ const done=()=>{sync(k);render();if(typeof callback==='function')callback()};
+ const save=()=>{
+   if(!selection||start)return;
+   inventoryMoved();
+   const z=obj||{id:++S.zoneUID};if(!obj)zones.push(z);
+   z.name=el('zname').value.trim()||names[k];z.enabled=el('zenabled').checked;
+   z.option=el('zoption')?.value||'';z.rect=selection.slice();
+   done();log(z.name+' / '+zoneLabel(k))
+ };
+ const remove=()=>confirmBox('Remove zone?',esc(obj.name)+' / '+esc(pos(...obj.rect)),'Remove zone',()=>{
+  inventoryMoved();zones.splice(zones.indexOf(obj),1);done();log(obj.name+' removed.')
+ });
+ const glyphs=tiles.map((row,y)=>row.map((ch,x)=>'<span class="'+tileInfo[ch][1]+(zones.some(z=>z!==obj&&z.enabled&&inside(z.rect,x,y))?' otherZone':'')+'" data-x="'+x+'" data-y="'+y+'">'+esc(ch)+'</span>').join('')).join('');
+ const naming='<div class="row"><input aria-label="Zone name" id="zname" maxlength="40" style="flex:1" value="'+esc(obj?.name||names[k]+(zones.length?' '+(zones.length+1):''))+'"><label><input id="zenabled" type="checkbox" '+(!obj||obj.enabled?'checked':'')+'> On</label></div>';
+ modal('Zone Manager', '<div class="across zTitle">'+esc(names[k])+acts(obj?btn('+ New',()=>openZone(k,callback,-1),'small flat'):'',btn('All zones',()=>allZones(),'small flat'))+'</div><div class="zoneShell"><div><div id="zmap" tabindex="0" role="application" aria-label="Select two corners of a local zone">'+glyphs+'</div><div id="ztile" class="small"></div></div><div class="stack">'+naming+pick+
+ '<div class="yellow" id="zstep"></div><div id="zarea"></div>'+
+ '<div class="legendKey">'+[['@','You'],['&','Board'],['%','Corpse'],['T','Tree'],['~','Deep water'],['O','Vehicle'],['/','Log'],[':','Items'],['g','Gear'],['0','Tank'],[';','Parts'],['!','Food']].map(([s,name])=>'<span>'+tag(s,tileInfo[s][1])+' '+name+'</span>').join('')+'</div>'+
+ '<div class="acts">'+btn('Save zone',save,'primary saveZone')+(existing?btn('Remove zone',remove,'danger'):'')+btn('Cancel',closeModal,'flat')+'</div></div></div>');
+ const map=el('zmap'),cells=Array.from(map.children);
+ function draw(){
+  const area=start?rectangle(start,cursor):selection;
+  cells.forEach((c,n)=>{const x=n%W,y=Math.floor(n/W);
+   c.classList.toggle('marked',!!inside(area,x,y));c.classList.toggle('zfocus',x===cursor[0]&&y===cursor[1])
+  });
+  const [x,y]=cursor;
+  el('zstep').textContent=start?'Select second point':edited?'Area selected':existing?'Select first point to move':'Select first point';
+  el('zarea').textContent=area?pos(area[0],area[1])+'  /  '+(area[2]-area[0]+1)+' x '+(area[3]-area[1]+1):'';
+  el('ztile').textContent=pos(x,y)+'  /  '+tileInfo[tiles[y][x]][0];
+  document.querySelector('.saveZone').disabled=!selection||!!start;
+ }
+ function choose(){
+  if(!start){start=cursor.slice();selection=null}else{selection=rectangle(start,cursor);start=null;edited=true}
+  draw()
+ }
+ function point(e){
+  if(e.target.dataset.x===undefined)return false;
+  cursor=[+e.target.dataset.x,+e.target.dataset.y];return true
+ }
+ map.onpointermove=e=>{if(point(e))draw()};
+ map.onclick=e=>{if(point(e)){map.focus({preventScroll:true});choose()}};
+ map.onkeydown=e=>{
+  const dir={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];
+  if(!dir&&!['Enter',' '].includes(e.key))return;
+  e.stopPropagation();e.preventDefault();
+  if(dir){cursor=[Math.min(W-1,Math.max(0,cursor[0]+dir[0])),Math.min(H-1,Math.max(0,cursor[1]+dir[1]))];draw()}else if(!e.repeat)choose()
+ };
+ draw();map.focus({preventScroll:true})
+}
+Object.assign(window,{openZone,allZones,zoneAt,zoneLabel,zoneHas,initZones,zoneName:k=>names[k]});
+})();
+;(()=>{
+const jobs=[
+ ['butcher','Butchery'], ['dissect','Dissection'], ['construction','Construction'],
+ ['repair','Vehicle repair'], ['strip','Strip vehicles'], ['farm','Farming'],
+ ['trees','Cut trees'], ['planks','Chop planks'], ['fishing','Fishing'],
+ ['sorting','Sort loot'], ['disassembly','Disassembly'], ['patrol','Patrol']
+];
+
+const first=id=>S.people.find(p=>p.id===id);
+const note=s=>'<div class="muted small">'+esc(s)+'</div>';
+const inline=s=>'<span class="muted">'+esc(s)+'</span>';
+const maxPriority=2147483647;
+const team=()=>assigned().filter(p=>!p.lost&&!['player','left'].includes(p.role)).map(setup);
+const handTools={kit:'Butchering kit',scalpel:'Scalpel',hammer:'Hammer',wrench:'Socket wrench set',hoe:'Hoe',saw:'Wood saw',axe:'Wood axe',driver:'Screwdriver',rod:'Basic fishing rod',sickle:'Sickle',hacksaw:'Hacksaw'};
+const goods={food:'Meal',water:'Water',bandages:'Bandage',gear:'Clothing',...handTools,tools:'Tools',herbs:'Herbs',cloth:'Cloth',seeds:'Seeds',planks:'Plank',wood:'Log',metal:'Metal'};
+const profiles={mara:{Survival:3,Mechanics:2},eli:{Traps:3,Athletics:2},jo:{Traps:2,'Food handling':3},ruth:{Survival:3,Tailoring:2},finn:{Fabrication:3,Electronics:2},ada:{Survival:3,'Health care':1},nell:{Fabrication:2,Electronics:1},beck:{Mechanics:2,Survival:2}};
+function setup(p){
+ p.prio??=Array(12).fill(0);
+ p.bag??={water:1};p.rules??={};p.used??={};p.speech??=1;
+ p.skills??={Speech:p.speech,...profiles[p.id],[p.skill||'Survival']:p.level??1};
+ p.memory??=[];return p
+}
+function skillOf(p,k){
+ if(!p||!k)return 0;
+ const name=k.toLowerCase().replace(/^social$/,'speech').replace(/^healthcare$/,'health care');
+ return Object.entries(setup(p).skills).find(([s])=>s.toLowerCase()===name)?.[1]||0
+}
+const skills=p=>Object.entries(setup(p).skills).sort(([a,x],[b,y])=>y-x||a.localeCompare(b));
+function initPeople(){
+ for(const [key] of jobs)S.zones[key]??=key!=='dissect';
+ S.zones.study=S.zones.mop=S.zones.parts=true;S.zones.mine=false;
+ const seed={mara:{2:5,7:3},eli:{11:5},jo:{5:5,9:2},ruth:{0:3,1:4,9:2},finn:{3:5,4:2},ada:{5:4,8:3},nell:{9:4,10:3}};
+ for(const p of S.people){
+  setup(p); Object.assign(p.prio,seed[p.id]||{});
+  if(p.id==='beck')p.bag.rod=1
+ }
+ for(const k in handTools){S.stock[k]??=1;S.player[k]??=0}
+ S.player.gear??=2;
+ S.localWork=[2,2,3,2,1,4,3,2,8,2,2,Infinity];
+}
+const ranked=p=>jobs.map((j,i)=>i).filter(i=>p.prio[i]>0).sort((a,b)=>p.prio[b]-p.prio[a]);
+const samples=['Small game','Specimen','Build Fence Posts','Damaged fitting','Removable seat','Harvest ripe crops','Standing tree','Cut logs','Deep, fishable water','Spare parts to sort','Dismantle an appliance','Current shift'];
+const equipment=[
+ ['kit','Butchering 1'],['scalpel','Fine cutting 1'],['hammer','Hammering for this step'],
+ ['wrench','Wrenching for this part'],['wrench','Wrenching for this part'],null,
+ ['axe','Axe 1'],['axe','Axe 1'],['rod','Fishing rod 1'],null,['driver','Screw driving 1'],null
+];
+const notes=[
+ 'Large bodies also need a nearby butchering rack and a suitable saw. A worker may refuse a species.',
+ 'A worker may refuse a species. The corpse must be unclaimed.',
+ 'The selected step determines skill, materials and tools. The example uses timber and a hammer.',
+ 'The part must need repair. Each part has its own skill, tool and material requirements.',
+ 'Check the part, tools and lifting capacity. Another worker may be using the same vehicle.',
+ 'Ordinary harvest needs no hand tool. Tilling needs digging, planting needs seed and warmth. Some crops need grass cutting.',
+ 'Look for trees, trunks or stumps in the zone.',
+ 'Logs must be inside the wood zone.',
+ 'A worker can fetch an available rod or use one they already carry.',
+ 'Unsorted items need matching destinations. The example sorts loose parts.',
+ 'Each item has its own disassembly requirements. The example uses a screwdriver.',
+ 'Patrol duty takes precedence during a scheduled shift. While on watch the guard responds to noise.'
+];
+function toolHere(k,p){return p?.bag[k]>0||(storedQty(k)>0)}
+function looseParts(){return S.supply.piles.filter(v=>v.k==='parts'&&v.n>0&&zoneAt('sorting',v.x,v.y)&&!zoneAt('parts',v.x,v.y))}
+function remaining(i){return i===9?looseParts().length:S.localWork[i]}
+function issue(i,p){
+ const [key]=jobs[i],t=equipment[i];
+ if(!S.zones[key])return 'Missing zone · '+zoneName(key);
+ if(i===9&&!S.zones.parts)return 'Missing zone · '+zoneName('parts');
+ if(i===2&&!S.blueprint)return 'Choose a blueprint';
+ const mark=['%','%',null,'O','O','=','T','/','~',';',':',null][i];
+ if(mark&&!zoneHas(key,mark))return 'No '+['corpse','corpse','','vehicle','vehicle','field','tree','log','deep, fishable water','loose parts','item'][i]+' in zone';
+ if(!remaining(i))return 'No work left';
+ if((i===2||i===7)&&(!S.stock.wood||i===2&&!storedQty('wood')))return 'No log available';
+ if(i===3&&(!S.stock.metal||!storedQty('metal')))return 'Missing material · Metal';
+ if(p&&((i===2&&skillOf(p,'Fabrication')<1)||((i===3||i===4)&&skillOf(p,'Mechanics')<1)))return 'Needs '+(i===2?'Fabrication':'Mechanics')+' 1';
+ if(t&&!toolHere(t[0],p)&&!(t[2]&&toolHere(t[2],p)))return 'Missing tool · '+handTools[t[0]];
+ return ''
+}
+function dutyOf(p){
+ if(p.role!=='resident'||busy(p.id)||p.lost)return;
+ if(onPatrol(p.id))return 11;
+ return ranked(p).find(i=>i!==11&&!issue(i,p))
+}
+function doWork(i){
+ if(i==null||i===11||!remaining(i))return;
+ if(i===9){
+  const v=looseParts()[0],dest=S.zoneList.parts.find(z=>z.enabled);
+  if(v&&dest){v.x=dest.rect[0];v.y=dest.rect[1]}
+  return
+ }
+ if(i===0&&S.stock.game)S.stock.game--;
+ S.localWork[i]--;
+ if(i===2||i===7)S.stock.wood--;
+ if(i===3)S.stock.metal--;
+ const gain=[{pantry:2},{}, {}, {}, {metal:2},{pantry:2},{wood:3},{planks:3},{pantry:2},{},{metal:1}][i];
+ for(const [k,n] of Object.entries(gain))S.stock[k]=(S.stock[k]||0)+n;
+ inventoryMoved()
+}
+function tickPeople(before){
+ if(S.now<=before)return;
+ for(const p of S.people){
+  if(p.role==='travelling'&&p.arrival<=S.now){p.role='guard';p.remote=true;continue}
+  if(p.role==='returning'&&p.arrival<=S.now){p.role='resident';p.remote=false;continue}
+  if(p.role!=='resident'||busy(p.id)||p.lost||onPatrol(p.id))continue;
+  for(const j of ranked(p)){
+   if(j===11)continue;
+   const reason=issue(j,p);
+   if(!reason)break;
+   p.lastAttempt??={};p.lastAttempt[j]={reason,turn:S.now,where:zoneLabel(jobs[j][0])};
+  }
+  const i=dutyOf(p);
+  if(i==null)continue;
+  if(S.now-before>=1){doWork(i);p.lastWork=jobs[i][1]+' · '+stamp()}
+ }
+}
+function availability(p){
+ const run=busy(p.id);
+ if(p.lost)return tag('Lost','red');
+ if(run)return tag(run.end<=S.now?'Ready':run.type==='mission'?'Away':'Busy',run.end<=S.now?'green':'yellow');
+ if(p.role==='guard')return tag(p.remote?'At destination':'Guarding','pink');
+ if(p.role==='travelling'||p.role==='returning')return tag(p.role==='travelling'?'Travelling':'Returning','yellow');
+ if(p.role==='follower')return tag(p.home?'With you · post held':'With you','cyan');
+ return onPatrol(p.id)?tag('On patrol','pink'):tag('On site','green')
+}
+function inspectPerson(p){
+ if(!p)return;
+ const i=S.people.indexOf(p),parts=['Head','Torso','Arms','Legs'];
+ const stats=['Strength','Dexterity','Intelligence','Perception'].map((s,j)=>line(s,8+(i+j*3)%4)).join('');
+ const hp=parts.map((s,j)=>line(s,(j===2&&p.id==='finn'&&!p.used.bandages?'[#######...]':'[##########]')+' · '+[0,8,3,5][j]+' enc.')).join('');
+ modal(p.name+' / Character',split(
+   box('Attributes',stats+line('Speed',100)+line('Status',availability(p)))+box('Health / encumbrance',hp),
+   box('Skills',table(['Skill','Practice','Knowledge'],skills(p).map(([k,v])=>[esc(k),v,v])))+
+   box('Profile',line('Traits',['Quick','Light sleeper','Outdoorsman','Fast learner'][i%4])+line('Proficiencies',['Carpentry','Foraging','Gardening','Wound care'][i%4])+line('Bionics',p.id==='beck'?'Power storage':'None')+line('Effects',p.id==='finn'&&!p.used.bandages?'Bruised arm':'None')))+
+   (p.experience?box('Completed field assignments',Object.entries(p.experience).map(([skill,count])=>line(esc(skill),count)).join('')):'')+
+   (S.supply.served[p.id]?.length?line('Locker issue',esc(S.supply.served[p.id].map(x=>x.slot).join(', '))):'')+
+   acts(btn('People',()=>openPerson(p.id)),btn('Close',closeModal,'flat')))
+}
+
+
+function role(p,next,home=false){
+ p.home=home;p.role=next;
+ if(next==='returning'||next==='travelling')p.arrival=S.now+2;
+ else p.remote=false;
+ log(p.name+' · '+({resident:'Stationed',guard:'On guard',travelling:'En route',returning:'Returning to camp',follower:'Following you',left:'Parted ways'})[next]);openPerson(p.id)
+}
+function roleButtons(p){
+ if(busy(p.id)||S.radio||p.lost||p.remote||p.role==='travelling'||p.role==='returning')return '';
+ const held=p.role==='resident'||p.home;
+ return acts(
+  p.role!=='follower'?btn('Come with me',()=>role(p,'follower',held),'primary'):'',
+  held&&p.role!=='resident'?btn('Return to duties',()=>role(p,'resident',true),'primary'):'',
+  !held&&p.role==='follower'&&!isHidden('workers')?btn('Station here',()=>{role(p,'resident',true);if(!isHidden('jobs'))bulk(p)},'primary'):'',
+  held&&!isHidden('workers')?btn('Unassign',()=>confirmBox('Remove from roster?',esc(p.name)+' leaves the camp post and follows you. Saved priorities will be inactive.','Remove from roster',()=>role(p,'follower')),'warn'):'')
+}
+function openPerson(id){go('people',id)}
+const crewCSS='<style>.crewChoices{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px}.crewChoices button{text-align:left}.crewNum{width:5.4ch;box-sizing:content-box;padding:.2em .25em;background:#071022;color:#bce9ff;border:1px solid #405470;border-radius:0;font:inherit;text-align:center}.crewNum:focus{outline:2px solid #ffd77a}.crewNum:invalid{color:#ff9979}.crewChat input{width:100%;min-width:0}.crewChat{display:grid;grid-template-columns:1fr auto;gap:6px;margin:.5em 0}</style>';
+const remote=p=>S.radio||p.remote||p.role==='travelling'||p.role==='returning';
+function people(sub){
+ const ps=S.people.filter(p=>!['player','left'].includes(p.role));
+ if(!ps.length)return box('Roster',note('No companions.'));
+ const p=setup(ps.find(q=>q.id===sub)||ps[0]),r=busy(p.id),i=dutyOf(p),radio=remote(p);
+ const list=table(['Person','Best skill','Status'],ps.map(q=>[
+  btn((q===p?'> ':'')+q.name,()=>openPerson(q.id),q===p?'primary':'flat'),esc(skills(q)[0].join(' ')),availability(q)]));
+ const roster=box('People  /  '+team().length+' assigned',list);
+ if(p.lost)return crewCSS+split(roster,box(p.name,note('Lost on mission.')));
+ const atWork=p.role==='resident',unavailable=r&&r.type!=='order';
+ const duty=ranked(p).map(j=>tag(jobs[j][1]+' '+p.prio[j],issue(j,p)?'yellow':'cyan')).join(' / ');
+ const sheet=box(p.name,line('Assignment',tag(({resident:'Stationed',guard:'Guard',follower:p.home?'Camp post held':'Following',travelling:'To '+p.destination,returning:'Returning'})[p.role],'white'))+
+  (p.mounted?line('Travel','Mounted'):'')+(r?runList([r]):atWork?line('Current duty',i==null?inline('Idle'):btn(jobs[i][1],()=>inspectDuty(i),'flat')):'')+
+  (atWork||p.home?line('Priorities',duty||inline('None')):'')+(p.lastWork?line('Last work',esc(p.lastWork)):'')+
+  acts(btn('Inspect',()=>inspectPerson(p)),(atWork||p.home)&&canEdit()?btn('Edit priorities',()=>go('duties',p.id)):'')+roleButtons(p));
+ const contacts=unavailable?note('Away on assignment. See the return options above.'):
+  acts(btn(radio?'Radio':'Talk',()=>talk(p),'primary'),radio?'':btn('Give to use',()=>items(p,'use'),'quickUse',false,'U / Give to use'),
+   radio?'':btn('Hold this',()=>items(p,'hold')),radio?'':btn('Trade',()=>items(p,'trade')),
+   radio||r||onPatrol(p.id)?'':btn('One-off order',()=>orders(p)),btn('Follower rules',()=>rules(p)),radio?'':btn('Inspect pack',()=>items(p,'pack')))+
+  (radio?note('Radio contact. Item handoffs need an in-person meeting.'):onPatrol(p.id)?note('Patrol active. Call them along to interrupt the shift.'):'');
+ return crewCSS+split(roster,sheet+box('Personal orders',contacts))
+}
+function talk(p){
+ if(remote(p))return native(p);
+ const i=p.role==='resident'?ranked(p).find(j=>issue(j,p)):undefined,why=i==null?'':issue(i,p);
+ const greeting=p.role==='follower'?'I’m right here. Where to?':why.includes('fishing rod')&&first('beck')?.bag.rod?'I could fish if I had a rod. Last I saw, Beck had one.':why?jobs[i][1]+' will have to wait. '+why+'.':dutyOf(p)!=null?'I’m on '+jobs[dutyOf(p)][1].toLowerCase()+'. What’s up?':'Got a moment to spare. What do you need?';
+ const say=()=>{
+  const text=el('crew-say').value.trim();if(!text)return;
+  const reply=/camp|request|board/i.test(text)&&p.role==='resident'?'We can look through the requests together.':/missing|work|job|duty|need/i.test(text)?greeting:/trade|take|use|hold/i.test(text)?'Show me what you have.':/how are|feeling/i.test(text)?'Glad you asked. I could use a quiet night for once.':'Let’s talk it over. What would help most right now?';
+  p.memory.push([text,reply]);talk(p)
+ };
+ modal('Talk / '+p.name,box(p.name,esc(greeting)+p.memory.slice(-3).map(([text,response])=>'<p>'+tag('You  ','cyan')+esc(text)+'</p>'+esc(response)).join(''))+
+  '<div class="crewChat"><input id="crew-say" aria-label="Message" maxlength="180" placeholder="Ask about work or how they feel">'+btn('Say',say,'primary')+'</div>'+
+  note('Offline chat sample. Replies are scripted.')+
+  acts(btn('Dialogue options',()=>native(p)),i!=null&&p.role==='resident'?btn('What’s missing?',()=>inspectDuty(i)):'',
+   p.role==='resident'?btn('Camp requests',()=>campRequests(p.id)):'',btn('Trade',()=>items(p,'trade'))));
+ const input=el('crew-say');input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();say()}};input.focus()
+}
+function native(p){
+ const radio=remote(p),r=busy(p.id);
+ const story=(name,text)=>modal(name,box(p.name,esc(text))+acts(btn('Back',()=>native(p))));
+ const move=()=>modal('Choose a destination',acts(...['North field','West wood','Old road'].map(place=>btn(place,()=>{p.destination=place;role(p,'travelling',p.role==='resident'||p.home)}))));
+ const drop=()=>{let n=0;for(const k in p.bag)if(!p.keep?.[k]){n+=p.bag[k];S.stock[k]=(S.stock[k]||0)+p.bag[k];p.bag[k]=0}log(n+' items dropped at camp');render()};
+ const b=(name,fn,disabled=false)=>btn(name,fn,'',disabled);
+ const gate=radio||!!r||onPatrol(p.id);
+ modal(p.name+(radio?' / Radio':' / Dialogue options'),
+  box('Orders',acts(b('Abilities',()=>inspectPerson(p)),b('Go to location',move,!!r),b('Stay here',()=>{role(p,'guard',p.role==='resident'||p.home);p.remote=radio},!!r),
+    b('Current activity',()=>modal(p.name+' / Activity',(r?runList([r]):line('Now',dutyOf(p)!=null?esc(jobs[dutyOf(p)][1]):availability(p)))+acts(btn('Carry on',closeModal),btn('Goals',()=>story('Goals',p.home||p.role==='resident'?'Keep this camp running.':'Travel with you.'))))),
+    b('One-off order',()=>orders(p),gate),b('Pickup list',()=>pickup(p)),b('Rules',()=>rules(p)),b('Drop unused items',drop,radio),b('Trade',()=>items(p,'trade'),radio),b('Use item',()=>items(p,'use'),radio),b('Hold item',()=>items(p,'hold'),radio)))+
+  box('Conversation',acts(...['Teach me','Host seminar','Learn from me'].map((l,i)=>b(l,()=>lesson(p,i),gate)),
+   b('History',()=>story('History','I used to fix things at the mill. I never thought I’d come back here.'),radio),
+   b('Chitchat',()=>{p.socialUntil=S.now+6;story('Chitchat','Good to take a breather. Let’s do that again sometime.')},radio||p.socialUntil>S.now),
+   b('Any missions?',()=>story('Personal missions','Nothing I need help with today.')),b('Tutorial',()=>story('Working together','Set job priorities on the board. Higher numbers go first. Zero turns a job off.')),
+   b('Camp',()=>go('overview')),p.role==='resident'&&!radio?b('Camp requests',()=>campRequests(p.id)):'',
+   p.home&&radio&&p.role!=='resident'?b('Return to camp',()=>role(p,'returning',true)):'',
+   b('Part ways',()=>confirmBox('Part ways?',esc(p.name)+' will leave the group. Trust −2, anger +1.','Leave',()=>role(p,'left')),!!r||radio)))+roleButtons(p))
+}
+function lesson(p,k){
+ const teach=k===2,topic=teach?'Athletics':skills(p)[0][0];
+ if(p.asked>S.now||p.tired)return modal('Training',note(p.tired?'Too tired to teach.':'Ask again after '+stamp(p.asked)));
+ const begin=()=>{
+  if(!teach&&S.scenario==='bad'){p.asked=S.now+6;return modal('Training',box(p.name,'I need some time. Ask me again later.'))}
+  launch({type:'order',title:['Lesson','Seminar','Practice'][k]+' / '+topic,who:p.id,learn:teach?topic:''},1);openPerson(p.id)
+ };
+ modal('Training',line('Skill',esc(topic))+line('Duration','1h')+(!teach?note('Persuasion depends on trust, value and anger. The sketch outcome controls this example.'):'')+acts(btn(teach?'Start teaching':'Come on, we’re friends.',begin,'primary')))
+}
+
+
+function items(p,mode,message=''){
+ if(remote(p)||p.lost)return;
+ p.packSeen=true;
+ const use=mode==='use',locked=mode==='pack',trade=mode==='trade',used=['food','water','gear','bandages'];
+ const hand=(key,take=false,fromBag=false)=>{
+  const source=(take||fromBag)?p.bag:S.player;
+  if(!source[key])return;
+  if(use&&p.used[key]&&['gear','bandages'].includes(key))return items(p,mode,key==='gear'?'My clothes are fine, thanks.':'I’m already patched up.');
+  if(!take&&!use&&Object.values(p.bag).reduce((a,b)=>a+b,0)>=12)return items(p,mode,'My pack is full. Trade something back first.');
+  source[key]--;
+  const target=take?S.player:use?p.used:p.bag;
+  target[key]=(target[key]||0)+1;
+  p.keep??={};
+  if(mode==='hold')p.keep[key]=true;
+  if(take&&!p.bag[key])delete p.keep[key];
+  const msg=use?p.name+({food:' ate a meal.',water:' drank some water.',gear:' changed clothes.',bandages:' used a bandage.'}[key]):
+   p.name+(take?' returned ':' took ')+goods[key].toLowerCase()+'.';
+  log(msg);items(p,mode,msg)
+ };
+ const rows=Object.entries(goods).filter(([k])=>locked?p.bag[k]>0:use?used.includes(k):p.bag[k]||S.player[k]||k==='rod').map(([k,name])=>[
+   esc(name)+(p.keep?.[k]?tag(' *','yellow'):''),S.player[k]||0,p.bag[k]||0,locked?'':acts(
+    btn(use?'Use now':trade?'Give':'Give to hold',()=>hand(k),'',!S.player[k]),
+    trade?btn('Take back',()=>hand(k,true),'flat',!p.bag[k]):use&&p.bag[k]?btn('Use from pack',()=>hand(k,false,true),'flat'):'')]);
+ modal(p.name+' / '+({pack:'Pack',use:'Use this',hold:'Hold this',trade:'Trade'})[mode],
+  (message?tag(message,'white'):'')+
+  (locked?(rows.length?table(['Item','Carried'],rows.map(r=>[r[0],r[2]])):tag('Empty.','muted')):table(['Item','You',esc(p.name),''],rows))+
+  (use?'':note('* Held items are kept when dropping unused items.'))+
+  acts(btn('Done',render,'primary'),...['use','hold','trade'].filter(k=>k!==mode).map(k=>btn({use:'Give to use',hold:'Hold this',trade:'Trade'}[k],()=>items(p,k),'flat'))))
+}
+const recipes=[['Bandages',1,{cloth:1},{bandages:2}],['Wooden planks',1,{wood:1},{planks:3}],['Herbal meal',1,{herbs:1,pantry:1},{food:1}]];
+function orders(p){
+ if(busy(p.id)||onPatrol(p.id)||remote(p))return render();
+ const choices=[
+  ['Sort loot',1,9],['Build',3,2],['Mine',3,null,{}, {metal:2}],['Mop',1],['Read a book',2],['Read an e-book',2],['Read in order',3],['Study in zone',2],
+  ['Strip vehicle',3,4],['Repair vehicle',2,3],['Chop planks',1,7],['Butcher',2,0],['Cut trees',3,6],['Fish',2,8],['Farm',3,5],['Disassemble',2,10]];
+ const craft=()=>modal(p.name+' / Craft item',table(['Recipe','Needs','Time',''],recipes.map(([title,h,cost,gain])=>[esc(title),format(cost),h+'h',btn('Choose',()=>review(['Craft · '+title,h,null,cost,gain]))]))+acts(btn('Back',()=>orders(p))));
+ const format=o=>Object.entries(o).map(([k,v])=>v+' '+(goods[k]||k)).join(', ');
+ const review=([title,h,i,cost={},reward={},reading])=>{
+  if(!reading&&title.startsWith('Read')){
+   const books=title==='Read an e-book'?[['Small Engine Repair','Mechanics'],['Field Notes','Survival']]:[['First Aid Handbook','Health care'],['Home Repairs','Fabrication'],['Trail Guide','Survival']];
+   const run=list=>review([title,h*list.length,i,cost,reward,list]);
+   return modal(title+' / '+p.name,table(['Title','Skill',''],books.map(b=>[esc(b[0]),esc(b[1]),btn('Read',()=>run([b]))]))+
+    acts(title==='Read in order'?btn('Read all in order',()=>run(books),'primary'):'',btn('Other tasks',()=>orders(p),'flat')))
+  }
+  const otherZone=({Mine:'mine',Mop:'mop','Study in zone':'study'})[title];
+  const missing=otherZone&&!S.zones[otherZone]?otherZone:i!=null&&!S.zones[jobs[i][0]]?jobs[i][0]:null;
+  const reason=(missing&&'Missing zone · '+zoneName(missing))||(i!=null&&issue(i,p))||Object.keys(cost).filter(k=>S.stock[k]<cost[k]).map(k=>'Need '+cost[k]+' '+k).join(' · ');
+  const start=()=>{
+   if(busy(p.id)||onPatrol(p.id)||remote(p))return render();
+   for(const [k,v] of Object.entries(cost))S.stock[k]-=v;
+   launch({type:'order',title,who:p.id,reward,job:i,reading},h);
+   log(p.name+' · '+title+' / '+h+'h');openPerson(p.id)
+  };
+  modal(title+' / '+p.name,(reading?line('Reading',esc(reading.map(b=>b[0]).join(' → '))):'')+line('Estimated time',h+'h')+(i!=null?line('Target',esc(i===2?S.blueprint:samples[i])):'')+
+   (format(cost)?line('Spend now',esc(format(cost))):'')+(format(reward)?line('Result',esc(format(reward))):'')+
+   (reason?tag(reason,'yellow'):'')+acts(missing?btn('Zone Manager',()=>openZone(missing,()=>orders(p))):btn('Start order',start,'primary',!!reason),
+    i!=null&&reason?btn('Check requirements',()=>inspectDuty(i)):'',btn('Other tasks',()=>orders(p),'flat')))
+ };
+ modal(p.name+' / One-off order',box('Activities','<div class="crewChoices">'+choices.map(x=>btn(x[0]+' · '+x[1]+'h',()=>review(x),x[2]!=null&&issue(x[2],p)?'warn':'')).join('')+btn('Craft item',craft)+'</div>')+
+  acts(btn('Guard here',()=>role(p,'guard',p.role==='resident'||p.home)),btn(p.mounted?'Dismount':'Mount up',()=>p.mounted?review(['Dismount',1]):S.scenario==='bad'?modal('Mount up',note('No suitable mount nearby.')):review(['Mount up',1]))))
+}
+function startMenial(){
+ const workers=availableWorkers().map(setup),reason=S.stock.food<2?'Not enough food for three hours.':issue(9);
+ const start=p=>{launch({type:'order',who:p.id,title:'Sort loot',job:9},1/6);openPerson(p.id)};
+ modal('Menial labor',line('Local work','Sort loose items')+line('Food check','3 hours')+
+  (reason?tag(reason,'yellow')+(S.radio?'':acts(S.stock.food<2?btn('Food',()=>go('stores','food')):btn('Sorting zones',()=>inspectDuty(9)))):'')+
+  (workers.length?acts(...workers.map(p=>btn(p.name,()=>start(p),'',!!reason))):note('No available workers.')))
+}
+function finishOrder(r,silent=false){
+ if(!S.runs.includes(r)||r.end>S.now)return;
+ const p=first(r.who),gain=Object.entries(r.reward||{});
+ for(const [k,n] of gain)S.stock[k]=(S.stock[k]||0)+n;
+ if(p){
+  const stopped=r.job==null?'':issue(r.job,p);
+  if(r.job!=null&&!stopped){
+   if(r.job===9){for(let n=remaining(9);n>0;n--)doWork(9)}
+   else doWork(r.job)
+  }
+  if(['Mount up','Dismount'].includes(r.title))p.mounted=r.title==='Mount up';
+  if(r.learn)p.skills[r.learn]=(p.skills[r.learn]||0)+1;
+  if(r.reading)for(const [title,skill] of r.reading){p.skills[skill]??=0;p.skills[skill]=Math.max(p.skills[skill],Math.min(3,p.skills[skill]+1))}
+  p.lastWork=r.title+' · '+stamp(r.end)+(stopped?' / '+stopped:'')
+ }
+ removeRun(r);if(!silent){log((p?.name||'Worker')+' finished '+r.title);render()}
+}
+
+const toggles=['Use guns','Use grenades','Quiet equipment','Avoid friendly fire','Pick up items','Bash obstacles','Sleep','Complain','Pulp corpses','Close doors','Lock doors','Follow closely','Avoid doors','Avoid locks','Hold the line','Ignore noise','Do not engage','Follow at 2 tiles'];
+const presets={Engagement:['Close','Weak targets','Hit by player','All','Free fire','No movement','None'],Aim:['When convenient','Fast','Precise','Strict'],Recharge:['Some','Most','All','None','Little'],Reserve:['Some','Most','All','None','Little']};
+
+function pickup(p){
+ const list=p.rules.Pickup||[];
+ const add=()=>{const v=el('pick-name').value.trim();if(v&&!list.includes(v))p.rules.Pickup=[...list,v];pickup(p)};
+ modal(p.name+' / Pickup list',note('Add names or patterns. Select a rule to remove it.')+
+  '<div class="crewChat"><input id="pick-name" maxlength="64" aria-label="Pickup pattern" placeholder="*bandage*">'+btn('Add',add,'primary')+'</div>'+
+  (list.length?acts(...list.map(v=>btn('− '+v,()=>{p.rules.Pickup=list.filter(k=>k!==v);pickup(p)}))):note('No pickup filters.'))+
+  acts(btn('Follower rules',()=>rules(p)),btn('Clear',()=>{p.rules.Pickup=[];pickup(p)},'warn',!list.length)));
+ el('pick-name').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();add()}}
+}
+function rules(p){
+ const set=(k,v)=>{if(v===undefined)delete p.rules[k];else p.rules[k]=v;rules(p)};
+ const checkboxes=toggles.map((name,i)=>{
+  const on=p.rules[name]??[0,2,3,6,7,8,9,11,15].includes(i);
+  return [btn((on?'[x] ':'[ ] ')+name,()=>set(name,!on),on?'':'flat'),btn('Default',()=>set(name),'flat',p.rules[name]===undefined)]
+ });
+ const cycles=Object.entries(presets).filter(([k])=>p.id==='beck'||!['Recharge','Reserve'].includes(k)).map(([k,arr])=>{
+  const index=arr.indexOf(p.rules[k]||arr[0]);return btn(k+' / '+arr[index],()=>set(k,arr[(index+1)%arr.length]))
+ });
+ const copy=(out=false)=>{
+  const transfer=(q,group)=>{
+   const [src,dest]=out?[p,q]:[q,p];
+   for(const k of group==='All'?[...toggles,...Object.keys(presets),'Pickup']:group==='Behaviors'?toggles:[group]){
+    const v=src.rules[k];if(v===undefined)delete dest.rules[k];else dest.rules[k]=Array.isArray(v)?[...v]:v
+   }
+   log(src.name+' to '+dest.name+' · '+group);rules(p)
+  };
+  const names=S.people.filter(q=>q!==p&&!q.lost&&!['player','left'].includes(q.role)).map(setup);
+  modal(p.name+(out?' / Export to':' / Import from'),table(['Follower','Copy category'],names.map(q=>[esc(q.name),acts(...['Behaviors',...Object.keys(presets),'Pickup','All'].map(k=>btn(k,()=>transfer(q,k),k==='All'?'warn':'flat')))]))+acts(btn('Back',()=>rules(p))))
+ };
+ const cat=arr=>table(['Behavior',''],arr);
+ modal(p.name+' / Follower rules',acts(btn('Import',()=>copy()),btn('Export',()=>copy(true)),btn('Pickup list',()=>pickup(p)),btn('Default all',()=>{p.rules={};rules(p)},'warn'),btn('Done',render,'primary'))+
+  box('Select to cycle',acts(...cycles))+
+  (onPatrol(p.id)?tag('Patrol overrides Ignore noise. Your personal setting resumes after the shift.','yellow'):'')+split(cat(checkboxes.slice(0,9)),cat(checkboxes.slice(9))))
+}
+const canEdit=()=>!S.radio&&!isHidden('jobs');
+function bulk(p,i){
+ if(!canEdit())return;
+ const title=p?p.name+' / All duties':i!=null?jobs[i][1]+' / All workers':'Whole roster';
+ const targets=p?[p]:team();
+ const set=(v,source)=>{
+   if(!source&&(!Number.isSafeInteger(v)||v<0||v>maxPriority))return;
+   for(const q of targets){
+     if(source)q.prio=[...source.prio];
+     else if(i!=null)q.prio[i]=v;
+     else q.prio.fill(v);
+   }
+   log(title+' · '+(source?'Copied from '+source.name:v?'priority '+v:'disabled'));go('duties',p?.id||jobs[i]?.[0]||'');
+ };
+ const update=()=>{
+   const el=document.getElementById('duty-fill');
+   if(el.reportValidity())set(el.valueAsNumber);
+ };
+ const copy=p&&team().length>1?box('Copy all priorities from',acts(...team().filter(q=>q!==p).map(q=>btn(q.name,()=>set(null,q))))):'';
+ modal(title,(p?acts(btn('Inspect',()=>inspectPerson(p)),btn('Edit individually',()=>go('duties',p.id),'primary')):'')+acts('<label>Priority <input class="crewNum" id="duty-fill" type="number" value="1" min="0" max="2147483647" step="1" required></label>',btn('Set all',update,'primary'),btn('Clear all',()=>set(0),'warn'))+copy);
+}
+function stat(i){
+ const c=coverage(i);
+ return '<button class="flat coverage" type="button" onclick="inspectDuty('+i+')" title="Inspect '+esc(jobs[i][1])+'">'+tag(c.state,c.tone)+'</button>';
+}
+
+
+function coverage(i){
+ const enabled=team().filter(p=>p.prio[i]>0);
+ const active=enabled.filter(p=>dutyOf(p)===i);
+ const present=enabled.filter(p=>p.role==='resident'&&!busy(p.id)&&(i===11||!onPatrol(p.id)));
+ const reasons=(present.length?present:enabled).map(p=>issue(i,p));
+ const why=S.radio?'':reasons.length?(reasons.every(Boolean)?(new Set(reasons).size===1?reasons[0]:'Different blockers'):''):issue(i);
+ let state,tone='yellow';
+ if(S.radio){state=enabled.length+' assigned';tone='muted'}
+ else if(!enabled.length){state='Unstaffed';tone='muted'}
+ else if(why){state=why.startsWith('No ')?'No work':'Blocked'}
+ else if(active.length){state=i===11?'On patrol':active.length+' active';tone='green'}
+ else if(i===11){state='Off shift';tone='muted'}
+ else if(!present.length){state='Busy / away';tone='muted'}
+ else{state='Queued';tone='cyan'}
+ return {state,tone,why,enabled,active}
+}
+function blocker(i){
+ const {why}=coverage(i);
+ return why?tag(why.replace('Missing zone · ','Zone · ').replace('Missing tool · ','Tool · '),'yellow'):inline('—')
+}
+function inspectDuty(i){
+ const c=coverage(i),[key,name]=jobs[i],t=equipment[i];
+ const enabled=c.enabled.map(p=>[btn(p.name,()=>inspectPerson(p),'flat'),String(p.prio[i]),availability(p),
+   S.radio?inline('Unknown'):c.active.includes(p)?tag('Active','green'):issue(i,p)?tag(issue(i,p),'yellow'):inline(i===11?'Scheduled':p.role!=='resident'||busy(p.id)?'Away or busy':'Queued')]);
+ const spare=free().map(setup).filter(p=>!p.prio[i]);
+ const add=p=>{
+  const field=el('duty-new');if(!canEdit()||!field.reportValidity()||!Number.isSafeInteger(field.valueAsNumber))return;
+  p.prio[i]=field.valueAsNumber;log(p.name+' / '+name+' '+p.prio[i]);render();inspectDuty(i)
+ };
+ const zoneLine=k=>line(zoneName(k),esc(zoneLabel(k)))+acts(btn('Zone Manager',()=>openZone(k,()=>inspectDuty(i)),S.zones[k]?'flat':'primary'));
+ const observed=c.enabled.filter(p=>p.lastAttempt?.[i]).map(p=>{const a=p.lastAttempt[i];return line(esc(p.name)+' · '+stamp(a.turn),esc(a.reason+' / '+a.where))});
+ const problem=(c.why?'<div class="yellow cause">'+esc(c.why)+'</div>':'')+(!S.radio&&observed.length?'<details><summary>Last attempts</summary>'+observed.join('')+'</details>':'');
+ const tool=k=>{
+  const holders=S.people.filter(p=>p.packSeen&&!p.lost&&!remote(p)&&!busy(p.id)&&p.bag?.[k]&&!['left','player'].includes(p.role));
+  return line(handTools[k],tag(storedQty(k)+' stored'+(S.stock[k]>storedQty(k)?' / '+(S.stock[k]-storedQty(k))+' outside storage':'')+' / '+(S.player[k]||0)+' on you',toolHere(k)?'green':'yellow'))+
+    (holders.length?acts(...holders.map(p=>btn(p.name+'’s pack',()=>openPerson(p.id),'flat'))):'')
+ };
+ const zone=S.radio?note('Inspect the work site in person.'):
+  box('Work site',zoneLine(key)+(i===9?zoneLine('parts'):'')+line('Target',esc(i===2?S.blueprint||'Select a blueprint':samples[i]))+
+    (i===9?line('Loose items',remaining(i)):'')+'<details><summary>Requirements</summary>'+note(notes[i])+'</details>')+
+  (t?box(t[1],tool(t[0])+(t[2]?tool(t[2]):'')+(!S.zones.storage||S.stock[t[0]]>storedQty(t[0])?zoneLine('storage'):'')+acts(btn('Stores',()=>go('stores'),'flat'))):'');
+ const assign=canEdit()&&spare.length?box('Assign','<label>Priority <input type="number" id="duty-new" min="1" max="2147483647" step="1" value="1" required></label>'+acts(...spare.map(p=>btn('+ '+p.name,()=>add(p))))):'';
+ modal(name+' / '+c.state,problem+(enabled.length?table(['Assigned','Priority','Status','Duty'],enabled):'')+
+  (i===11?patrolDetails():'')+zone+assign)
+}
+function editPriority(el,commit=false){
+ const p=first(el.dataset.worker),i=Number(el.dataset.job);
+ if(!canEdit()||!p||!team().includes(p))return;
+ if(!el.validity.valid||!Number.isSafeInteger(el.valueAsNumber)||el.valueAsNumber<0||el.valueAsNumber>maxPriority){
+   if(commit)el.value=p.prio[i];else return
+ }
+ p.prio[i]=el.valueAsNumber;
+ el.classList.toggle('empty',!p.prio[i]);
+ jobs.forEach((j,index)=>{
+  const count=document.getElementById('duty-count-'+index);if(count)count.innerHTML=stat(index);
+  const reason=document.getElementById('duty-issue-'+index);if(reason)reason.innerHTML=blocker(index)
+ });
+ if(commit&&String(p.prio[i])!==el.defaultValue){
+   el.defaultValue=String(p.prio[i]);log(p.name+' · '+jobs[i][1]+' priority '+p.prio[i])
+ }
+}
+function duties(sub){
+ const ps=team(),edit=canEdit();
+ const style=crewCSS+'<style>.crewGrid td,.crewGrid th{padding:3px 4px}.crewGrid td:focus-within,.crewGrid .selected{background:#16334c}.crewGrid tr:hover{background:#102641}.crewGrid button{padding:3px 5px;white-space:nowrap}.crewGrid{white-space:nowrap}.crewGrid .crewNum{width:4ch;padding:.16em .1em}</style>';
+ const grid=table(['Duty',...ps.map(p=>btn(p.name,()=>edit?bulk(p):inspectPerson(p),p.id===sub?'primary':'flat',false,'Inspect or edit '+p.name)),'Coverage','Blocker'],jobs.map(([key,title],i)=>[
+    btn(title,()=>edit?bulk(null,i):inspectDuty(i),key===sub?'primary':'flat',!ps.length,'Set this duty for everyone'),
+    ...ps.map(p=>edit?'<input type="number" min="0" max="2147483647" step="1" required aria-label="'+esc(p.name+' '+title)+'" class="crewNum'+(sub===p.id?' selected':'')+(!p.prio[i]?' empty':'')+'" data-worker="'+esc(p.id)+'" data-job="'+i+'" value="'+p.prio[i]+'" onfocus="this.select()" oninput="editPriority(this)" onchange="editPriority(this,true)" onkeydown="if(event.key===\'Enter\'){this.blur()}">':tag(p.prio[i],p.prio[i]?'cyan':'muted')),
+    '<span id="duty-count-'+i+'">'+stat(i)+'</span>',
+    '<span id="duty-issue-'+i+'">'+blocker(i)+'</span>']),'crewGrid');
+ return style+box('Recurring duties  /  '+ps.length+' assigned',
+   '<div class="across dutyTop">'+note(edit?'Select a name or duty for bulk edits.':S.radio?'Read only over radio. Return to camp to edit.':'Job editing is hidden.')+
+   (edit?btn('Set / clear roster',()=>bulk(),'flat small',!ps.length):S.radio?'':btn('Manage listings',manageListings))+'</div>'+
+   (ps.length?grid:note('No assigned workers.')))
+}
+function alertsPeople(){
+ if(!stationed().length)return [{label:'No workers stationed',note:'Assign a follower',tab:'people',tone:'yellow'}];
+ return jobs.map((j,i)=>i).filter(i=>coverage(i).state==='Blocked').map(i=>({label:jobs[i][1],note:coverage(i).why,fn:()=>inspectDuty(i),tone:'yellow'}))
+}
+Object.assign(window,{people,duties,initPeople,finishOrder,openPerson,editPriority,alertsPeople,inspectDuty,startMenial,skillOf,initCompanion:setup,tickPeople,inspectPerson,handTools});
+})();
+;(() => {
+  // A listing belongs to a facility. Its destination, route or cargo belongs to the run.
+  const kinds={
+    gather:['Gather materials','Supplies',3,3,'Survival'],
+    wood:['Collect firewood','Supplies',3,3,'Survival'],
+    forage:['Forage for plants','Supplies',4,3,'Survival'],
+    trap:['Trap small game','Supplies',6,2,'Traps'],
+    hunt:['Hunt large animals','Supplies',6,1,'Marksmanship'],
+    logs:['Cut logs','Supplies',6,1,'Fabrication',2],
+    clear:['Clear forest','Supplies',6,1,'Fabrication',1],
+    menial:['Menial labor','Supplies',0,1],
+    hideout:['Set up hide site','Outings',6,1,'Survival',3],
+    relay:['Relay to hide site','Outings',1/12,1,'Survival',3],
+    scout:['Scout mission','Outings',0,3,'Survival',3],
+    patrol:['Combat patrol','Outings',0,3,'Survival',3],
+    recruit:['Recruit companions','Outings',96,1,'Speech'],
+    craft:['Craft a batch','Craft',0,3],
+    plow:['Plow fields','Farm',5/60,1],
+    plant:['Plant fields','Farm',1/60,1,'Survival',1],
+    harvest:['Harvest fields','Farm',3/60,1,'Survival',1],
+    survey:['Survey for field','Projects',0,1],
+    expand:['Expand base','Projects',3,1],
+    upgrade:['Upgrade camp','Projects',0,1,'Fabrication',1],
+    works:['Map fortifications','Projects',0,1,'Fabrication',1]
+  };
+  const maps=['logs','clear','hideout','relay','scout','patrol','works'];
+  const gather=['gather','wood','forage','trap','hunt'], routes=['scout','patrol'];
+  const dirs=['NW','N','NE','W','C','E','SW','S','SE'];
+  const mill=()=>S.mill, tile=d=>mill().map[d], label=d=>d==='C'?'Camp':d+' '+(tile(d).use||tile(d).terrain);
+  const fields=()=>dirs.filter(d=>tile(d).use==='Farm');
+  const actual=p=>p.state==='Growing'&&S.now>=p.ripe?'Ripe':p.state;
+  const plots=(d,k)=>tile(d).plots.filter(p=>actual(p)===({plow:'Bare',plant:'Plowed',harvest:'Ripe'})[k]);
+  const stockNames={pantry:'food to distribute',food:'rations'};
+  const inStore=k=>storedQty(k);
+  const contents=obj=>Object.entries(obj).filter(([,n])=>n>0).map(([k,n])=>n+' '+(stockNames[k]||k)).join(', ');
+  const move=(from,to,obj)=>Object.entries(obj).forEach(([k,n])=>{if(from)from[k]=(from[k]||0)-n;if(to)to[k]=(to[k]||0)+n});
+  const valid=r=>S.runs.includes(r)&&S.now>=r.end;
+  const hits=chance=>S.scenario==='good'||(S.scenario!=='bad'&&Math.random()<Math.min(1,chance));
+  const jobs=()=>S.runs.filter(r=>r.type==='mission'||r.type==='project'||r.kind==='craft');
+  function listing(k,d='C',variant='',hours=null,components={}){
+    const [base,group,h,limit,skill='',min=0]=kinds[k];
+    const name=base+(variant?' / '+variant:'');
+    const key=[k,d,variant].join('|');
+    const type=group==='Projects'?'project':'mission';
+    return {kind:k,dir:d,variant,key,name,group,limit,skill,min,hours:hours??h,components,type};
+  }
+  function here(a){return jobs().filter(r=>r.kind===a.kind&&r.dir===a.dir&&(r.variant||'')===a.variant)}
+  function setBuilding(d,name,ripe=false){
+    const t=tile(d);t.use=name;
+    if(name==='Farm')t.plots=Array.from({length:12},(_,i)=>({state:!ripe?'Bare':i<6?'Ripe':i<9?'Plowed':'Bare',crop:i<6&&ripe?'Wheat':''}));
+  }
+  function initMissions(){
+    const m=S.mill={map:{},sites:{},history:[],attempt:0,crew:0,seen:{},walls:{},pipe:0};
+    dirs.forEach((d,i)=>m.map[d]={terrain:['Grass','Field','Rural road','Forest','Field','Field','Dirt','Grass','Rural road'][i],use:'',add:[],blocked:d==='SE'});
+    setBuilding('C','Camp');setBuilding('N','Farm',true);
+    for(let y=-4;y<=4;y++)for(let x=-5;x<=5;x++){
+      const id=x+','+y;
+      const terrain=x===0&&y===0?'Camp':y===1?'Field':x<-2&&y===0?'Forest road':x===-3?'Forest trail':x<=-2?'Forest':y===-3?'Swamp':y===0?'Road':x===3?'Forest':'Field';
+      m.sites[id]={x,y,id,terrain,trees:terrain.startsWith('Forest')?12:0};
+    }
+    const jo=launch({...listing('scout'),title:'Scout mission [C] · east',who:'jo',points:['2,0','3,0']},8);
+    jo.start=1;jo.end=9;
+    const finn=launch({...listing('gather'),title:'Gather materials [C]',who:'finn',prepared:true},3);
+    finn.start=4;finn.end=7;
+  }
+  const adjacent=()=>dirs.filter(d=>!tile(d).use);
+  const options=d=>['Field','Rural road'].includes(tile(d).terrain)?['Canteen','Farm','Garage','Livestock','Storehouse','Workshop']:[];
+  function postings(){
+    const rows=[];
+    for(const k in kinds){
+      if(['upgrade','works','craft','plant','plow','harvest'].includes(k))continue;
+      if(k==='survey'&&!adjacent().some(d=>tile(d).terrain!=='Field'))continue;
+      if(k==='expand'&&!adjacent().length)continue;
+      rows.push(listing(k));
+    }
+    for(const d of ['C',...dirs.filter(d=>d!=='C'&&tile(d).use)]){
+      rows.push(listing('craft',d));
+      if(tile(d).use==='Farm')for(const k of ['plow','plant','harvest'])rows.push(listing(k,d));
+      const add=(name,h,inputs)=>{if(!tile(d).add.includes(name))rows.push(listing('upgrade',d,name,h,inputs))};
+      if(d==='C'){
+        add('Water well',60,{planks:4,metal:2}); add('Root cellar',36,{wood:5});
+        if(mill().pipe<3)add('Salt water pipe '+(mill().pipe+1)+'/3',30,{metal:3,planks:1});
+      }else{
+        const project={Farm:'Fence',Canteen:'Root cellar',Garage:'Workbench',Workshop:'Workbench',Livestock:'Fence',Storehouse:'Shelving'};
+        add(project[tile(d).use],24,{wood:5,metal:1});
+      }
+    }
+    rows.push(listing('works','C','Trench'),listing('works','C','Spiked trench'));
+    return rows;
+  }
+  const styles='<style>.cmgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}.cmgrid button{font:inherit;text-align:center;padding:.5em .1em;white-space:normal}.cmchart{display:grid;grid-template-columns:repeat(11,1fr);margin:3px 0;gap:2px}.cmchart button{min-width:0;padding:2px 0;font:inherit;line-height:1.15;text-align:center}.cmsearch{box-sizing:border-box;width:100%;margin-bottom:.4em;padding:.35em;font:inherit;color:inherit;background:#060e18;border:1px solid #426078}.cmrows tbody tr[hidden]{display:none}.cmrows tr td{padding-block:3px}.cmrows td:first-child button{text-align:left}.cmplan.stack{gap:7px}.cmplan .acts{margin:0}.cmplan .small{line-height:1.45}@media(min-width:791px){.cmrows .scrolltable{max-height:clamp(240px,100vh - 330px,570px);scroll-padding-top:3em;overscroll-behavior:contain}.cmrows th{position:sticky;top:0;z-index:1;background:#112236}}</style>';
+  function page(sub,build){
+    const type=build?'project':'mission',view=x=>go(build?'construction':'missions',x);
+    const all=postings().filter(a=>a.type===type&&!isHidden(a.key));
+    const active=jobs().filter(r=>build?r.type==='project':r.type!=='project').sort((a,b)=>a.end-b.end);
+    const filters=build?['Projects']:['All','Supplies','Outings','Craft','Farm'];
+    const group=kinds[sub]?.[1]||sub||filters[0];
+    const nav=acts(...filters.map(x=>btn(x,()=>view(x),group===x?'primary':'')),
+      btn('Running '+active.length,()=>view('active'),sub==='active'?'primary':''),
+      build?'':btn('Emergency recall',emergencyRecall,'flat',!jobs().length));
+    if(sub==='active'){
+      const history=mill().history.filter(e=>e.type===type).slice(0,6);
+      return styles+nav+box('Assignments',runList(active))+(history.length?box('Returns',history.map(x=>'<div>'+esc(x.text)+'</div>').join('')):'');
+    }
+    const rows=all.filter(a=>group==='All'||group===a.group).map(a=>{
+      const rs=here(a), count=new Set(rs.map(r=>r.crewId??r.id)).size;
+      const cap=count>=a.limit, ready=rs.some(valid);
+      const n=a.group==='Farm'?plots(a.dir,a.kind).length:null;
+      const time=n!==null?n+' plots':a.kind==='menial'?'Local':a.kind==='craft'?'Recipe':maps.includes(a.kind)?'Route':fmtTime(a.hours);
+      const blocked=n===0?'No plots':a.kind==='plant'&&S.scenario==='bad'?'Cold soil':a.kind==='relay'&&!Object.values(mill().sites).some(t=>t.cache)?'No cache':a.variant==='Spiked trench'&&!Object.values(mill().walls).includes(1)?'No trench':a.kind==='menial'&&!S.supply.piles.some(x=>x.k==='parts'&&zoneAt('sorting',x.x,x.y)&&!zoneAt('parts',x.x,x.y))?'No items':'';
+      const note=ready?'Ready':cap?eta(rs[0].end):count?count+'/'+a.limit+' out':blocked||time;
+      return [btn(a.name,()=>choose(a),blocked&&!count?'flat unavailable':'flat'),esc(label(a.dir)),tag(note,ready?'green':count||blocked?'yellow':'muted')];
+    });
+    const search='<input class="cmsearch" type="search" aria-label="Filter missions" placeholder="/ Filter by name or facility" oninput="var n=0;this.parentNode.querySelectorAll(\'tbody tr\').forEach(r=>{r.hidden=![r.cells[0],r.cells[1]].some(c=>c.textContent.toLowerCase().includes(this.value.trim().toLowerCase()));n+=!r.hidden});this.nextElementSibling.hidden=n!==0;this.parentNode.querySelector(\'.scrolltable\').scrollTop=0"><div class="muted" hidden>No matches.</div>';
+    const list=box(build?'Camp projects':'Missions',rows.length?'<div class="cmrows">'+(rows.length>6?search:'')+table(['Work','From','Status'],rows)+'</div>':tag('No current listings.','muted'));
+    if(build){
+      const local=S.radio?'':box('Local construction',line('Zone',esc(zoneLabel('construction')))+line('Blueprint',tag(S.blueprint||'None'))+acts(btn('Construction blueprint',()=>openZone('construction'),'primary')));
+      return styles+nav+split(list,local+box('Camp upgrades',dirs.filter(d=>tile(d).use).map(d=>line(label(d),esc(tile(d).add.join(', ')||'—'))).join('')));
+    }
+    const farm=fields().map(d=>line(label(d),esc(plotText(d)))).join('');
+    const caches=Object.values(mill().sites).filter(t=>t.cache).map(t=>line(coords(t),esc(contents(t.cache)||'Empty'))).join('');
+    const notes=mill().history.filter(e=>e.type==='mission').slice(0,2).map(x=>'<div>'+esc(x.text)+'</div>').join('');
+    return styles+nav+split(list,box('Fields',farm)+(caches?box('Hide sites',caches):'')+
+      box('Available',line('Workers',esc(availableWorkers().map(p=>p.name).join(', ')||'—'))+line('Food',S.stock.food*250+' kcal'))+(notes?box('Reports',notes):''));
+  }
+  function plotText(d){
+    const groups={};
+    for(const p of tile(d).plots){const n=(p.crop?p.crop+' ':'')+actual(p).toLowerCase();groups[n]=(groups[n]||0)+1}
+    return Object.entries(groups).map(([s,n])=>n+' '+s).join(', ');
+  }
+  function choose(a){
+    const rs=here(a);
+    const start=()=>a.kind==='craft'?openCraft(a.dir):a.kind==='menial'?startMenial():pick({...a,workers:[],points:[],send:{},take:{},crop:'Wheat',material:'',seeds:0});
+    if(!rs.length&&a.kind==='relay'&&!Object.values(mill().sites).some(t=>t.cache))return modal(a.name,line('Needs','An established hide site')+acts(btn('Close',closeModal)));
+    if(!rs.length)return start();
+    modal(a.name,line('From',esc(label(a.dir)))+runList(rs)+(rs.length<a.limit?acts(btn('Dispatch another',start,'primary')):''));
+  }
+  const point=id=>mill().sites[id];
+  const dist=(t,u=point('0,0'))=>6*Math.max(Math.abs(t.x-u.x),Math.abs(t.y-u.y));
+  const coords=t=>[t.x?t.x>0?6*t.x+'E':-6*t.x+'W':'',t.y?t.y>0?6*t.y+'S':-6*t.y+'N':''].filter(Boolean).join(' ')||'Camp';
+  function span(from,to){
+    const a=point(from),b=point(to),n=dist(a,b)/6;
+    if(!n)return [from];
+    return Array.from({length:n+1},(_,i)=>Math.round(a.x+(b.x-a.x)*i/n)+','+Math.round(a.y+(b.y-a.y)*i/n));
+  }
+  function overmap(a){
+    const k=a.kind, path=a.points, route=routes.includes(k),wall=k==='works',link=k==='relay',logs=k==='logs'||k==='clear';
+    const target=point(path.at(-1)),last=target||point('0,0');
+    const mileage=path.reduce((n,id,i)=>n+dist(point(id),point(path[i-1]||'0,0')),0);
+    const lineIds=wall&&path.length===2?span(...path):[];
+    const drawn=route?path.flatMap((id,i)=>span(path[i-1]||'0,0',id)):lineIds;
+    const hint=route?'Choose checkpoints up to 90 tiles. Return to camp included.':logs?'Select forest, forest road or trail 1–50 tiles away.':wall?'Choose two points on one row or column, 2–90 tiles away.':link?'Choose an existing cache 10–90 tiles away.':'Choose forest, swamp or field 10–90 tiles away.';
+    function ok(t){
+      const d=dist(t);
+      if(route)return t!==last&&mileage+dist(t,last)<=90;
+      if(logs)return d>0&&d<=50&&t.trees>0;
+      if(wall)return d>=2&&d<=90&&t.terrain!=='Road'&&(path.length!==1||t!==last&&(t.x===last.x||t.y===last.y));
+      return d>=10&&d<=90&&(link?!!t.cache:!t.cache&&t.terrain!=='Road');
+    }
+    const grid=Object.values(mill().sites).map(t=>{
+      const selected=path.includes(t.id),mark=selected?'X':drawn.includes(t.id)?'+':t.cache?'H':mill().walls[t.id]?'#':({Forest:'F','Forest road':'r','Forest trail':'t',Swamp:'~',Road:'=',Field:'.',Camp:'@'})[t.terrain];
+      return btn(mark,()=>{
+        a.points=route||wall&&path.length===1?[...path,t.id]:[t.id];a.take={};pick(a);
+      },selected?'primary':drawn.includes(t.id)?'routeMark':mill().seen[t.id]?'green':'',!ok(t),coords(t)+' / '+t.terrain+(t.cache?' / hide site':'')+(mill().seen[t.id]?' / scouted':''));
+    });
+    let text='<div class="small">'+hint+'</div><div class="cmchart">'+grid.join('')+'</div><div class="small muted">@ camp · F forest · r forest road · t trail · . field · ~ swamp · = road · H cache · # trench · 6 tiles/step</div>'+
+      acts(tag(path.map(id=>coords(point(id))).join(' → ')||'No target','white'),btn('Undo',()=>{a.points.pop();a.take={};pick(a)},'flat',!path.length));
+    let err=!target?'Choose a destination.':'',work=a.hours,miles=mileage+dist(last),items={};
+    if(wall){
+      a.segment=lineIds;
+      const spikes=a.variant==='Spiked trench';
+      if(!lineIds.length)err='Choose both ends.';
+      else if(lineIds.some(id=>['Camp','Road'].includes(point(id).terrain)))err='The line crosses unsuitable terrain.';
+      else if(spikes&&lineIds.some(id=>mill().walls[id]!==1))err='Select a complete stretch of existing trench.';
+      else if(!spikes&&lineIds.some(id=>mill().walls[id]))err='Trench already present.';
+      work=lineIds.length*3;items={wood:lineIds.length,...(spikes?{metal:lineIds.length}:{})};
+    }else if(logs&&target){
+      work+=target.trees*.75;
+      text+=line('Trees',esc(target.trees+' estimated / '+(k==='logs'?'haul timber':'leave trunks on site')));
+    }else if(route){
+      a.route=drawn;text+=line('Risk',tag(k==='patrol'?'Combat, injury or death':'Encounters possible','yellow'));
+    }else if(target){
+      text+=cargo(a,'send',S.player,'Take from your pack');
+      if(link){
+        text+=cargo(a,'take',target.cache,'Bring back to camp');
+        if(!contents(a.take)&&!contents(a.send))err='Select cargo in either direction.';
+      }
+      const load=o=>Object.entries(o).reduce((s,[key,n])=>s+n*({wood:5,metal:3,planks:2,water:1,cloth:0.25,herbs:.1}[key]||1),0);
+      text+=line('Hauling trips',Math.max(1,Math.ceil(Math.max(load(a.take),load(a.send))/5)));
+      miles*=Math.max(1,Math.ceil(Math.max(load(a.take),load(a.send))/5));
+    }
+    text+=line('Trip',esc(miles+' tiles / '+fmtTime(miles/5)+' travel'));
+    return {text,err,work:work+miles/5,items};
+  }
+  function cargo(a,key,stock,heading){
+    const rows=Object.keys(stock).filter(k=>stock[k]>0).map(k=>{
+      const n=a[key][k]||0;
+      const change=add=>{a[key][k]=n+add;pick(a)};
+      return [esc(stockNames[k]||k),stock[k],acts(btn('−',()=>change(-1),'',!n),tag(n),btn('+',()=>change(1),'',n>=stock[k]))];
+    });
+    return '<details'+(contents(a[key])?' open':'')+'><summary>'+esc(heading)+' / '+esc(contents(a[key])||'none')+'</summary>'+(rows.length?table(['Item','Held','Load'],rows):tag('Empty'))+'</details>';
+  }
+  function details(a){
+    const k=a.kind,d=a.dir;
+    if(maps.includes(k))return overmap(a);
+    let work=a.hours,items={...a.components},err='',text='';
+    if(gather.includes(k))text=line('Cycle',esc(fmtTime(a.hours)+' / leave out longer for more attempts'))+line('Risk',tag('Encounters possible. Yield varies.','yellow'));
+    if(k==='recruit')text=line('Search','Survival to find a candidate')+line('Invitation','Speech and camp resources')+line('Offer','Negotiate days of food on return');
+    if(k==='survey'||k==='expand'){
+      text=line('On return',k==='survey'?'Inspect adjacent land for field conversion.':'Choose adjacent land and an expansion.');
+      if(k==='expand'&&!adjacent().some(d=>options(d).length))err='No suitable expansion land.';
+    }
+    if(a.group==='Farm'){
+      const n=plots(d,k).length;
+      text=line('Field',esc(plotText(d)))+line('Eligible',esc(n+' plots / '+fmtTime(work)+' each'));
+      if(!n)err='No eligible plots.';
+      if(k==='plant'){
+        const max=Math.min(n,inStore('seeds'));
+        if(!a.seeds)a.seeds=max;
+        text+=acts(...['Wheat','Buckwheat','Carrot'].map(s=>btn(s,()=>{a.crop=s;pick(a)},s===a.crop?'primary':'')))+
+         acts(tag(inStore('seeds')+' seeds in storage','white'),btn('−',()=>{a.seeds--;pick(a)},'',a.seeds<=1),tag(a.seeds+' to sow'),btn('+',()=>{a.seeds++;pick(a)},'',a.seeds>=max));
+        if(!max&&n)err='No seeds in storage.';
+        if(S.scenario==='bad')err='Soil too cold for planting.';
+        items.seeds=a.seeds;
+        work*=a.seeds;
+      }else work*=n;
+    }
+    if(k==='upgrade'){
+      const qty=items.wood||items.planks;
+      if(qty){
+        if(!a.material)a.material=items.wood?'wood':'planks';
+        delete items.wood;delete items.planks;items[a.material]=qty;
+        text+=acts(tag('Materials','white'),...['wood','planks'].map(m=>btn(qty+' '+m,()=>{a.material=m;pick(a)},a.material===m?'primary':'')));
+      }
+      if(a.variant.startsWith('Salt'))text+=line('Route',esc('Swamp / '+(2-mill().pipe)+' more sections after this'));
+      work/=Math.max(1,a.workers.length);
+      text+=line('Crew',esc(a.workers.length+' selected / shared work'));
+    }
+    return {text,err,work,items};
+  }
+  function pick(a){
+    const k=a.kind,multi=k==='upgrade',{text,err,work,items}=details(a);
+    const hours=Math.round(work*60)/60;
+    const food=Math.ceil(hours*(a.workers.length||1)/4);
+    if(food)items.food=food;
+    const workers=availableWorkers().map(p=>({p,lv:skillOf(p,a.skill)||0})).sort((a,b)=>b.lv-a.lv);
+    const buttons=workers.map(({p,lv})=>{
+      const chosen=a.workers.includes(p.id);
+      const select=()=>{a.workers=chosen?a.workers.filter(id=>id!==p.id):multi?[...a.workers,p.id]:[p.id];pick(a)};
+      return btn(p.name+(a.skill?' '+lv:'')+(p.role==='follower'?' / follower':''),select,chosen?'primary':'',lv<a.min);
+    });
+    const shortages=Object.entries(items).filter(([k,n])=>n>inStore(k)).map(([k,n])=>(n-inStore(k))+' '+(stockNames[k]||k));
+    const why=err||(shortages.length?'Short by '+shortages.join(', '):'')||(!workers.some(w=>w.lv>=a.min)?'No eligible worker.':'');
+    const costs=contents(items)+(food?' ('+food*250+' kcal)':'');
+    const names=a.workers.map(id=>person(id).name).join(', ');
+    modal(a.name,'<div class="stack cmplan">'+line('From',esc(label(a.dir)))+text+
+      (a.limit>1?line('Positions',here(a).length+' / '+a.limit+' taken'):'')+line('Duration',tag(fmtTime(hours),'white'))+line('Camp cost',esc(costs||'None'))+
+      '<div class="small muted">'+esc((multi?'Crew':'Worker')+(a.skill?' / '+a.skill+(a.min?' '+a.min+' required':''):''))+'</div>'+acts(...buttons)+
+      (why?tag(why,'yellow'):'')+acts(btn('Dispatch'+(names?' '+names:''),()=>dispatch(a,hours,items),'primary',!!why||!names),btn('Cancel',closeModal))+'</div>');
+  }
+  function dispatch(a,hours,items){
+    if(here(a).length>=a.limit||a.workers.some(id=>busy(id))||Object.entries(items).some(([k,n])=>n>inStore(k)))return render();
+    const k=a.kind,t=point(a.points.at(-1));
+    move(S.stock,null,items);
+    if(k==='hideout'||k==='relay'){
+      t.cache??={};move(t.cache,null,a.take);move(S.player,t.cache,a.send);
+    }
+    if(k==='logs'||k==='clear'){
+      const cut=k==='clear'?t.trees:Math.ceil(t.trees/2);
+      t.trees-=cut;a.timber=k==='clear'?0:cut*2;
+      if(t.trees<5){t.terrain=t.terrain==='Forest road'?'Road':'Field';t.trees=0}
+    }
+    const title=(k==='upgrade'||k==='works'?a.variant:a.name)+' ['+a.dir+']'+(t?' '+coords(t):'');
+    const crewId=k==='upgrade'?'crew'+(++mill().crew):undefined;
+    for(const who of a.workers)launch({...a,title,who,crewId},hours);
+    log(a.workers.map(id=>person(id).name).join(', ')+' / '+title+' started.');
+    go(a.type==='project'?'construction':'missions','active');
+  }
+  function collect(r,report){
+    const members=r.crewId?jobs().filter(a=>a.crewId===r.crewId):[r];
+    const names=members.map(a=>person(a.who).name).join(', ');
+    members.forEach(removeRun);
+    const text=stamp()+' · '+names+' / '+r.title+' / '+report;
+    mill().history.unshift({text,type:r.type});log(text);render();
+  }
+  function survey(r,d='',note=''){
+    if(!valid(r))return render();
+    const t=d?tile(d):null,field=r.kind==='survey';
+    const err=!t?'':t.use?'Already occupied.':t.blocked?'Vehicle in the way. Try another tile.':
+      field?t.terrain==='Field'?'Already a field.':t.terrain==='Forest'||t.terrain==='Rural road'?'Ground obstructed. Try another tile.':'':
+      !options(d).length?'No matching expansion. Try another tile.':'';
+    const grid='<div class="cmgrid">'+dirs.map(p=>btn(label(p),()=>survey(r,p),d===p?'primary':'',p==='C')).join('')+'</div>';
+    const finish=()=>{if(valid(r))collect(r,r.converted?.length?'Converted '+r.converted.join(', '):'Survey ended.')};
+    const choose=name=>{
+      if(!valid(r)||tile(d).use)return render();
+      if(field){
+        t.terrain='Field';(r.converted??=[]).push(d);
+        survey(r,'',d+' converted. Check another tile or finish.');
+      }else{
+        setBuilding(d,name);collect(r,d+' / '+name+' established.');
+      }
+    };
+    modal(r.name,styles+line('Surveyor',esc(person(r.who).name))+'<div class="stack">'+
+      (note?tag(note,'green'):'')+tag('Choose land next to camp.','white')+grid+
+      (err?tag(err,'yellow'):d?acts(...(field?['Convert to field']:options(d)).map(s=>btn(s,()=>choose(s),'primary'))):'')+
+      acts(btn('Finish survey',finish),btn('Decide later',closeModal))+'</div>');
+  }
+  function interview(r,n){
+    const p=person(r.who);
+    if(!r.candidate){
+      const survival=skillOf(p,'Survival'),speech=skillOf(p,'Speech');
+      const support=Math.min(5,Math.floor(S.stock.food/12)+dirs.filter(d=>tile(d).use).length-1);
+      const met=hits((3+survival)/20),heard=met&&hits((1+speech+support)/20);
+      const i=mill().attempt++;
+      const name=['Kit','Inez','Sol','Yara','Luca','Bess'][i%6]+(i>=6?' '+(Math.floor(i/6)+1):'');
+      const skill=['Survival','Food handling','Tailoring'][i%3];
+      r.candidate={i,name,skill,failure:!met?'Nobody found.':!heard?name+' declined to hear an offer.':'',
+        desire:Math.floor(Math.random()*6),appeal:Math.floor(Math.random()*9)-5+Math.min(3,Math.floor((speech+support)/3))};
+    }
+    const c=r.candidate,days=Math.floor(S.stock.food/10);
+    if(c.failure)return confirmBox('Recruiter / '+p.name,esc(c.failure),'Receive return',()=>{if(valid(r))collect(r,c.failure)});
+    if(n===undefined)n=Math.min(days,c.desire);
+    const appeal=c.appeal+n-c.desire, chance=Math.min(100,(11+appeal)*5);
+    modal('Recruiter / '+p.name,'<div class="stack">'+line('Candidate',tag(c.name))+
+      line('Attributes',esc('STR '+(8+c.i%3)+'   DEX 9   INT 8   PER 10'))+line('Top skills',esc(c.skill+' 4, Athletics 3, Mechanics 2'))+
+      line('Requested',c.desire+' days of food')+line('Camp supply',days+' days')+
+      acts(btn('−',()=>interview(r,n-1),'',!n),tag(n+' days / '+n*2500+' kcal','white'),btn('+',()=>interview(r,n+1),'',n>=days))+
+      line('Recruit chance',tag(chance+'%','green'))+acts(btn('Make offer',()=>{
+        if(!valid(r)||n>days)return render();
+        const joined=hits(chance/100);
+        if(joined){
+          const q={skills:{[c.skill]:4,Athletics:3,Mechanics:2,Speech:2},id:'arrival'+c.i,name:c.name,role:'follower',home:false,skill:c.skill,level:4,speech:2,prio:Array(12).fill(0)};
+          initCompanion(q);S.people.push(q);S.stock.food-=n*10;
+        }
+        const msg=c.name+(joined?' joined as a follower.':' declined the offer.');
+        collect(r,msg);modal('Recruitment',esc(msg)+acts(btn('Done',closeModal)));
+      },'primary'),btn('Not interested',()=>{if(valid(r))collect(r,'Passed on '+c.name+'.')}))+'</div>');
+  }
+  function result(r){
+    const k=r.kind,d=r.dir,p=person(r.who),t=tile(d),gain={};
+    const out={gain,text:'',apply:()=>{}};
+    const route=routes.includes(k),gathering=gather.includes(k);
+    if(!r.prepared&&(route||gathering)&&!(r.survived??=hits(k==='patrol' ? 0.83 : route ? 0.95 : 0.97))){
+      out.text='Lost on assignment.';out.lost=true;
+      out.apply=()=>{p.lost=true;p.home=false;p.role='lost'};
+      return out;
+    }
+    if(gathering){
+      const cycles=Math.max(1,Math.floor((S.now-r.start)/kinds[k][2]));
+      const scale=r.prepared?1:Math.max(1,Math.floor(cycles*(.4+(r.effort??=Math.random())*.6+(skillOf(p,r.skill)||0)/6)));
+      const found={gather:{cloth:4,wood:2,metal:1},wood:{wood:6},forage:{herbs:3,pantry:2},trap:{game:1},hunt:{game:2}}[k];
+      if(r.prepared||(r.success??=hits(.8)))for(const item in found)gain[item]=found[item]*scale;
+      out.text=cycles+' cycle'+(cycles===1?'':'s')+(contents(gain)?'':' / nothing found');
+    }
+    if(k==='logs'){gain.wood=r.timber;out.text='Logs hauled back.'}
+    if(k==='clear')out.text='Area cleared. Trunks left on site.';
+    if(k==='hideout'||k==='relay'){
+      Object.assign(gain,r.take);out.text='Cache holds '+(contents(point(r.points.at(-1)).cache)||'no items')+'.';
+    }
+    if(route){
+      const points=r.route||r.points;
+      out.text=(k==='patrol'?'Patrolled ':'Surveyed ')+r.points.map(id=>coords(point(id))).join(' → ')+'. '+new Set(points).size+' locations checked.';
+      out.apply=()=>points.forEach(id=>mill().seen[id]=true);
+    }
+    if(k==='works'){
+      out.text=r.variant+' finished over '+dist(point(r.points[0]),point(r.points[1]))+' tiles.';
+      out.apply=()=>r.segment.forEach(id=>mill().walls[id]=r.variant==='Trench'?1:2);
+    }
+    if(k==='upgrade'){
+      out.text=r.variant+' completed at '+label(d)+'.';
+      out.apply=()=>{t.add.push(r.variant);if(r.variant.startsWith('Salt'))mill().pipe++};
+    }
+    if(r.group==='Farm'){
+      const all=plots(d,k),ps=k==='plant'?all.slice(0,r.seeds):all;
+      if(k==='harvest'){
+        const crops=[...new Set(ps.map(p=>p.crop))];
+        gain.pantry=ps.length*(1+Math.floor(skillOf(p,'Survival')/2));gain.seeds=Math.ceil(ps.length/2);
+        out.text='Harvested '+crops.join(', ')+' / '+ps.length+' plots.';
+      }else out.text=ps.length+' plots '+(k==='plow'?'plowed.':'sown with '+r.crop+'.');
+      out.apply=()=>{
+        if(k==='plant')S.player.seeds+=r.seeds-ps.length;
+        ps.forEach(q=>{q.state=k==='plant'?'Growing':k==='plow'?'Plowed':'Bare';q.crop=k==='plant'?r.crop:'';q.ripe=S.now+({Wheat:48,Buckwheat:36,Carrot:24}[r.crop]||0)});
+      };
+    }
+    return out;
+  }
+  function finishMission(r){
+    if(!valid(r))return render();
+    if(r.kind==='recruit')return interview(r);
+    if(r.kind==='survey'||r.kind==='expand')return survey(r);
+    const crew=r.crewId?jobs().filter(a=>a.crewId===r.crewId):[r];
+    if(crew.some(a=>!valid(a)))return modal('Work in progress',runList(crew));
+    const out=result(r);
+    const report=[out.text,contents(out.gain)].filter(Boolean).join(' / ');
+    confirmBox('Review / '+r.title,line('Worker',esc(crew.map(a=>person(a.who).name).join(', ')))+
+      line('Result',tag(report,out.lost?'red':'green')),'Receive return',()=>{
+        if(!valid(r))return render();
+        out.apply();move(null,S.stock,out.gain);
+        if(out.gain.game)S.localWork[0]+=out.gain.game;
+        if(!out.lost&&r.skill)for(const member of crew){
+          const p=person(member.who);p.experience??={};p.experience[r.skill]=(p.experience[r.skill]||0)+1;
+        }
+        collect(r,report);
+      });
+  }
+  Object.assign(window,{initMissions,finishMission,campPostings:postings,missions:(s='')=>page(s,false),construction:(s='')=>page(s,true)});
+})();
+// Camp inventory, locker, larder and shared crafting ledger.
+;(()=>{
+  const slots=['Underwear','Socks','Gloves','Shoes','Pants','Shirt','Vest','Body armor',
+    'Helmet','Glasses','Mask','Belt','Holster','Bag','Melee weapon','Ranged weapon'];
+  const names={food:'Rations',pantry:'Food portions',wood:'Wood',cloth:'Cloth',metal:'Metal',tools:'Tools',
+    seeds:'Seeds',herbs:'Herbs',water:'Water',bandages:'Bandages',planks:'Planks',gear:'Gear',
+    vitamins:'Vitamin packs',spoiled:'Spoiled apple',rod:'Fishing rod',parts:'Spare parts',game:'Unprocessed game'};
+  // Illustrative batches. The game resolves requirements, proficiency and costs
+  // from recipe data, while this sketch uses whole hours and 250-kcal portions.
+  const recipes={
+    wrap:{title:'Bandage',id:'bandages',need:{cloth:2},give:{bandages:1},skill:'Health care',min:2,h:1,rate:2},
+    saw:{title:'Saw planks',id:'2x4_from logs',need:{wood:2},give:{planks:4},skill:'Fabrication',min:2,h:1,rate:4,tool:'saw'},
+    soup:{title:'Herbal broth',id:'broth',need:{herbs:2,water:1},give:{pantry:2},skill:'Food handling',min:2,h:2,rate:2,liquid:true},
+    kit:{title:'Tool kit',id:'demo_toolkit',need:{wood:1,metal:3},give:{tools:1},skill:'Mechanics',min:2,h:3,rate:2,tool:'hammer'}
+  };
+  const db=()=>S.supply,tasks=()=>db().requests,archived=t=>['Completed','Cancelled'].includes(t.state);
+  const running=t=>S.runs.find(r=>r.type==='request'&&r.ticket===t.id);
+  const item=k=>window.handTools?.[k]||names[k]||k;
+  const qty=(n,k)=>n+' '+item(k).toLowerCase(),batch=(map,n)=>Object.entries(map).map(([k,v])=>[k,v*n]);
+  const summary=parts=>parts.map(([k,n])=>qty(n,k)).join(' + '),taskName=t=>t.count+' x '+recipes[t.recipe].title;
+  const history=(t,msg)=>t.notes.push(stamp(S.now)+'  '+msg);
+  const titleOf=id=>person(id)?.name||'Unassigned',kcal=n=>(n*250).toLocaleString('en-US')+' kcal';
+  const button=(label,fn,off=false)=>btn(label,fn,'flat',off),note=msg=>'<div class="muted small">'+msg+'</div>';
+  const labels={storage:'Storage',food:'Food',locker:'Locker',parts:'Spare parts',sorting:'Unsorted',butcher:'Corpses'};
+  const zone=k=>btn(labels[k]+' / '+zoneLabel(k),()=>openZone(k),S.zones[k]?'flat':'warn');
+  const home=k=>k==='parts'?'parts':k==='game'?'butcher':k==='gear'?'locker':['pantry','vitamins','spoiled'].includes(k)?'food':'storage';
+  const at=(p,k)=>zoneAt(k,p.x,p.y),zoneNameAt=(p,k)=>S.zoneList[k]?.find(z=>z.enabled&&p.x>=z.rect[0]&&p.x<=z.rect[2]&&p.y>=z.rect[1]&&p.y<=z.rect[3])?.name;
+  const pos=p=>[p.x===15?'':Math.abs(p.x-15)+(p.x>15?'E':'W'),p.y===7?'':Math.abs(p.y-7)+(p.y>7?'S':'N')].filter(Boolean).join(' ')||'Here';
+  const place=p=>Object.keys(labels).filter(k=>at(p,k)).map(k=>zoneNameAt(p,k)||labels[k]).join(' + ')||'Outside zones';
+  const total=a=>a.reduce((s,p)=>s+p.n,0);
+  const piles=(key,z)=>db().piles.filter(p=>p.k===key&&p.n&&(!z||at(p,z)));
+  const stock=k=>total(piles(k,'storage'));
+  function storedQty(k){
+    if(k==='food'||!db()||!S.zoneList)return S.stock[k]||0;
+
+    return stock(k);
+  }
+  function put(k,n,location,until){
+    if(n<=0)return;
+    const dest=S.zoneList?.[home(k)]?.find(z=>z.enabled)?.rect;
+    const [x,y]=location||dest||[15,5];
+    const slot=k==='gear'?db().gearIndex++:null;
+    db().piles.push({k,n,x,y,until:until??(k==='pantry'?S.now+48:null),slot});
+  }
+  function take(a,n){
+    for(const p of a){const delta=Math.min(p.n,n);p.n-=delta;n-=delta;if(!n)break}
+  }
+  function inventoryMoved(){
+    const d=db();if(!d||!S.zoneList)return;
+    for(const [k,n] of Object.entries(S.stock)){
+      if(k==='food'){
+        const delta=n-total(d.larder);
+        if(delta>0)d.larder.push({n:delta,until:null});
+        if(delta<0)take(d.larder,-delta);
+        d.larder=d.larder.filter(p=>p.n);
+        continue;
+      }
+      const all=piles(k),change=n-total(all);
+      if(change<0)take(all.sort((a,b)=>Number(at(b,home(k)))-Number(at(a,home(k)))), -change);
+      if(change>0){
+        if(k==='gear')for(let i=0;i<change;i++)put(k,1);
+        else put(k,change);
+      }
+    }
+    d.piles=d.piles.filter(p=>p.n);
+  }
+  function initStores(){
+    S.zones.food??=true;S.zones.storage??=true;
+    S.supply={id:17,next:20,archive:false,piles:[],larder:[{n:S.stock.food,until:null}],gearIndex:0,
+      distributed:0,eaten:0,prefer:false,enabled:slots.map(()=>true),auto:true,served:{},requests:[]};
+    for(const [k,n] of Object.entries(S.stock)){
+      if(k==='food')continue;
+      if(k==='gear'){for(let i=0;i<n;i++)put(k,1,[19,5]);continue}
+      const shelf=home(k)==='food'?[18,6]:['wood','metal','planks','tools'].includes(k)?[17,5]:[16,5];
+      put(k,n,shelf);
+    }
+    put('vitamins',2,[18,6]);put('spoiled',1,[18,6]);put('parts',1,[12,5]);put('parts',1,[13,5]);
+    for(const [id,recipe,count,state,who,heard,msg] of [
+      [17,'wrap',2,'Blocked','ruth','mara','Short 2 cloth.'],
+      [18,'saw',1,'Pending','mara','mara','Waiting for approval.'],
+      [19,'soup',2,'Pending','ada','eli','Waiting for approval.'],
+      [16,'saw',1,'Completed','mara','mara','4 planks delivered.']
+    ]){
+      const t=makeTicket(id,recipe,count,'C',who,heard);t.state=state;
+      if(state==='Completed')t.approval='Approved';
+      if(state==='Blocked')t.blockers=[msg];
+      history(t,msg);tasks().push(t);
+    }
+  }
+  function stores(sub){
+    inventoryMoved();
+    const tabs=[['stock','Inventory']];
+    if(!isHidden('food')||!isHidden('meal'))tabs.push(['food','Food & rations']);
+    if(!isHidden('requests'))tabs.push(['requests','Requests ('+tasks().filter(t=>!archived(t)).length+')']);
+    if(!isHidden('locker'))tabs.push(['locker','Locker policy']);
+    if(!tabs.some(([k])=>k===sub))sub='stock';
+    return acts(...tabs.map(([k,label])=>btn((k===sub?'> ':'')+label,()=>go('stores',k),k===sub?'primary':'flat')))+
+      ({food:foodView,locker:lockerView,requests:requestView,stock:stockView}[sub])();
+  }
+  function filterInventory(field){
+    const words=field.value.trim().toLowerCase().split(/\s+/);let matches=0;
+    for(const row of field.parentNode.querySelectorAll('tbody tr')){
+      const text=Array.from(row.cells,c=>c.textContent).join(' ').toLowerCase();
+      row.hidden=!words.every(word=>text.includes(word));if(!row.hidden)matches++;
+    }
+    field.nextElementSibling.hidden=matches>0;
+  }
+  function stockView(){
+    const pending=tasks().filter(t=>['Pending','Blocked'].includes(t.state));
+    const keys=new Set([...Object.keys(S.stock),...Object.keys(S.player),...db().piles.map(p=>p.k)]);
+    const rows=[];
+    for(const k of [...keys].sort((a,b)=>item(a).localeCompare(item(b)))){
+      const a=piles(k),have=k==='food'?S.stock.food:total(a),pack=S.player[k]||0;
+      const n=pending.reduce((s,t)=>s+(k==='food'?preview(t).food:(recipes[t.recipe].need[k]||0)*t.count),0);
+      if(!n&&!pack&&!have)continue;
+      const locations=[...new Set(a.map(p=>place(p)+' / '+pos(p)))];
+      rows.push([button(item(k),()=>inspectItem(k)),have||'-',pack||'-',n?tag(n,n>(k==='food'?have:stock(k))?'yellow':'cyan'):'-',
+        k==='food'?tag('Faction larder','muted'):locations.length?tag(locations[0]+(locations.length>1?' +'+(locations.length-1):''),a.some(p=>at(p,home(k)))?'white':'yellow')+
+          (locations.length>1?'<span hidden> '+esc(locations.slice(1).join(' '))+'</span>':''):tag('Your pack','muted')]);
+    }
+    return '<style>.stockGrid td{padding:1px 6px}.stockGrid td button{padding:1px 4px}.stockGrid td:nth-child(n+2):nth-child(-n+4),.stockGrid th:nth-child(n+2):nth-child(-n+4){text-align:center}</style>'+
+      box('Inventory','<div class="storeList"><input class="wide" type="search" aria-label="Search inventory" placeholder="/ Search items or zones" autocomplete="off" oninput="filterInventory(this)">'+
+      '<p class="muted" role="status" hidden>No matching items.</p>'+table(['Item','Camp','Pack','Requested','Location'],rows,'stockGrid')+'</div>');
+  }
+  function inspectItem(k){
+    inventoryMoved();
+    const action=(n,fromPack)=>{
+      const source=fromPack?S.player:S.stock,target=fromPack?S.stock:S.player;
+      if(n>0&&source[k]>=n){source[k]-=n;target[k]=(target[k]||0)+n}
+      render();inspectItem(k);
+    };
+    const transfer=(n,fromPack)=>n?acts(btn(fromPack?'Store one':'Take one',()=>action(1,fromPack)),
+      n>1?button(fromPack?'Store all':'Take all',()=>action(n,fromPack)):''):'';
+    const spots=piles(k),z=home(k),r=S.zoneList[z]?.find(v=>v.enabled)?.rect;
+    const rows=spots.map(p=>[p.n,esc(place(p)+' / '+pos(p)),p.until?stamp(p.until):k==='gear'?gearSlot(p):'-',
+      !at(p,z)&&r?button('Move to '+labels[z],()=>{p.x=r[0];p.y=r[1];render();inspectItem(k)}):'']);
+    modal(item(k),k==='food'?line('Faction larder',kcal(S.stock.food))+line('Packed meals',S.player.food||0)+
+      note('Packed meals stay separate until distributed.')+
+      acts(btn('Place meals in Food zone',()=>{
+        S.stock.pantry+=S.player.food;S.player.food=0;render();inspectItem('pantry');
+      },'primary',!S.player.food||!S.zones.food)):
+      (rows.length?table(['Count','Position',k==='gear'?'Slot':'Expires',''],rows):'')+
+      acts(zone(z))+(k in S.stock||k in S.player?line('Camp',S.stock[k]||0)+transfer(S.stock[k],false)+
+        line('Your pack',S.player[k]||0)+transfer(S.player[k],true):''));
+  }
+  function foodView(){
+    const a=S.stock,d=db(),count=total(piles('pantry','food')),v=total(piles('vitamins','food')),bad=total(piles('spoiled','food'));
+    const expiry=d.larder.find(p=>p.until);
+    const food=box('Larder',line('Available',tag(kcal(a.food),'green')+' / '+a.food+' portions')+
+      table(['Exertion','Full days per person'],[['Extra',10],['Moderate',4],['None',1]].map(([l,m])=>{
+        const n=Math.floor(a.food*250/Math.floor(2500*(10*m+8+6*.85)/24));return [l,bar(n,7,9)+' '+n]
+      }))+(expiry?line('Use by '+stamp(expiry.until),kcal(expiry.n)):'')+
+      (!isHidden('meal')?acts(btn('Have a meal',meal,'primary',!a.food)):'')+
+      (d.eaten?line('You have eaten',kcal(d.eaten)):''));
+    const intake=box('Food zone',line('Ready',tag(count+' portions','white')+' / '+kcal(count))+
+      line('Vitamins',v+' packs')+line('Skipped',tag(bad+' spoiled','yellow'))+
+      acts(zone('food'),zone('storage'))+
+      acts(btn('Distribute food',distribute,'primary',!count&&!v&&S.zones.food&&S.zones.storage),
+        button('Inspect food',()=>inspectItem('pantry')))+
+      (d.distributed?line('Vitamins shared',String(d.distributed)):''));
+    return isHidden('food')?food:split(food,intake);
+  }
+  function meal(){
+    modal('Eat from the larder',line('Available',kcal(S.stock.food))+
+      acts(...[['Snack',2],['Meal',5],['Feast',8]].map(([label,n])=>{
+        const size=Math.min(n,S.stock.food);
+        return btn(label+' / '+kcal(size),()=>{
+          S.stock.food-=size;db().eaten+=size;inventoryMoved();log('You ate '+kcal(size)+'. '+kcal(S.stock.food)+' left.');render();
+        },'primary',!size);
+      })));
+  }
+  function distribute(){
+    if(!S.zones.food||!S.zones.storage){
+      const k=S.zones.food?'storage':'food';
+      return modal('Distribute food',note('Mark both Food and Storage before distributing.')+acts(btn('Mark '+labels[k],()=>openZone(k,distribute),'primary')));
+    }
+    const d=db(),a=S.stock,items=piles('pantry','food'),vit=piles('vitamins','food'),amount=total(items),packs=total(vit);
+    function move(v){
+      for(const p of items){d.larder.push({n:p.n,until:p.until});p.n=0}
+      d.larder.sort((a,b)=>(a.until??Infinity)-(b.until??Infinity));
+      a.food+=amount;a.pantry-=amount;
+      if(v){d.distributed+=packs;take(vit,packs)}
+      log('Distributed '+kcal(amount)+(v?' and '+packs+' vitamin packs':'')+'.');render();
+    }
+    modal('Distribute food',line('Food zone to larder','+'+kcal(amount))+
+      line('New supply',tag(kcal(a.food+amount),'green'))+line('Vitamin packs',String(packs))+
+      note('Skip spoiled, inedible or alcoholic items and food below −6 enjoyment.')+
+      acts(btn('Food only',()=>move(false),'primary',!amount),btn('Include vitamins',()=>move(true),'',!packs)));
+  }
+  const gearIndex=p=>[2,1,3,6,7,9,5,4,13,0,8,10,11,12,14,15][p.slot%16];
+  const gearSlot=p=>slots[gearIndex(p)];
+  const day=()=>Math.floor((S.now-6)/24);
+  function serviceList(){
+    const d=db();if(!S.zones.locker||!d.auto)return [];
+    const stock=piles('gear','locker').filter(p=>d.enabled[gearIndex(p)]);
+    if(d.prefer)stock.sort((a,b)=>Number(gearIndex(b)===7)-Number(gearIndex(a)===7));
+    const queue=[];
+    for(const p of free()){
+      const prev=d.served[p.id]||[];
+      if(prev.some(g=>g.day===day()))continue;
+      const i=stock.findIndex(g=>!prev.some(v=>v.slot===gearSlot(g)));
+      if(i>=0)queue.push({p,g:stock.splice(i,1)[0]});
+    }
+    return queue;
+  }
+  function tickStores(oldNow){
+    if(S.now<=oldNow)return;
+    inventoryMoved();
+    const d=db();
+    for(const p of d.piles)if(p.k==='pantry'&&p.until&&p.until<=S.now){p.k='spoiled';p.until=null;S.stock.pantry-=p.n}
+    for(const p of d.larder)if(p.until&&p.until<=S.now){S.stock.food-=p.n;p.n=0}
+    const queue=serviceList().slice(0,Math.ceil((S.now-oldNow)*6));
+    for(const {p,g} of queue){
+      (d.served[p.id]??=[]).push({day:day(),slot:gearSlot(g)});g.n--;S.stock.gear--;
+    }
+    if(queue.length)log('Locker supplied '+queue.map(({p})=>p.name).join(', ')+'.');
+    inventoryMoved();
+  }
+  function lockerView(){
+    const d=db(),n=d.enabled.filter(Boolean).length;
+    const policy=box('Managed slots / '+n+' of '+slots.length,
+      '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px">'+
+      slots.map((s,i)=>btn((d.enabled[i]?'[x] ':'[ ] ')+s,()=>{d.enabled[i]=!d.enabled[i];render();},d.enabled[i]?'':'flat')).join('')+
+      '</div>'+acts(btn((d.prefer?'[x] ':'[ ] ')+'Prefer bulletproof gear',()=>{d.prefer=!d.prefer;render();}),
+        button(n?'Clear all':'Enable all',()=>{d.enabled.fill(!n);render();})));
+    const queue=serviceList(),served=Object.entries(d.served),gear=total(piles('gear','locker'));
+    const service=box('Automatic locker service',
+      line('Zone',zone('locker'))+line('Gear available',String(gear))+
+      acts(btn(d.auto?'Pause service':'Resume service',()=>{d.auto=!d.auto;render();}),button('Inspect gear',()=>inspectItem('gear')))+
+      (!S.zones.locker?note('Mark a locker around the gear at 4E 2N.'):!d.auto?note('Service paused.'):
+        !gear?note('No gear in this zone.'):queue.length?'':note('No pending visits.'))+
+      (queue.length?table(['Next visit','Item'],queue.map(({p,g})=>[esc(p.name),gearSlot(g)])):'')+
+      (served.length?table(['Already supplied','Items'],served.map(([id,list])=>[esc(titleOf(id)),tag(list.map(v=>v.slot).join(', '),'green')])):''));
+    return split(policy,service);
+  }
+  function makeTicket(id,recipe,count,dir,who,heard){
+    const query=recipes[recipe].title;
+    return {id,recipe,count,dir,who,heard,state:'Pending',notes:[],blockers:[],query,
+      source:heard?'Could you make '+count+' × '+query+'?':'',approval:'Waiting for player',created:S.now};
+  }
+  function pick(t){db().id=t.id;db().archive=archived(t);go('stores','requests')}
+  function openRequest(id){
+    const t=tasks().find(q=>q.id===Number(id));
+    if(!t)return modal('Camp requests',note('That posting has been cleared.'));
+    if(S.radio||isHidden('requests'))return details(t);
+    pick(t);
+  }
+  const workers=()=>stationed().filter(p=>!p.lost);
+  const countRuns=dir=>S.runs.filter(r=>r.type==='request'&&r.dir===dir).length;
+  function choices(t){
+    const r=recipes[t.recipe],idle=free();
+    return workers().map(p=>{
+      const level=skillOf(p,r.skill)||0;
+      const why=!idle.some(a=>a.id===p.id)?'On patrol or busy':level<r.min?'Needs '+r.skill+' '+r.min:'';
+      const work=Math.max(1,Math.ceil(t.count*r.h*(1+0.12*(4-level))));
+      const rest=Math.floor((work-1)/10);
+      return {p,level,why,h:work+rest*14,food:Math.ceil((work*r.rate+13.1*rest)*10/24)};
+    }).sort((a,b)=>Number(!!a.why)-Number(!!b.why)||a.h-b.h||a.p.name.localeCompare(b.p.name));
+  }
+  function preview(t,usePack=false){
+    const r=recipes[t.recipe],all=choices(t),ok=all.filter(c=>!c.why);
+    const worker=ok.find(c=>c.p.id===t.who)||ok[0],h=worker?.h||0,food=worker?.food||0;
+    const issues=[],cost=[];
+    if(!worker)issues.push('No idle resident with '+r.skill+' '+r.min+'.');
+    if(countRuns(t.dir)>=3)issues.push('All three workspaces are occupied.');
+    if(!S.zones.storage)issues.push('Storage zone missing.');
+    for(const [k,n] of batch(r.need,t.count)){
+      const local=stock(k),pack=S.radio||!usePack?0:S.player[k]||0;
+      const carry=Math.min(pack,n);
+      if(local+pack<n)issues.push('Short '+qty(n-pack-local,k)+'.');
+      cost.push({k,n,camp:n-carry,pack:Math.min(pack,carry)});
+    }
+    const tool=r.tool;
+    let borrowed=null;
+    if(tool&&!stock(tool)&&!stock('tools')&&(S.radio||!S.player[tool]&&!S.player.tools)){
+      borrowed=workers().find(p=>p.bag?.[tool]&&!busy(p.id));
+      if(!borrowed)issues.push('Missing '+item(tool).toLowerCase()+'.');
+    }
+    if(food>S.stock.food)issues.push('Short '+kcal(food-S.stock.food)+'.');
+    return {worker:worker?.p,h,food,issues,cost,borrowed};
+  }
+  function pin(t,why=[]){
+    if(!t.id){t.id=db().next++;tasks().unshift(t);history(t,'Posted at '+t.dir+'.')}
+    t.blockers=why;t.state=why.length?'Blocked':'Pending';
+    if(why.length)history(t,why.join(' '));
+  }
+  function openCraft(dir='C'){draft('wrap',1,dir)}
+  function draft(key,count,dir,who='',heard=''){
+    inventoryMoved();
+    const t=makeTicket(0,key,count,dir,who,heard),r=recipes[key],plan=preview(t);
+    const chosen=choices(t).find(c=>c.p.id===who&&!c.why)?.p||plan.worker;
+    t.who=chosen?.id||'';
+    const update=(k,n,w=t.who)=>draft(k,n,dir,w,heard);
+    const entered=()=>Math.max(1,Math.min(999,Math.floor(Number(el('craftCount').value))||count));
+    const change=step=>update(key,Math.max(1,Math.min(999,entered()+step)));
+    function queue(){
+      if(entered()!==count)return change(0);
+      pin(t,heard?preview(t).issues:[]);log('Pinned #'+t.id+'.');
+      if(!S.radio&&!isHidden('requests'))pick(t);else render();
+    }
+    const list=choices(t);
+    modal(heard?titleOf(heard)+' / Crafting request':'Craft a batch / '+dir,
+      acts(...Object.entries(recipes).map(([k,o])=>btn(o.title,()=>update(k,entered()),k===key?'primary':'')))+
+      acts(button('−',()=>change(-1),count<=1),'<input aria-label="Batches" id="craftCount" type="number" min="1" max="999" style="width:7ch" value="'+count+'">',
+        button('+',()=>change(1),count>=999),button('Set batches',()=>change(0)))+
+      line('Needs',summary(batch(r.need,count))+(r.tool?' / '+item(r.tool)+' or tools':''))+
+      line('Output',summary(batch(r.give,count)))+
+      (list.length?table(['Crafter',r.skill,'Time / availability'],list.map(({p,level,why,h})=>[
+        btn(p.name,()=>update(key,entered(),p.id),p===chosen?'primary':'flat',!!why),level,why?tag(why,'yellow'):fmtTime(h)])):note('No stationed residents.'))+
+      (plan.issues.length?note(esc(plan.issues.join(' '))):'')+
+      acts(btn(heard?'Ask and review':'Start now',()=>{
+        if(entered()!==count)return change(0);
+        review([t],false,()=>update(key,count));
+      },'primary',!chosen&&!heard),btn('Queue as a crafting request',queue,'',!chosen&&!heard),button('Back',closeModal)));
+    el('craftCount').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();change(0)}};
+  }
+  function review(group,preferPack=false,back,stats={started:0,blocked:0,pinned:0}){
+    inventoryMoved();
+    const [t,...rest]=group,r=recipes[t.recipe],plan=preview(t,preferPack),{worker,cost,issues,h,food,borrowed}=plan;
+    const accept=outcome=>{
+      stats[outcome]++;
+      if(rest.length)return review(rest,false,null,stats);
+      if(!S.radio&&!isHidden('requests')&&t.id)pick(t);else render();
+      log(stats.started+' started, '+stats.blocked+' blocked, '+stats.pinned+' pinned.');
+    };
+    const defer=()=>{
+      pin(t);history(t,'Left on the board for approval.');accept('pinned');
+    };
+    function start(){
+      if(issues.length){pin(t,issues);return accept('blocked')}
+      if(borrowed){borrowed.bag[r.tool]--;S.stock[r.tool]=(S.stock[r.tool]||0)+1;inventoryMoved()}
+      for(const row of cost){
+        take(piles(row.k,'storage'),row.camp);S.stock[row.k]-=row.camp;
+        if(row.pack)S.player[row.k]-=row.pack;
+      }
+      S.stock.food-=food;inventoryMoved();
+      pin(t);
+      if(t.who!==worker.id)history(t,worker.name+' took over from '+titleOf(t.who)+'.');
+      t.who=worker.id;t.state='Working';t.approval='Approved';t.spent=food;t.spill=!!noLiquid;
+      const run=launch({type:'request',kind:'craft',who:t.who,title:'#'+t.id+' '+taskName(t),ticket:t.id,dir:t.dir},h);
+      history(t,worker.name+' started. Due '+stamp(run.end)+'.');accept('started');
+    }
+    const canSwap=!S.radio&&cost.some(c=>S.player[c.k]);
+    const noLiquid=r.liquid&&!zoneAt('storage',17,5);
+    modal('Review crafting / '+(t.id?'#'+t.id:'New order')+(rest.length?' / '+group.length+' left':''),
+      line('Order',taskName(t))+line('Crafter',esc(titleOf(worker?.id)))+
+      table(['Component','Need','Storage','Pack'],cost.map(c=>[esc(item(c.k)),c.n,Math.min(c.camp,stock(c.k)),c.pack]))+
+      (canSwap?acts(button(preferPack?'Use storage first':'Use pack first',()=>review(group,!preferPack,back,stats))):'')+
+      (r.tool?line('Tools',borrowed?'Borrow '+item(r.tool)+' from '+esc(borrowed.name):item(r.tool)+' or tool kit'):'')+
+      line('Time',worker?fmtTime(h):'-')+line('Ration cost',(worker?kcal(food):'-')+' / '+kcal(S.stock.food)+' available')+
+      (noLiquid?note('The tank at 2E 2N is outside Storage. You’ll have to pour out the broth.'):'')+
+      (issues.length?tag(issues.join(' '),'yellow'):'')+
+      acts(btn(issues.length?'Keep blocked':noLiquid?'Proceed anyway':'Approve & start',start,'primary'),
+        btn('Leave pinned',defer),button('Back',back||closeModal)));
+  }
+  function finishRequest(run){
+    const t=tasks().find(t=>t.id===run.ticket);
+    if(!t||running(t)!==run||run.end>S.now)return render();
+    const output=t.spill?[]:batch(recipes[t.recipe].give,t.count);
+    output.forEach(([k,n])=>S.stock[k]+=n);
+    removeRun(run);t.state='Completed';history(t,t.spill?'No tank. Broth poured out.':'Delivered '+summary(output)+'.');
+    inventoryMoved();log('#'+t.id+' complete. '+titleOf(t.who)+(t.spill?' poured out the broth.':' returned with '+summary(output)+'.'));render();
+  }
+  function cancelCraftRun(run){
+    const t=tasks().find(t=>t.id===run.ticket);
+    if(!t||running(t)!==run)return;
+    removeRun(run);t.state='Cancelled';history(t,'Crafter recalled. No refund.');
+  }
+  function recallRequest(run){
+    const t=tasks().find(t=>t.id===run.ticket);
+    if(!t||running(t)!==run)return render();
+    confirmBox('Emergency recall / #'+t.id,'Recall '+esc(titleOf(t.who))+' and cancel '+taskName(t)+'?'+
+      note('No goods will be delivered. Spent materials and rations stay spent.'),'Recall crafter',()=>{
+        cancelCraftRun(run);log('Request #'+t.id+' cancelled.');render();
+      });
+  }
+  function clearArchive(group){
+    confirmBox('Clear archived requests?',note('Remove '+group.map(t=>'#'+t.id).join(', ')+' and their notes. Delivered goods stay in stock.'),
+      'Clear archive entries',()=>{
+        db().requests=tasks().filter(t=>!group.includes(t));
+        if(!tasks().some(archived))db().archive=false;
+        log('Cleared '+group.length+' archived request(s).');render();
+      });
+  }
+  function status(t){
+    const run=running(t);
+    if(run)return tag(run.end<=S.now?'Ready to collect':eta(run.end),run.end<=S.now?'green':'cyan');
+    if(archived(t))return tag(t.state,t.state==='Cancelled'?'muted':'green');
+    const p=preview(t);
+    if(!p.issues.length)return t.state==='Blocked'?tag('Retry now','green'):tag('Awaiting approval','cyan');
+    return tag(t.state==='Blocked'?'Blocked':'Check needed','yellow');
+  }
+  function details(t){
+    const r=recipes[t.recipe],run=running(t);
+    const handoff=['#'+t.id,'craft_request',t.state,r.id+' × '+t.count,t.dir,'heard='+(t.heard||'-'),
+      'worker='+(t.who||'-'),'mission='+(run?.id||'-')].join(' / ');
+    modal('Order #'+t.id+' / handoff',line('Kind','Crafting request')+
+      line('Recorded status',t.state)+line('Approval',t.approval)+
+      (t.source?line('Source',esc('“'+t.source+'”'))+line('Heard request',esc(t.query))+line('Heard by',esc(titleOf(t.heard))):line('Source','Workshop'))+
+      line('Sample recipe',r.title+' / '+r.id)+line('Worker on record',esc(titleOf(t.who)))+
+      (run?line('Return',stamp(run.end)):'')+(t.spent?line('Rations charged',kcal(t.spent)):'')+
+      (t.blockers.length?line('Last blockers',tag(t.blockers.join(' '),'yellow')):'')+
+      box('Handoff',note(esc(handoff)))+box('Recent notes',t.notes.slice(-4).map(n=>note(esc(n))).join('')||'–')+
+      acts(button('Back',closeModal)));
+  }
+  function cancel(t){
+    confirmBox('Cancel #'+t.id+'?',note('No materials have been spent.'),'Cancel request',()=>{
+      t.state='Cancelled';t.approval='Rejected';t.blockers=[];history(t,'Cancelled before launch.');
+      log('Request #'+t.id+' cancelled.');render();
+    });
+  }
+  function requestInfo(t){
+    const run=running(t),r=recipes[t.recipe],pending=!run&&!archived(t);
+    const p=pending?preview(t):null,incoming=S.runs.find(r=>r.kind==='gather'&&r.end<=S.now);
+    const reason=p?.issues.join(' '),fixes=[];
+    if(reason){
+      if(!S.zones.storage)fixes.push(zone('storage'));
+      if(incoming&&/cloth|wood|metal/i.test(reason))fixes.push(btn('Collect haul / '+titleOf(incoming.who),()=>finishRun(incoming),'primary'));
+      if(p.food>S.stock.food&&!isHidden('food'))fixes.push(button('Distribute food',distribute));
+      for(const row of p.cost)if(row.n>stock(row.k)&&total(piles(row.k))>stock(row.k))
+        fixes.push(button('Inspect '+item(row.k),()=>inspectItem(row.k)));
+    }
+    const last=t.blockers.join(' ');
+    return box('Request #'+t.id+' / '+taskName(t),
+      line('Source',t.heard?esc('Heard by '+titleOf(t.heard)):'Workshop '+t.dir)+
+      line(pending?'Proposed worker':'Worker',esc(titleOf(pending?p.worker?.id:t.who)))+
+      line('Materials',summary(batch(r.need,t.count)))+
+      (r.tool?line('Tools',item(r.tool)+' or tool kit'):'')+
+      (pending&&p.worker?line('Rations / time',kcal(p.food)+' / '+fmtTime(p.h)):'')+
+      line('Output',t.spill?tag('Lost / no tank','yellow'):summary(batch(r.give,t.count)))+
+      (run?line('Return',eta(run.end)):pending?
+        ((last&&last!==reason)?line('Last attempt',tag(last,'muted')):'')+
+        line('Now',reason?tag(reason,'yellow'):tag('Ready to start','green')):line('Outcome',t.state))+
+      (pending?acts(...fixes,btn(t.state==='Blocked'?'Retry & start':'Start request',()=>review([t]),reason?'':'primary'),
+        btn('Cancel order',()=>cancel(t),'danger')):
+        run?acts(run.end<=S.now?btn('Receive goods',()=>finishRequest(run),'primary'):'',
+          btn('Recall crafter',()=>recallRequest(run),'danger')):
+        acts(btn('Clear entry',()=>clearArchive([t]),'danger'),button('Pin again',()=>draft(t.recipe,t.count,t.dir,t.who))))+
+      acts(button('Order details',()=>details(t))));
+  }
+  function requestView(){
+    const d=db(),done=tasks().filter(archived),live=tasks().filter(t=>!archived(t));
+    const ready=live.filter(t=>t.state==='Pending'),blocked=live.filter(t=>t.state==='Blocked');
+    const list=d.archive?done:live,target=list.find(t=>t.id===d.id)||list[0];
+    const left=box('Crafting requests',acts(
+      btn('Open '+live.length,()=>{d.archive=false;render();},d.archive?'flat':'primary'),
+      btn('Archive '+done.length,()=>{d.archive=true;render();},d.archive?'primary':'flat'),btn('[+] Pin request',()=>openCraft()))+
+      (list.length?table(['Order','Worker','Status'],list.map(t=>[btn((t===target?'> ':'')+'#'+t.id+' '+taskName(t),()=>pick(t),t===target?'':'flat'),
+        esc(titleOf(archived(t)||running(t)?t.who:preview(t).worker?.id)),status(t)])):
+        note(d.archive?'No archived orders.':'No open orders.'))+
+      (d.archive?acts(btn('Clear archived',()=>clearArchive(done),'danger',!done.length)):
+      acts(btn('Start all pending ('+ready.length+')',()=>review(ready),'',!ready.length),
+        btn('Retry all blocked ('+blocked.length+')',()=>review(blocked),'',!blocked.length))));
+    return target?split(left,requestInfo(target)):left;
+  }
+  function campRequests(personId){
+    inventoryMoved();
+    const id=typeof personId==='string'?personId:personId.id,p=person(id),all=tasks(),title=(p?.name||'Camp')+' / Talk';
+    const local=!S.radio&&workers().some(w=>w.id===id)&&!busy(id);
+    const order=local?btn('Can you post an order?',()=>draft('wrap',1,'C',id,id)):'';
+    const close=button('Leave',closeModal);
+    function ask(t){
+      const active=running(t),pending=!active&&!archived(t);
+      const check=pending?preview(t):null,worker=pending?check.worker?.id:t.who;
+      const result=t.state==='Cancelled'?'We called that one off.':
+        t.state==='Completed'?t.spill?'We had to pour the broth out.':'Already delivered. The board shows '+summary(batch(recipes[t.recipe].give,t.count))+'.':
+        active?active.end<=S.now?'The work is due. Someone still needs to receive the goods.':
+          (worker===id?'I should be back by ':titleOf(worker)+' should be back by ')+stamp(active.end)+'.':
+        check.issues.length?'We can’t start yet. '+check.issues.join(' '):
+        t.state==='Blocked'?'It was blocked earlier. We can try again now.':'We can start as soon as you approve the rations.';
+      const posted=!t.heard?'It came from the workshop.':t.heard===id?'I took that request.':titleOf(t.heard)+' took that request.';
+      modal(title,box('You',esc('How is #'+t.id+' coming along?'))+box(p?.name||'Camp',esc(posted+' '+result))+
+        line('Order',tag('#'+t.id+' / '+taskName(t)))+line(pending?'Proposed worker':'Worker',esc(titleOf(worker)))+
+        acts(!S.radio&&!isHidden('requests')?btn('Open posting #'+t.id,()=>openRequest(t.id),'primary'):'',
+          all.length>1?button('Ask about another',()=>campRequests(id)):'' ,order,close));
+    }
+    if(all.length===1)return ask(all[0]);
+    modal(title,box('You','How are those orders coming along?')+
+      box(p?.name||'Camp',all.length?'Which one do you mean?':'There’s nothing on the board right now.')+
+      (all.length?table(['Ask about','On the board'],all.map(t=>[btn('#'+t.id+' / '+taskName(t),()=>ask(t),'flat'),status(t)])):'')+
+      acts(order,close));
+  }
+  function alertsStores(){
+    const issues=[];
+    if(S.radio)return issues;
+    if(S.stock.food<8&&(!isHidden('food')||!isHidden('meal')))issues.push({label:'Larder running low',note:kcal(S.stock.food)+' left',tab:'stores',sub:'food',tone:'red'});
+    if(!isHidden('requests'))for(const t of tasks()){
+      if(archived(t)||running(t))continue;
+      const reason=preview(t).issues.join(' ');
+      if(reason||t.state==='Blocked')issues.push({label:'Request #'+t.id+(reason?' blocked':' can retry'),note:reason||'Supplies available. Retry the order.',
+        tab:'stores',sub:'requests',tone:reason?'yellow':'green',ticket:t.id});
+    }
+    return issues;
+  }
+  Object.assign(window,{initStores,stores,alertsStores,inventoryMoved,storedQty,openCraft,finishRequest,recallRequest,cancelCraftRun,
+    tickStores,openRequest,campRequests,filterInventory});
+})();
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.defaultPrevented)return;
+ const key=e.key,active=document.activeElement,field=active?.matches('input,textarea,select'),pop=!el('layer').hidden;
+ if(key==='Escape'){
+  e.preventDefault();
+  if(pop)closeModal();
+  else if(field)active.blur();
+  else if(!S.ended&&S.entry==='board'&&!S.closed){
+   if(current!=='overview')go('overview');else {S.closed='back';render()}
+  }
+  return;
+ }
+ if(key==='Enter'&&active?.id==='rename'){e.preventDefault();el('content').querySelector('button').click();return}
+ if(field&&active.type==='search'&&(key==='ArrowDown'||key==='Enter')){
+  e.preventDefault();
+  const first=active.parentNode.querySelector('tbody tr:not([hidden]) button:enabled');
+  if(first){if(key==='Enter')first.click();else first.focus()}
+  return
+ }
+ if(field)return;
+ if(pop&&active?.matches('.cmchart button,.cmgrid button')&&key.startsWith('Arrow')){
+  e.preventDefault();
+  const group=Array.from(active.parentElement.querySelectorAll('button')),n=active.closest('.cmchart')?11:3;
+  const offset={ArrowLeft:-1,ArrowRight:1,ArrowUp:-n,ArrowDown:n}[key];
+  if(!offset)return;
+  let j=group.indexOf(active)+offset;
+  while(group[j]?.disabled)j+=offset;
+  group[j]?.focus();return
+ }
+ if(['PageUp','PageDown'].includes(key)){
+  const pane=pop?(el('lnrows')||el('pop')):document.querySelector('.cmrows .scrolltable,.pending,.storeList .scrolltable');
+  if(pane&&pane.scrollHeight>pane.clientHeight+1){
+   e.preventDefault();pane.scrollTop+=(key==='PageDown'?1:-1)*Math.max(120,pane.clientHeight-70);return;
+  }
+ }
+ if(key==='ArrowUp'||key==='ArrowDown'){
+  const nodes=[...el(pop?'content':'stage').querySelectorAll('button:enabled')].filter(n=>n.getClientRects().length);
+  if(!nodes.length)return;
+  e.preventDefault();
+  const i=nodes.indexOf(active),step=key==='ArrowUp'?-1:1;
+  const target=nodes[i===-1?(step===1?0:nodes.length-1):(i+step+nodes.length)%nodes.length];
+  target.focus({preventScroll:true});target.scrollIntoView({block:'nearest',inline:'nearest'});return;
+ }
+ if(pop||S.ended||S.closed||S.entry!=='board')return;
+ if(key==='?'){e.preventDefault();help();return}
+ const cmd=Object.keys(shortcuts).find(k=>shortcuts[k]===key.toLowerCase()),order=Object.keys(tabs);
+ if(cmd==='h'){e.preventDefault();manageListings();return}
+ if(cmd&&/^[1-7]$/.test(cmd)){e.preventDefault();go(order[+cmd-1]);return}
+ if(key==='ArrowRight'||key==='ArrowLeft'){
+  e.preventDefault();const valid=order.filter(canOpen);
+  go(valid[(valid.indexOf(current)+(key==='ArrowRight'?1:-1)+valid.length)%valid.length]);return
+ }
+ if(cmd==='/'){const input=document.querySelector('#stage input[type=search]');if(input){e.preventDefault();input.focus()}}
+ if(cmd==='u'&&current==='people'){e.preventDefault();document.querySelector('#stage .quickUse')?.click()}
+});
+el('layer').addEventListener('click',e=>{if(e.target===el('layer'))closeModal()});
+resetBoard();
+</script></body></html>
