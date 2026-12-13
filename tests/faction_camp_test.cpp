@@ -427,6 +427,26 @@ TEST_CASE( "camp_locker_policy_serialization", "[camp][locker]" )
            static_cast<int>( all_camp_locker_slots().size() ) - 5 );
 }
 
+TEST_CASE( "legacy_blank_parameter_camp_upgrade_identity_round_trips", "[camp][savegame]" )
+{
+    // Historical upgrades predate blueprint parameters. Keep the empty value
+    // and provider direction intact so the old return path can still recover it.
+    const mission_id historical{ Camp_Upgrade, "", {}, base_camps::base_dir };
+    std::ostringstream os;
+    JsonOut jsout( os );
+    historical.serialize( jsout );
+
+    mission_id loaded;
+    loaded.deserialize( json_loader::from_string( os.str() ) );
+
+    CHECK( loaded.id == Camp_Upgrade );
+    CHECK( loaded.parameters.empty() );
+    CHECK( loaded.mapgen_args.map.empty() );
+    REQUIRE( loaded.dir.has_value() );
+    CHECK( *loaded.dir == base_camps::base_dir );
+    CHECK( is_equal( loaded, historical ) );
+}
+
 TEST_CASE( "camp_locker_and_patrol_zone_presence_is_camp_local", "[camp][locker][patrol]" )
 {
     clear_avatar();
@@ -8261,7 +8281,9 @@ TEST_CASE( "camp_locker_hunting_backpack_replaces_hiking_backpack", "[camp][lock
     CHECK( worker.is_wearing( itype_id( "backpack_hunting" ) ) );
     CHECK_FALSE( worker.is_wearing( itype_id( "backpack_hiking" ) ) );
     CHECK( std::count_if( here.i_at( locker_local ).begin(), here.i_at( locker_local ).end(),
-    []( const item &it ) { return it.typeId() == itype_id( "backpack_hiking" ); } ) == 1 );
+    []( const item & it ) {
+        return it.typeId() == itype_id( "backpack_hiking" );
+    } ) == 1 );
     // A save made by the older classifier may already contain both packs.
     // The next appointment should retain the better one and return the other.
     here.i_clear( locker_local );
@@ -8271,7 +8293,9 @@ TEST_CASE( "camp_locker_hunting_backpack_replaces_hiking_backpack", "[camp][lock
     CHECK( worker.is_wearing( itype_id( "backpack_hunting" ) ) );
     CHECK_FALSE( worker.is_wearing( itype_id( "backpack_hiking" ) ) );
     CHECK( std::count_if( here.i_at( locker_local ).begin(), here.i_at( locker_local ).end(),
-    []( const item &it ) { return it.typeId() == itype_id( "backpack_hiking" ); } ) == 1 );
+    []( const item & it ) {
+        return it.typeId() == itype_id( "backpack_hiking" );
+    } ) == 1 );
     zone_manager::get_manager().clear();
 }
 
@@ -8305,7 +8329,9 @@ TEST_CASE( "camp_locker_does_not_add_a_second_bag_for_a_blade_sheath", "[camp][l
     CHECK( worker.is_wearing( itype_id( "duffelbag_gym_l" ) ) );
     CHECK_FALSE( worker.is_wearing( itype_id( "backpack_hiking" ) ) );
     CHECK( std::any_of( here.i_at( locker_local ).begin(), here.i_at( locker_local ).end(),
-    []( const item &it ) { return it.typeId() == itype_id( "backpack_hiking" ); } ) );
+    []( const item & it ) {
+        return it.typeId() == itype_id( "backpack_hiking" );
+    } ) );
     // A save from the old classifier may already have both bags worn. The
     // next appointment should keep the better gym bag and return the duplicate.
     here.i_clear( locker_local );
@@ -8315,7 +8341,9 @@ TEST_CASE( "camp_locker_does_not_add_a_second_bag_for_a_blade_sheath", "[camp][l
     CHECK( worker.is_wearing( itype_id( "duffelbag_gym_l" ) ) );
     CHECK_FALSE( worker.is_wearing( itype_id( "backpack_hiking" ) ) );
     CHECK( std::count_if( here.i_at( locker_local ).begin(), here.i_at( locker_local ).end(),
-    []( const item &it ) { return it.typeId() == itype_id( "backpack_hiking" ); } ) == 1 );
+    []( const item & it ) {
+        return it.typeId() == itype_id( "backpack_hiking" );
+    } ) == 1 );
     zone_manager::get_manager().clear();
 }
 
@@ -10974,6 +11002,8 @@ TEST_CASE( "camp_mission_puts_the_workers_craft_aside", "[camp][npc]" )
         loaded->deserialize( json_loader::from_string( os.str() ).get_object() );
         loaded->set_fac( loaded->get_fac_id() );
         REQUIRE( loaded->getID() == comp->getID() );
+        CHECK( is_equal( loaded->get_companion_mission().miss_id,
+                         comp->get_companion_mission().miss_id ) );
         overmap_buffer.remove_npc( comp->getID() );
         overmap_buffer.insert_npc( loaded );
         return loaded;
