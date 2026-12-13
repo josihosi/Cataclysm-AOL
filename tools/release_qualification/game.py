@@ -22,7 +22,11 @@ def require(value, message):
 def options(profile):
     config = profile / "config"
     config.mkdir(parents=True)
-    values = {"USE_LANG": "en", "USE_SOUND": "false", "LLM_INTENT_BACKEND": "api",
+    # Explicit "en" switches the C++ global locale to en_US.UTF-8 if
+    # installed, adding thousands separators to the v3.0.1 JSON journal.
+    # The C locale selects English on Linux. Use an English Mac worker.
+    language = "en" if os.name == "nt" else ""
+    values = {"USE_LANG": language, "USE_SOUND": "false", "LLM_INTENT_BACKEND": "api",
               "DEBUG_LLM_INTENT_LOG": "false"}
     write_json(config / "options.json", [{"name": k, "value": v} for k, v in values.items()])
 
@@ -52,7 +56,7 @@ def generate(exe, folder):
     options(profile)
     argv = arguments(exe, profile) + ["--harness-new-world", WORLD, "--harness-raw-seed", str(SEED)]
     with Watch(argv, exe.parent, folder, folder / "generation.log",
-               extra={"OPENCLAW_HARNESS_RUN_DIR": str(folder)}) as run:
+               extra={"OPENCLAW_HARNESS_RUN_DIR": str(folder), "LC_ALL": "C", "LANG": "C"}) as run:
         require(run.wait() == 0, "shipped game could not create reference save")
     manifest(profile)
     (profile / "save" / WORLD / ".openclaw-harness-owner").unlink(missing_ok=True)
@@ -146,7 +150,8 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
     trace.touch()
     request.touch()
     log = profile / "config" / "debug.log"
-    env = {"OPENCLAW_HARNESS_RUN_DIR": str(run_dir), "OPENCLAW_HARNESS_RUN_ID": run_id,
+    env = {"LC_ALL": "C", "LANG": "C", "OPENCLAW_HARNESS_RUN_DIR": str(run_dir),
+           "OPENCLAW_HARNESS_RUN_ID": run_id,
            "OPENCLAW_HARNESS_SEMANTIC_RUN_ID": run_id,
            "OPENCLAW_HARNESS_SEMANTIC_REQUEST_PATH": str(request),
            "OPENCLAW_HARNESS_SEMANTIC_TRACE_PATH": str(trace),
@@ -157,7 +162,19 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
     with Watch(argv, exe.parent, folder, run_dir / "console", seconds=idle+600, extra=env) as run:
         result["process"] = run.stats
         player = Player(run, request, trace, run_id)
-        player.advance()
+        try:
+            player.advance()
+        except Limit as exc:
+            # Keep only fixed diagnostic fields. Never upload game log contents.
+            if log.is_file():
+                with log.open("rb") as stream:
+                    stream.seek(max(0, log.stat().st_size - 8192))
+                    failure = re.search(rb"Native semantic journal publication failed for run " + run_id.encode()
+                                        + rb" stage=(\w+) field=\w+ line=(-?\d+) column=(-?\d+)", stream.read())
+                if failure:
+                    stage, line, column = (f.decode("ascii") for f in failure.groups())
+                    raise Limit(f"native journal {stage} at {line},{column}") from exc
+            raise
         verify_reload(initial, player.frame)
         turn = player.frame["game_turn"]
         result.update(turn=turn, startup_bytes=run.stats["written"], startup_s=run.stats["elapsed_s"])

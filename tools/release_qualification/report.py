@@ -55,6 +55,9 @@ def native(root, report):
         build, batch = read(folder / "build.json"), read(folder / "campaign.json")
         rev = REFERENCE["commit"] if side == "stable" else report["commit"]
         require(build["status"] == "pass" and rev == build["commit"] == batch["commit"], "build identity")
+        expected = "stable" if rev == REFERENCE["commit"] else "candidate"
+        if batch.get("fixtures") != REFERENCE["fixtures"][expected]:
+            report["missing"].append(f"{side} native test sources changed or absent, review fixture digest")
         binary = build["binary"]
         require(sha(binary) and batch["binary"] == binary and batch["plan"] == campaign.PLAN, "binary/plan mismatch")
         campaign.verify(batch["rows"], campaign.CASES, rev, binary)
@@ -73,14 +76,14 @@ def native(root, report):
             resource(row["resources"])
             require(row["assertions"] > 0 and bool(row["exit"] == 0) == (row["outcome"] == "pass"),
                     f"{label} inconsistent Catch result")
+        reviewed = {"edge-1280": "loaded == sites", "edge-4224": "arrived", "radio-0": "arrival-timeout",
+                    "radio-2": "same-turn-travel-after-load", "radio-6": "same-turn-travel-after-load"}
+        if stable["outcome"] == "failed" and (key not in reviewed or reviewed[key] not in stable["reason"]):
+            report["missing"].append(f"{key} unreviewed baseline failure")
         if new["outcome"] == "failed":
             def signature(item):
                 return re.sub(r":\d+ ", " ", item["reason"], count=1)
             same = stable["outcome"] == "failed" and signature(new) == signature(stable)
-            reviewed = {"edge-1280": "loaded == sites", "edge-4224": "arrived", "radio-0": "arrival-timeout",
-                        "radio-2": "same-turn-travel-after-load", "radio-6": "same-turn-travel-after-load"}
-            if same and (key not in reviewed or reviewed[key] not in new["reason"]):
-                report["missing"].append(f"{key} unreviewed baseline failure")
             report["known" if same else "regressions"].append(f"{key} {new['reason']}")
         elif stable["outcome"] == "failed" and new["outcome"] == "pass":
             report["resolved"].append(key)
@@ -125,7 +128,6 @@ def package(root, system, report):
     if data.get("error"):
         raise ValueError(data["error"])
     require(data["mode"] == "full" and data["inventory_unchanged"] is True, "incomplete host checks")
-    resource(data["setup"])
     starts = set()
     trials = set()
     stats = {}
@@ -137,6 +139,7 @@ def package(root, system, report):
                 and v["commit sha"] == expected["commit"] and v["build number"] == expected["build"]
                 and sha(batch["binary"]), "version mismatch")
         require(len(batch["trials"]) == REPEATS, f"incomplete {side} repetitions")
+        resource(batch["setup"])
         samples = []
         for i, t in enumerate(batch["trials"]):
             if t["status"] != "pass":
@@ -150,11 +153,12 @@ def package(root, system, report):
             starts.add((t["initial"], t["play"]["turn"]))
         if len(samples) == REPEATS:
             stats[side] = {k: sorted(sample[k] for sample in samples) for k in samples[0]}
+            stats[side].update(setup=[batch["setup"]["written"]], cache=[batch["cache_growth"]])
     if len(stats) != 2:
         return
     require(len(starts) == 1 and data["status"] == "pass", "save identity or package status")
     report["metrics"][system] = stats
-    for field, slack in (("writes", 64*MIB), ("idle", MIB), ("save", 32*MIB), ("log", 4*MIB),
+    for field, slack in (("setup", 64*MIB), ("cache", 64*MIB), ("writes", 64*MIB), ("idle", MIB), ("save", 32*MIB), ("log", 4*MIB),
                          ("rss", 512*MIB), ("disk", 64*MIB), ("cpu", 60), ("slow", 5), ("max_action", 10)):
         a, b = (statistics.median(stats[s][field]) for s in SIDES)
         if b > 2*a + slack:
@@ -167,6 +171,8 @@ def collect(root, commit, build, jobs, approved):
                   assets={}, metrics={}, native={}, regressions=[], known=[], missing=[], resolved=[], jobs=jobs)
     if not re.fullmatch("[0-9a-f]{40}", commit) or not re.fullmatch(r"\d{4}-\d\d-\d\d-\d{4}", build):
         report["missing"].append("invalid master metadata")
+    if report["control"] != commit or os.getenv("GITHUB_REF", "refs/heads/master") != "refs/heads/master":
+        report["missing"].append("diagnostic run only, dispatch from the same master head to qualify")
     if report["policy"] != approved:
         report["missing"].append("qualification policy not independently approved")
     for job in ("release", "builds", "qualification"):
@@ -188,8 +194,8 @@ def markdown(r):
     lines = [f"# {r['verdict']} · CAOL {r['build']}", f"Master candidate \x60{r['commit']}\x60 vs v3.0.1.",
              f"Run {r['run']} · elapsed {r.get('minutes', '?')} min · runner minutes {r.get('runner_minutes', '?')}"
              " · billed cost and credits unavailable.",
-             "", "| Package | SHA-256 | Process writes MiB, stable → candidate | Idle bytes, stable → candidate |",
-             "|---|---|---|---|"]
+             "", "| Package | SHA-256 | First setup MiB | Play and reload writes MiB | Idle bytes |",
+             "|---|---|---|---|---|"]
     for system in SYSTEMS:
         checksum = r["assets"].get(system, {}).get("sha256", "missing")
         metrics = r["metrics"].get(system)
@@ -198,7 +204,17 @@ def markdown(r):
             if not metrics:
                 return "missing"
             return " → ".join("–".join(f"{n/unit:.2f}" for n in metrics[s][key]) for s in SIDES)
-        lines.append(f"| {system} | \x60{checksum}\x60 | {bounds('writes', MIB)} | {bounds('idle', 1)} |")
+        lines.append(f"| {system} | \x60{checksum}\x60 | {bounds('setup', MIB)} | {bounds('writes', MIB)} | {bounds('idle', 1)} |")
+    if r["metrics"]:
+        lines += ["", "Ranges show stable → candidate. Median changes below are candidate minus stable.",
+                  "", "| Package | CPU s | Peak RSS MiB | Peak profile MiB | Save KiB | Log KiB | Slow turns |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for system, sides in r["metrics"].items():
+            changes = []
+            for key, unit in (("cpu", 1), ("rss", MIB), ("disk", MIB), ("save", 1024), ("log", 1024), ("slow", 1)):
+                old, new = (statistics.median(sides[s][key]) for s in SIDES)
+                changes.append(f"{(new-old)/unit:+.2f}")
+            lines.append("| " + " | ".join([system] + changes) + " |")
     for key, title in (("regressions", "New failures"), ("known", "Also on stable"),
                        ("resolved", "Stable failures now passing"), ("missing", "Incomplete checks")):
         values = r[key]

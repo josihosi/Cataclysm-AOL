@@ -78,15 +78,29 @@ def key(handle, pid, char):
         scan = win32api.MapVirtualKey(code, 0)
         win32api.PostMessage(handle, win32con.WM_KEYUP if up else win32con.WM_KEYDOWN,
                              code, (scan << 16) | 1 | (0xc0000000 if up else 0))
-    code = 0xdc if char == "|" else ord(char.upper())
-    shift = char.isupper() or char == "|"
-    if shift:
-        send(0xa0)
+    # Modifier state is asynchronous on a non-interactive desktop. Avoid
+    # shifted chords and allow each newly advertised input context to settle.
+    code = {"F9": win32con.VK_F9, "F11": win32con.VK_F11}.get(char)
+    time.sleep(.35)
+    code = code or ord(char.upper())
     send(code)
-    time.sleep(.05)
+    time.sleep(.08)
     send(code, True)
-    if shift:
-        send(0xa0, True)
+
+
+def configure(profile):
+    config = profile / "config/options.json"
+    values = json.loads(config.read_text(encoding="utf-8"))
+    options = {"SDL_KEYBOARD_MODE": "keycode", "FORCE_CAPITAL_YN": "false"}
+    write_json(config, [v for v in values if v["name"] not in options]
+               + [dict(name=k, value=v) for k, v in options.items()])
+    # Use ordinary per-profile bindings. The original bundle is read-only.
+    write_json(config.with_name("keybindings.json"), [
+        dict(type="keybinding", category="DEFAULTMODE", id=action, version=2,
+             bindings=[dict(input_method="keyboard_code", key=code),
+                       dict(input_method="keyboard_char", key=char)])
+        for action, code, char in (("wait", "F9", "|"), ("save", "F11", "S"))
+    ])
 
 
 def lifecycle(exe, folder, profile, idle, reload_only, result):
@@ -94,10 +108,7 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
     run_dir = folder / run_id
     run_dir.mkdir()
     log = profile / "config/debug.log"
-    config = profile / "config/options.json"
-    values = json.loads(config.read_text(encoding="utf-8"))
-    write_json(config, [v for v in values if v["name"] != "SDL_KEYBOARD_MODE"]
-               + [{"name": "SDL_KEYBOARD_MODE", "value": "keycode"}])
+    configure(profile)
     env = dict(SDL_VIDEO_DRIVER="windows", SDL_VIDEODRIVER="windows", OPENCLAW_HARNESS_RUN_DIR=str(run_dir),
                OPENCLAW_HARNESS_RUN_ID=run_id, OPENCLAW_HARNESS_UI_TRACE="1",
                OPENCLAW_HARNESS_WAIT_INPUT_TRACE_RUN_ID=run_id)
@@ -112,6 +123,7 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
 
         def observe(marker, count=1, timeout=90):
             start = time.monotonic()
+            data = ""
             while time.monotonic()-start < timeout:
                 run.sample()
                 game.require(run.child.poll() is None, "early game exit")
@@ -123,7 +135,9 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
                 except (FileNotFoundError, PermissionError):
                     pass
                 time.sleep(.15)
-            raise Limit("missing " + marker)
+            events = [s.split(" event=", 1)[1].split()[0] for s in data.splitlines()
+                      if "openclaw_harness_" in s and " event=" in s]
+            raise Limit(f"missing {marker}, last events {events[-5:]}")
 
         ready = "event=native_input_entered"
         observe(ready, timeout=330)
@@ -144,15 +158,15 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
             key(handle, pid, "5")
             observe(ready, i+2)
         if not reload_only:
-            key(handle, pid, "|")
+            key(handle, pid, "F9")
             observe("event=invoke_wait")
             time.sleep(.4)
             key(handle, pid, "2")
             observe(ready, 5)
         before_save = run.stats["written"]
-        key(handle, pid, "S")
+        key(handle, pid, "F11")
         observe('event=open instance_id="save-quit-')
-        key(handle, pid, "Y")
+        key(handle, pid, "y")
         observe('event=return instance_id="save-quit-')
         expected = initial["turn"] + (1 if reload_only else 63)
         deadline = time.monotonic()+90
@@ -174,7 +188,7 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
         key(handle, pid, "q")
         observe('resolved_action="QUIT"')
         time.sleep(.4)
-        key(handle, pid, "Y")
+        key(handle, pid, "y")
         game.require(run.wait() == 0, "unclean Windows exit")
         content = log.read_bytes()[start_size:]
         game.require(b'event=return instance_id="main-menu-quit-' in content, "missing game exit confirmation")

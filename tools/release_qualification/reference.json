@@ -16,5 +16,9 @@
       "sha256": "4484501aaaa582b03ae4d45d02c3abf8555227c45ea22a00fbc9b7432eacc76c"
     }
   },
-  "manifest": "d2d698e4175ede828212210fe3b81bdb5880e91530821ccfb25cd54b184357d9"
+  "manifest": "d2d698e4175ede828212210fe3b81bdb5880e91530821ccfb25cd54b184357d9",
+  "fixtures": {
+    "stable": "4f564f0bdf0227ed7bb7a049cab7ad71b912fbfad3928f267aec42ae5eccd7ee",
+    "candidate": "aa681965a7c5fd926a6648f7166e10104e7c0479e892d6a58bf783e5cce68840"
+  }
 }

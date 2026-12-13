@@ -1,4 +1,5 @@
 """Fault injections for the release decision. Never call publication APIs."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -54,6 +55,25 @@ with open('small', 'wb', buffering=0) as f:
             self.assertIsNotNone(w.child.poll())
         self.assertFalse(root.exists())
 
+    def test_external_write(self):
+        # The sibling file is outside the profile but still owned by this test.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()/"profile"
+            root.mkdir()
+            script = """import os,time
+with open('../spill', 'wb') as f:
+    f.write(b'x')
+    f.flush()
+    os.fsync(f.fileno())
+time.sleep(.4)
+with open('../spill', 'rb+') as f:
+    time.sleep(8)
+"""
+            with self.assertRaisesRegex(Limit, "outside sandbox"):
+                with Watch([sys.executable, "-c", script], root, root, root/"log", seconds=6) as w:
+                    w.wait()
+            self.assertIsNotNone(w.child.poll())
+
     def test_reserve_and_timeout(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()
@@ -63,6 +83,27 @@ with open('small', 'wb', buffering=0) as f:
                                root, root, root/"log", **limit) as w:
                         w.wait()
             self.assertIsNotNone(w.child.poll())
+
+    def test_stock_game_locale(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            game.options(root)
+            values = json.loads((root/"config/options.json").read_text())
+            lang = next(v for v in values if v["name"] == "USE_LANG")
+            self.assertEqual(lang["value"], "en" if os.name == "nt" else "")
+
+    @unittest.skipUnless(os.name == "nt", "Win32 private desktop bindings")
+    def test_windows_profile(self):
+        import windows_game
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            game.options(root)
+            for _ in range(2):
+                windows_game.configure(root)
+            settings = json.loads((root/"config/options.json").read_text())
+            self.assertEqual([o["value"] for o in settings if o["name"] == "FORCE_CAPITAL_YN"], ["false"])
+            bindings = json.loads((root/"config/keybindings.json").read_text())
+            self.assertEqual({b["id"]: b["bindings"][0]["key"] for b in bindings}, {"wait": "F9", "save": "F11"})
 
     def test_failed_reload(self):
         saved = dict(turn=50, character="Test")
@@ -96,7 +137,7 @@ with open('small', 'wb', buffering=0) as f:
 
 class Verdict(unittest.TestCase):
     def setUp(self):
-        env = mock.patch.dict(os.environ, GITHUB_RUN_ID="42", GITHUB_SHA=CURRENT)
+        env = mock.patch.dict(os.environ, GITHUB_RUN_ID="42", GITHUB_SHA=CURRENT, GITHUB_REF="refs/heads/master")
         env.start()
         self.addCleanup(env.stop)
         tmp = tempfile.TemporaryDirectory()
@@ -110,6 +151,7 @@ class Verdict(unittest.TestCase):
                          exit=0, resources=sample(), reason="") for case in campaign.CASES]
             write_json(self.root/("native-"+side)/"campaign.json",
                        dict(commit=commit, binary=binary, plan=campaign.PLAN, rows=rows,
+                            fixtures=report.REFERENCE["fixtures"][side],
                             duration_s=600, peak_overlap=2))
             write_json(self.root/("native-"+side)/"build.json",
                        dict(status="pass", binary=binary, commit=commit, duration_s=800))
@@ -118,14 +160,14 @@ class Verdict(unittest.TestCase):
             asset = self.root/("release-"+system)/name
             asset.parent.mkdir()
             asset.write_bytes(name.encode())
-            data = dict(system=system, status="pass", mode="full", setup=sample(), run="42", asset=name,
+            data = dict(system=system, status="pass", mode="full", run="42", asset=name,
                         commit=CURRENT, build=BUILD, inventory_unchanged=True, sha256=digest(asset),
                         baseline=report.REFERENCE["assets"][system]["sha256"], checks={})
             for side in report.SIDES:
                 v = report.REFERENCE if side == "stable" else data
                 version = {"build type": system, "build number": v["build"], "commit sha": v["commit"],
                            "target branch": "master"}
-                data["checks"][side] = dict(version=version, binary="f"*64, trials=[
+                data["checks"][side] = dict(version=version, binary="f"*64, setup=sample(), cache_growth=1, trials=[
                     dict(id=uuid.uuid4().hex, binary="f"*64, status="pass", seed=67, initial="c"*64,
                          play=phase(1, 63), reload=phase(64, 1)) for _ in range(2)])
             write_json(self.root/("qa-"+system)/(system+".json"), data)
@@ -164,6 +206,17 @@ class Verdict(unittest.TestCase):
         write_json(path, data)
         self.evaluate("Incomplete")
 
+    def test_changed_native_fixture_or_unexpected_baseline_failure(self):
+        path = self.root/"native-stable/campaign.json"
+        data = report.read(path)
+        data["fixtures"] = "0"*64
+        write_json(path, data)
+        self.evaluate("Incomplete")
+        data["fixtures"] = report.REFERENCE["fixtures"]["stable"]
+        data["rows"][0].update(exit=1, outcome="failed", reason="unexpected")
+        write_json(path, data)
+        self.evaluate("Incomplete")
+
     def test_wrong_package(self):
         next((self.root/"release-linux").iterdir()).write_bytes(b"other")
         self.evaluate("Incomplete")
@@ -178,6 +231,11 @@ class Verdict(unittest.TestCase):
         path.unlink()
         self.evaluate("Incomplete")
 
+    def test_diagnostic_run(self):
+        for env in (dict(GITHUB_REF="refs/heads/dev"), dict(GITHUB_SHA="f"*40)):
+            with mock.patch.dict(os.environ, **env):
+                self.evaluate("Incomplete")
+
     def test_policy_change(self):
         self.approval = "d"*64
         self.evaluate("Incomplete")
@@ -191,6 +249,13 @@ class Verdict(unittest.TestCase):
             trial[section][key] = value
             write_json(path, data)
             self.evaluate("Incomplete")
+
+    def test_missing_cold_start(self):
+        path = self.root/"qa-linux/linux.json"
+        data = report.read(path)
+        del data["checks"]["candidate"]["setup"]
+        write_json(path, data)
+        self.evaluate("Incomplete")
 
     def test_writes_regression(self):
         path = self.root/"qa-linux/linux.json"

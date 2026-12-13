@@ -15,7 +15,7 @@ import psutil
 
 import game
 from game import require
-from monitor import MIB, digest, write_json
+from monitor import MIB, digest, tree_size, write_json
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "openclaw_harness"))
@@ -101,6 +101,7 @@ def run(args, root, result):
                   machine=platform.platform(), cpu_count=os.cpu_count(), memory=psutil.virtual_memory().total,
                   mode="full" if args.idle == IDLE else "diagnostic", checks={})
     before = installations()
+    seed = None
     for side, source, rev, build in [
         ("stable", original, REFERENCE["commit"], REFERENCE["build"]),
         ("candidate", args.asset, args.commit, args.build),
@@ -108,10 +109,17 @@ def run(args, root, result):
         evidence = {"trials": []}
         result["checks"][side] = evidence
         exe = unpack(source, root / side, system, rev, build, evidence)
+        # Data caches live in the installation. Prime both fresh installations
+        # identically, then exercise the exact same old world on both.
+        stage = root / (side + "-setup")
+        stage.mkdir()
+        cache = exe.parent / "data" / "cache"
+        initial_cache = tree_size(cache)
+        created, evidence["setup"] = game.generate(exe, stage)
+        evidence["cache_growth"] = tree_size(cache) - initial_cache
         if side == "stable":
-            stage = root / "source"
-            stage.mkdir()
-            seed, result["setup"] = game.generate(exe, stage)
+            seed = created
+        require(seed is not None, "reference save missing")
         for i in range(REPEATS):
             trial = {}
             evidence["trials"].append(trial)

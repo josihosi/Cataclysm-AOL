@@ -82,6 +82,7 @@ class Watch:
         if shutil.disk_usage(self.root).free < self.reserve:
             raise Limit("free-space reserve")
         self.start = time.monotonic()
+        self.start_ns = time.time_ns()
         with self.log.open("wb") as stream:
             self.child = self.launcher(self.argv, cwd=self.cwd, env=self.env, stdout=stream,
                                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -136,10 +137,18 @@ class Watch:
                             if name not in self.stats["unexpected_helpers"]:
                                 self.stats["unexpected_helpers"].append(name)
                 if scan:
-                    if sys.platform.startswith("linux"):
-                        for f in proc.open_files():
-                            if f.mode != "r" and not Path(f.path).is_relative_to(self.root) and not Path(f.path).is_relative_to(self.cwd):
-                                raise Limit(f"unexpected open write outside sandbox: {Path(f.path).name}")
+                    for f in proc.open_files():
+                        path = Path(f.path)
+                        if path.is_relative_to(self.root) or path.is_relative_to(self.cwd):
+                            continue
+                        # Linux exposes descriptor access modes. On the other
+                        # systems we can only see a change while a file is open.
+                        try:
+                            changed = f.mode != "r" if hasattr(f, "mode") else path.stat().st_mtime_ns >= self.start_ns
+                        except FileNotFoundError:
+                            continue
+                        if changed:
+                            raise Limit(f"unexpected open write outside sandbox: {path.name}")
                     try:
                         for conn in proc.net_connections(kind="inet"):
                             if conn.raddr or conn.status == psutil.CONN_LISTEN:

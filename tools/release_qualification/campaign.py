@@ -1,6 +1,7 @@
 """Seeded Catch campaigns. A shard can be resumed safely, even after a timeout."""
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,8 +18,26 @@ from monitor import Limit, Watch, digest, write_json
 
 HERE = Path(__file__).resolve().parent
 CASES = json.loads((HERE / "cases.json").read_text())
-PLAN = digest(HERE / "cases.json")
+PLAN = hashlib.sha256((HERE / "cases.json").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 TIMEOUT = 600
+
+# Protect the selectors and the actual Catch implementations that exercise them.
+# A green replacement with fewer checks is not an approved change to coverage.
+FIXTURES = (
+    "bandit_live_world_natural_test.cpp", "bandit_live_world_test.cpp",
+    "behavior_test.cpp", "bubble_edge.inc", "bubble_long.inc", "bubble_radio.inc",
+    "faction_camp_test.cpp", "firestarter_activity_test.cpp", "hostile_boundary_test.cpp",
+    "modify_morale_test.cpp", "npc_attack_test.cpp", "npc_test.cpp", "recipe_steps_test.cpp",
+    "swim_under_test.cpp", "vehicle_efficiency_test.cpp", "weary_test.cpp",
+)
+
+
+def fixtures(root):
+    h = hashlib.sha256()
+    for name in FIXTURES:
+        contents = (Path(root) / "tests" / name).read_bytes().replace(b"\r\n", b"\n")
+        h.update(name.encode() + b"\0" + contents + b"\0")
+    return h.hexdigest()
 
 
 def check(ok, reason):
@@ -128,6 +147,7 @@ def run(root, out, commit, binary, plan, jobs, timeout):
     start = time.monotonic()
     check(re.fullmatch(r"[a-f0-9]{40}", commit), "expected full Git SHA")
     check(digest(root / "tests/cata_test") == binary, "unexpected native binary")
+    sources = fixtures(root)
     checkpoint = out / "cases"
     checkpoint.mkdir(parents=True, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -136,7 +156,8 @@ def run(root, out, commit, binary, plan, jobs, timeout):
     check({f.stem for f in checkpoint.glob("*.json")} == {c["id"] for c in plan}, "unexpected checkpoint set")
     verify(rows, plan, commit, binary)
     check(digest(root / "tests/cata_test") == binary, "native binary changed")
-    result = dict(commit=commit, binary=binary, plan=PLAN, rows=rows, concurrency=jobs,
+    check(fixtures(root) == sources, "native test sources changed")
+    result = dict(commit=commit, binary=binary, plan=PLAN, fixtures=sources, rows=rows, concurrency=jobs,
                   peak_overlap=overlap(rows), duration_s=round(time.monotonic()-start, 3),
                   machine=platform.platform(), cpu_count=os.cpu_count(), memory=psutil.virtual_memory().total,
                   disk_free=psutil.disk_usage(out).free, usage_credits=None)

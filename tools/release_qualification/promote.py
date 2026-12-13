@@ -73,7 +73,7 @@ def main():
         require(gh("variable", "get", "CAOL_QUALIFICATION_SHA256", "--repo", REPO) == policy(),
                 "qualification policy approval changed")
         import os
-        os.environ.update(GITHUB_RUN_ID=str(args.run), GITHUB_SHA=head)
+        os.environ.update(GITHUB_RUN_ID=str(args.run), GITHUB_SHA=head, GITHUB_REF="refs/heads/master")
         checked = collect(root, head, receipt["build"], receipt["jobs"], policy())
         require(checked["verdict"] == "Ship" and checked["assets"] == receipt["assets"]
                 and checked["known"] == receipt["known"], "independent replay of the verdict failed")
