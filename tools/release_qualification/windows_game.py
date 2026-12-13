@@ -103,6 +103,18 @@ def configure(profile):
     ])
 
 
+def published_stamp(directory):
+    # Never open the manifest or enumerate a generation while the game
+    # rotates candidate -> complete. A reader can deny a Windows rename.
+    try:
+        info = (directory / "complete/manifest.json").stat()
+        if any((directory / name).exists() for name in ("incomplete", "publication-base", "candidate")):
+            return None
+        return info.st_mtime_ns, info.st_size
+    except (FileNotFoundError, PermissionError):
+        return None
+
+
 def lifecycle(exe, folder, profile, idle, reload_only, result):
     run_id = "qa-" + uuid.uuid4().hex
     run_dir = folder / run_id
@@ -166,18 +178,27 @@ def lifecycle(exe, folder, profile, idle, reload_only, result):
         before_save = run.stats["written"]
         key(handle, pid, "F11")
         observe('event=open instance_id="save-quit-')
+        directory = profile / "save/.save-continuity" / game.WORLD
+        manifest = directory / "complete/manifest.json"
+        previous = manifest.stat()
+        run.publishing_save = True
         key(handle, pid, "y")
         observe('event=return instance_id="save-quit-')
         expected = initial["turn"] + (1 if reload_only else 63)
         deadline = time.monotonic()+90
         while time.monotonic() < deadline:
             run.sample()
-            try:
-                if game.manifest(profile)["turn"] == expected:
-                    break
-            except (FileNotFoundError, PermissionError, ValueError):
-                pass
+            stamp = published_stamp(directory)
+            if stamp is not None and stamp != (previous.st_mtime_ns, previous.st_size):
+                break
             time.sleep(.15)
+        else:
+            markers = [name for name in ("incomplete", "publication-base", "candidate", "previous", "complete")
+                       if (directory / name).exists()]
+            raise Limit(f"no complete save at turn {expected}, markers {markers}")
+        run.publishing_save = False
+        run.last_scan = 0
+        run.sample()
         saved = game.manifest(profile)
         game.require(saved["turn"] == expected and saved["character"] == initial["character"],
                      "saved turn/character did not continue from the loaded profile")

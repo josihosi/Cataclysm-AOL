@@ -55,6 +55,45 @@ with open('small', 'wb', buffering=0) as f:
             self.assertIsNotNone(w.child.poll())
         self.assertFalse(root.exists())
 
+    def test_save_counters_and_resumed_scan(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            with Watch([sys.executable, "-c", "import time;time.sleep(10)"],
+                       root, root, root/"log", seconds=8) as w:
+                w.publishing_save = True
+                w.last_scan = 0
+                before = w.stats["samples"]
+                with mock.patch("monitor.tree_size") as walk, mock.patch.object(w.proc, "open_files") as handles:
+                    w.sample()
+                    self.assertEqual(w.stats["samples"], before+1)
+                    walk.assert_not_called()
+                    handles.assert_not_called()
+                w.publishing_save = False
+                w.last_scan = 0
+                w.quota = 1
+                (root/"bytes").write_bytes(b"xx")
+                with self.assertRaisesRegex(Limit, "output quota"):
+                    w.sample()
+
+    @unittest.skipUnless(os.name == "nt", "Win32 save rotation")
+    def test_save_rotation(self):
+        import windows_game
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            stage = root/"candidate"
+            stage.mkdir()
+            (stage/"manifest.json").write_text("{}")
+            self.assertIsNone(windows_game.published_stamp(root))
+            stage.rename(root/"complete")
+            for marker in ("incomplete", "publication-base"):
+                (root/marker).touch()
+                self.assertIsNone(windows_game.published_stamp(root))
+                (root/marker).unlink()
+            with mock.patch.object(Path, "open", side_effect=AssertionError("read during rotation")):
+                self.assertIsNotNone(windows_game.published_stamp(root))
+                (root/"complete").rename(root/"previous")
+                self.assertIsNone(windows_game.published_stamp(root))
+
     def test_external_write(self):
         # The sibling file is outside the profile but still owned by this test.
         with tempfile.TemporaryDirectory() as d:

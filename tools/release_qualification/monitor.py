@@ -77,6 +77,7 @@ class Watch:
                           network=[], helpers=[], unexpected_helpers=[], leftovers=[], unavailable=[])
         self.checked = set()
         self.last_scan = 0
+        self.publishing_save = False
 
     def __enter__(self):
         if shutil.disk_usage(self.root).free < self.reserve:
@@ -105,11 +106,14 @@ class Watch:
             self.last_scan = now
             if shutil.disk_usage(self.root).free < self.reserve:
                 raise Limit("free-space reserve")
-            with contextlib.suppress(FileNotFoundError):
-                size = tree_size(self.root)
-                self.stats["peak_disk"] = max(size, self.stats["peak_disk"])
-                if size > self.quota:
-                    raise Limit("output quota")
+            # A directory iterator or duplicated file handle can prevent
+            # Windows save rotation. Counters, network and reserve stay live.
+            if not self.publishing_save:
+                with contextlib.suppress(FileNotFoundError):
+                    size = tree_size(self.root)
+                    self.stats["peak_disk"] = max(size, self.stats["peak_disk"])
+                    if size > self.quota:
+                        raise Limit("output quota")
         with contextlib.suppress(psutil.NoSuchProcess):
             for proc in self.proc.children(recursive=True):
                 self.known[proc.pid] = proc
@@ -137,7 +141,7 @@ class Watch:
                             if name not in self.stats["unexpected_helpers"]:
                                 self.stats["unexpected_helpers"].append(name)
                 if scan:
-                    for f in proc.open_files():
+                    for f in (() if self.publishing_save else proc.open_files()):
                         path = Path(f.path)
                         if path.is_relative_to(self.root) or path.is_relative_to(self.cwd):
                             continue
