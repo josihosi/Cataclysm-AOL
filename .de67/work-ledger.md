@@ -9,7 +9,9 @@ Phase 2 context audit. Host and project instructions reached the phase owner and
 - [ ] R-CAMP-BOARD-00 — Establish an observable comparison for every original action and independent entry.
   - DFS slices: `R-CAMP-BOARD-00-S001`
   - [Board section 0](camp-board/FS.md#0-establish-the-baseline) · `.de67/camp-board/FS.md` · Establish the baseline.
-  - Baseline progress. The original board opened by examination, dialogue and the semantic route in the Closed camp. A cancelled picker and a refused start left assignments unchanged. A completed collection added leaves, sticks and a rock to camp storage, and a fresh session confirmed they persisted. Earlier stock disappeared during the wait and its destination is unknown. The latest radio scan failed because the device had zero charges; no radio contact, follower UI, second camp, camp creation or outpost route is proven. Nine focused cases passed with 416 assertions. The broader camp run exposed a patrol alarm targeting failure, and local CI reported incomplete include maps. [Baseline comparison](camp-board/R-CAMP-BOARD-00-baseline.md).
+  - Live route dependency. The registry quarantined the Windows Closed scenario. Luna needs a supported board scenario to check remote and other camp entries. Mutator request `64efffd0eb8a48a1ae6e45d387b90637` asks how to qualify that route on the same read-only parent.
+  - Alternate routes. The R008 roof run found the survivor camp on the overmap and did not reach its selector. The R037 follower run stopped before launch because its API profile references a Windows-only runner path. The R008 game exited and its disposable world was removed. Automatic review rejected deletion of the remaining launch logs. [Route evidence](camp-board/R-CAMP-BOARD-00-baseline.md).
+  - Baseline progress. The original board opened by examination, dialogue and the semantic route in the Closed camp. A cancelled picker and a refused start left assignments unchanged. A completed collection added leaves, sticks and a rock to camp storage, and a fresh session confirmed they persisted. Earlier stock disappeared during the wait and its destination is unknown. A later live session reached Tilda Wray's follower-management dialogue and follower-rule controls; `TALK_RADIO` stopped at the missing-receiver precondition, so radio contact and rule changes remain unproved. A separate second-camp route found a survivor camp but had no safe way down from the roof. Camp creation and a non-camp outpost remain unproved. Nine focused cases passed with 416 assertions. The broader camp run exposed a patrol alarm targeting failure, and local CI reported incomplete include maps. [Baseline comparison](camp-board/R-CAMP-BOARD-00-baseline.md).
   - Assignment R-CAMP-BOARD-00-baseline-001: Establish the comparison on the original Mac dev board at `6e8d463ae862c9dcbd7ba05ef3a9aa62dd4f1b03`. Bind the exact build and disposable saves. Map all 32 action kinds and variants and the independent entry paths to their production callers, choices, gates, effects and cancellation or recovery. Exercise the production builders, dispatch, serialization and semantic actions with the Section 0 controls. As Luna, drive the native old-board routes with exclusive game input, including a failed start and a real collection. Record what Josef can try, what the evidence proves and each unproved branch. Preserve any reusable comparison in the existing board delivery context and clean up disposable run output. Do not start the replacement.
 
 - [ ] R-CAMP-BOARD-01 — Replace the direction tabs with one accessible camp selector and working native actions.
@@ -221,3 +223,392 @@ The six checked entries retain their original scope. Their receipts match the pr
 - [x] R-CAMPAIGN-MIGO-ECONOMY — Population and matched loaded, active-unloaded and frozen brood time.
   - Durable acceptance: #1 via `R-CAMPAIGN-MIGO-ECONOMY-claim-reconciliation-010`; SQLite evidence is authoritative.
 - [ ] R-CAMPAIGN-COVERAGE-LOAD — Measured pilot, connected expansion, long cycles and genuine mixed work.
+
+## Recovered delivery records
+
+- [x] R-026 — Restored from durable delivery state.
+  - Durable acceptance: #2 via `R-026-closure-final-package-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-027 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-027-closure-008`; SQLite evidence is authoritative.
+
+- [x] R-028 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-028-closure-008`; SQLite evidence is authoritative.
+
+- [x] R-029 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-029-closure-sound-information-semantics-008`; SQLite evidence is authoritative.
+
+- [x] R-030 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-030-closure-008`; SQLite evidence is authoritative.
+
+- [x] R-031 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-031-closure-provenance-acceptance-006`; SQLite evidence is authoritative.
+
+- [x] R-032 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-032-closure-patrol-persistence-001`; SQLite evidence is authoritative.
+
+- [x] R-033 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-033-closure-boundary-evidence-lifecycle-002`; SQLite evidence is authoritative.
+
+- [x] R-034 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-034-closure-native-lifecycle-002`; SQLite evidence is authoritative.
+
+- [x] R-035 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-035-closure-evidence-lifecycle-001`; SQLite evidence is authoritative.
+
+- [x] R-036 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-036-closure-correctness-feel-002`; SQLite evidence is authoritative.
+
+- [x] R-037 — Restored from durable delivery state.
+  - Durable acceptance: #2 via `R-037-closure-wait-hold-release-matrix-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-BANDIT-QUERIES — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-BANDIT-QUERIES-closure-query-semantics-and-coverage-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-CAMP-ASSIGNMENT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-CAMP-ASSIGNMENT-closure-native-proof-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-CAMP-DEFENSE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-CAMP-DEFENSE-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-CAMP-LOCKER — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-CAMP-LOCKER-closure-native-transfer-conservation-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-CAMP-OBSERVERS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-CAMP-OBSERVERS-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-CAMP-PAY-RETURN — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-CAMP-PAY-RETURN-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-CAMP-WAIT-COST — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-CAMP-WAIT-COST-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-DIAGNOSTICS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-DIAGNOSTICS-closure-diagnostic-scope-and-parity-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-DISPATCH-VISIT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-DISPATCH-VISIT-bound-evidence-verify-002`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-EXIT-COST — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-EXIT-COST-closure-evidence-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-FIRST-SMOKE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-FIRST-SMOKE-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-HANDOFF — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-HANDOFF-closure-ownership-accounting-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-HISTORY — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-HISTORY-closure-transient-history-lifecycle-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-HOMEWARD-CONTINUITY — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-HOMEWARD-CONTINUITY-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-LIGHT-EXTRACT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-LIGHT-EXTRACT-closure-extraction-parity-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-LIGHT-FIXTURE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-LIGHT-FIXTURE-closure-source-repeat-safety-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-LIGHT-TURNS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-LIGHT-TURNS-closure-brief-exposure-recipient-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-MIGO-CLAIRVOYANCE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-MIGO-CLAIRVOYANCE-closure-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-NATIVE-REGRESSION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-NATIVE-REGRESSION-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-PATROL-SOUND — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-PATROL-SOUND-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-REFERENCE-CAMP — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-REFERENCE-CAMP-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-SETUP-LIFETIME — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-SETUP-LIFETIME-closure-run-receipt-lifecycle-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-SIGNAL-VISIBILITY — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-SIGNAL-VISIBILITY-closure-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-SMARTZONE-NAMES — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-SMARTZONE-NAMES-closure-native-proof-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-STALKER-COUNTERATTACK — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-STALKER-COUNTERATTACK-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-TRAVELLING-COST — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-TRAVELLING-COST-closure-001`; SQLite evidence is authoritative.
+
+- [x] R-CAOL-WINDOWS-DISPATCH-CRASH — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-CAOL-WINDOWS-DISPATCH-CRASH-closure-crash-proof-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-EFF-CANDIDATES — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EFF-CANDIDATES-closure-candidate-pool-final-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-EFF-CONTINUATION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EFF-CONTINUATION-closure-continuation-authority-and-repeated-read-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-EFF-EVIDENCE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EFF-EVIDENCE-closure-exact-projection-and-accounting-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-EFF-FRAME — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EFF-FRAME-closure-frame-authority-and-comparison-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-EFF-REGISTRY-COST — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EFF-REGISTRY-COST-closure-query-storage-authority-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-EFF-SEMANTIC — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EFF-SEMANTIC-closure-production-snapshot-semantic-accounting-002`; SQLite evidence is authoritative.
+
+- [x] R-EFF-WAIT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EFF-WAIT-closure-single-execution-comparison-audit-001`; SQLite evidence is authoritative.
+
+- [x] R-EXP-PIT-FUNDS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-EXP-PIT-FUNDS-closure-guard-package-and-admission-integrity-003`; SQLite evidence is authoritative.
+
+- [x] R-HARNESS-CONTINUATION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-HARNESS-CONTINUATION-closure-whole-item-continuation-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-HARNESS-EVIDENCE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-HARNESS-EVIDENCE-closure-whole-item-evidence-binding-002`; SQLite evidence is authoritative.
+
+- [x] R-HARNESS-LIFECYCLE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-HARNESS-LIFECYCLE-closure-wrong-world-snapshot-rejection-001`; SQLite evidence is authoritative.
+
+- [x] R-HARNESS-PERFORMANCE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-HARNESS-PERFORMANCE-closure-representative-workload-comparison-001`; SQLite evidence is authoritative.
+
+- [x] R-HARNESS-PREMISES — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-HARNESS-PREMISES-closure-whole-item-premises-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-HARNESS-SESSION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-HARNESS-SESSION-closure-whole-item-session-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-LAUNCHER-GEMMA — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-LAUNCHER-GEMMA-closure-gemma-proof-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-LAUNCHER-OLLAMA-SETUP — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-LAUNCHER-OLLAMA-SETUP-closure-setup-proof-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-ASTRA-WORKER — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-ASTRA-WORKER-closure-live-route-integrity-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-CHECKPOINT-CONTEXT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-CHECKPOINT-CONTEXT-closure-integrity-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-COMPACT-IO — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-COMPACT-IO-closure-build-patrol-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-CONSULT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-CONSULT-closure-evidence-lifecycle-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-CONTEXT-ROUTING — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-CONTEXT-ROUTING-closure-routing-integrity-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-EVIDENCE-SEARCH — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-EVIDENCE-SEARCH-closure-semantic-recommendation-limit-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-FEATURE-MAP — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-FEATURE-MAP-handoff-closure-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-FS-MIGRATION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-FS-MIGRATION-closure-activation-reconciliation-006`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-PROMPT-DELIVERY — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-PROMPT-DELIVERY-closure-live-adoption-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-RESULT-REUSE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-RESULT-REUSE-evidence-lifecycle-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-REVIEW-CONTEXT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-REVIEW-CONTEXT-closure-context-selection-integrity-001`; SQLite evidence is authoritative.
+
+- [x] R-MAINT-WORKER-LINT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-WORKER-LINT-runtime-exclusion-closure-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-AI-ACTIVATION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-AI-ACTIVATION-closure-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-EXPEDITION-REACH — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-EXPEDITION-REACH-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-MIGO-ASSAULT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-MIGO-ASSAULT-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-MIGO-POPULATION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-MIGO-POPULATION-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-RAID-SWEEP — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-RAID-SWEEP-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-RELEASE-PLAYTESTS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-RELEASE-PLAYTESTS-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-REPEAT-ROBBERY — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-REPEAT-ROBBERY-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-SIGNAL-RANGE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-SIGNAL-RANGE-closure-consumption-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-SLOW-TURN-ANALYTICS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-SLOW-TURN-ANALYTICS-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-REL-STALKER-PURSUIT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-REL-STALKER-PURSUIT-closure-verify-001`; SQLite evidence is authoritative.
+
+- [x] R-SOAK-JOURNEYS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SOAK-JOURNEYS-fire-tending-closure-014`; SQLite evidence is authoritative.
+
+- [x] R-SOAK-SETUP — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SOAK-SETUP-closure-021`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-001 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-001-closure-033`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-002 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-002-closure-003`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-003 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-003-closure-002`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-004 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-004-closure-003`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-005 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-005-closure-003`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-006 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-006-closure-009`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-007 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-007-closure-003`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-008 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-008-closure-010`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-009 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-009-closure-004`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-010 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-010-closure-005`; SQLite evidence is authoritative.
+
+- [x] R-SURFACE-011 — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-SURFACE-011-closure-004`; SQLite evidence is authoritative.
+
+- [x] R-ZL-CREATURE-SPRITES — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-CREATURE-SPRITES-package-native-visual-convergence-002`; SQLite evidence is authoritative.
+
+- [x] R-ZL-ENCOUNTERS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-ENCOUNTERS-closure-natural-stalker-footing-004`; SQLite evidence is authoritative.
+
+- [x] R-ZL-EVOLUTION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-EVOLUTION-closure-native-green-binding-002`; SQLite evidence is authoritative.
+
+- [x] R-ZL-LIGHT-CONTINUITY — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-LIGHT-CONTINUITY-closure-native-brief-exposure-continuity-001`; SQLite evidence is authoritative.
+
+- [x] R-ZL-LIGHT-EMISSION — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-LIGHT-EMISSION-closure-native-emission-parity-001`; SQLite evidence is authoritative.
+
+- [x] R-ZL-LIGHT-OPTICS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-LIGHT-OPTICS-closure-native-observer-approach-002`; SQLite evidence is authoritative.
+
+- [x] R-ZL-PLAYTEST — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-PLAYTEST-closure-light-scope-reconciliation-001`; SQLite evidence is authoritative.
+
+- [x] R-ZL-PREDATOR-LIFECYCLE — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-PREDATOR-LIFECYCLE-native-initially-abstract-consequence-006`; SQLite evidence is authoritative.
+
+- [x] R-ZL-RIDER-BANDS — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-RIDER-BANDS-closure-whole-item-evidence-binding-001`; SQLite evidence is authoritative.
+
+- [x] R-ZL-RIDER-IMPACT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-RIDER-IMPACT-closure-native-multi-rider-recovery-controls-001`; SQLite evidence is authoritative.
+
+- [x] R-ZL-RIDER-PURSUIT — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-RIDER-PURSUIT-closure-native-hunt-continuity-001`; SQLite evidence is authoritative.
+
+- [x] R-ZL-STALKER — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-ZL-STALKER-closure-native-attack-retreat-002`; SQLite evidence is authoritative.
+
+- [x] alpha-readme-windows-delivery — Restored from durable delivery state.
+  - Durable acceptance: #1 via `alpha-readme-windows-delivery-closure-001`; SQLite evidence is authoritative.
+
+- [x] amended-closure-gap-candidate — Restored from durable delivery state.
+  - Durable acceptance: #1 via `amended-closure-gap-candidate-001`; SQLite evidence is authoritative.
+
+- [x] bandit-clock-recovery — Restored from durable delivery state.
+  - Durable acceptance: #1 via `bandit-clock-recovery-001`; SQLite evidence is authoritative.
+
+- [x] caol-film-name-correction — Restored from durable delivery state.
+  - Durable acceptance: #1 via `caol-film-name-correction-closure-001`; SQLite evidence is authoritative.
+
+- [x] caol-gameplay-short-video — Restored from durable delivery state.
+  - Durable acceptance: #1 via `caol-gameplay-short-video-closure-verify-002`; SQLite evidence is authoritative.
+
+- [x] caol-outer-reality-video — Restored from durable delivery state.
+  - Durable acceptance: #1 via `caol-outer-reality-video-closure-001`; SQLite evidence is authoritative.
+
+- [x] catalogue-description-consolidation — Restored from durable delivery state.
+  - Durable acceptance: #1 via `catalogue-description-consolidation-001`; SQLite evidence is authoritative.
+
+- [x] current-workspace-hygiene — Restored from durable delivery state.
+  - Durable acceptance: #1 via `current-workspace-hygiene-closure-001`; SQLite evidence is authoritative.
+
+- [x] dashboard-responsive-overview — Restored from durable delivery state.
+  - Durable acceptance: #1 via `dashboard-responsive-overview-repair-001`; SQLite evidence is authoritative.
+
+- [x] dashboard-token-burn-status — Restored from durable delivery state.
+  - Durable acceptance: #1 via `dashboard-token-burn-status-001`; SQLite evidence is authoritative.
+
+- [x] dashboard-worker-lock-recovery — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-DASHBOARD-WORKER-LOCK-repair-001`; SQLite evidence is authoritative.
+
+- [x] dashboard-worker-roster — Restored from durable delivery state.
+  - Durable acceptance: #1 via `dashboard-worker-roster-001`; SQLite evidence is authoritative.
+
+- [x] de67-game-development-factory-film — Restored from durable delivery state.
+  - Durable acceptance: #1 via `de67-game-development-factory-film-001`; SQLite evidence is authoritative.
+
+- [x] de67-linkedin-machinery-film — Restored from durable delivery state.
+  - Durable acceptance: #1 via `de67-linkedin-machinery-film-001`; SQLite evidence is authoritative.
+
+- [x] encounter-session-continuity — Restored from durable delivery state.
+  - Durable acceptance: #1 via `encounter-session-continuity-001`; SQLite evidence is authoritative.
+
+- [x] feature-map-parser-correction — Restored from durable delivery state.
+  - Durable acceptance: #1 via `feature-map-parser-correction-001`; SQLite evidence is authoritative.
+
+- [x] feature-map-retrieval-candidate — Restored from durable delivery state.
+  - Durable acceptance: #1 via `feature-map-retrieval-candidate-001`; SQLite evidence is authoritative.
+
+- [x] mailbox-wait-archive — Restored from durable delivery state.
+  - Durable acceptance: #1 via `mailbox-wait-archive-001`; SQLite evidence is authoritative.
+
+- [x] maintained-playtest-family-view — Restored from durable delivery state.
+  - Durable acceptance: #1 via `maintained-playtest-family-view-001`; SQLite evidence is authoritative.
+
+- [x] playtest-context-consolidation — Restored from durable delivery state.
+  - Durable acceptance: #1 via `playtest-context-consolidation-001`; SQLite evidence is authoritative.
+
+- [x] playtest-evidence-quick-view — Restored from durable delivery state.
+  - Durable acceptance: #1 via `playtest-evidence-quick-view-001`; SQLite evidence is authoritative.
+
+- [x] playtest-opportunity-discovery — Restored from durable delivery state.
+  - Durable acceptance: #1 via `playtest-opportunity-discovery-001`; SQLite evidence is authoritative.
+
+- [x] playtest-performance-chart-polish — Restored from durable delivery state.
+  - Durable acceptance: #1 via `R-MAINT-PLAYTEST-PERFORMANCE-CHART-design-001`; SQLite evidence is authoritative.
+
+- [x] playtest-typed-omt-teleport — Restored from durable delivery state.
+  - Durable acceptance: #1 via `playtest-typed-omt-teleport-001`; SQLite evidence is authoritative.
+
+- [x] returned-worker-sibling-clock — Restored from durable delivery state.
+  - Durable acceptance: #1 via `returned-worker-sibling-clock-001`; SQLite evidence is authoritative.
+
+- [x] review-countdown-scaling — Restored from durable delivery state.
+  - Durable acceptance: #1 via `review-countdown-scaling-001`; SQLite evidence is authoritative.
+
+- [x] scope-routing-recovery — Restored from durable delivery state.
+  - Durable acceptance: #1 via `scope-routing-recovery-candidate-001`; SQLite evidence is authoritative.

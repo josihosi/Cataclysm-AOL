@@ -4,7 +4,6 @@
   "fallback": {
     "action": "inspect_state",
     "reads": [
-      "dfs",
       "ledger",
       "clock"
     ],
@@ -21,7 +20,6 @@
       ],
       "any": [
         "integrity_incident",
-        "deadline_incident",
         "random_mutation_due",
         "dfs_review_due",
         "universal_review_due",
@@ -120,7 +118,6 @@
         "accepted_evidence"
       ],
       "none": [
-        "deadline_incident",
         "integrity_incident"
       ],
       "action": "review_dfs_acceptance",
@@ -143,7 +140,6 @@
         "worker_abandoned"
       ],
       "none": [
-        "deadline_incident",
         "integrity_incident"
       ],
       "action": "receive_worker_result",
@@ -208,7 +204,6 @@
         "unbound_task"
       ],
       "none": [
-        "deadline_incident",
         "integrity_incident"
       ],
       "action": "spawn_worker",
@@ -232,7 +227,6 @@
         "live_task"
       ],
       "none": [
-        "deadline_incident",
         "integrity_incident"
       ],
       "action": "coordinate_live_work",

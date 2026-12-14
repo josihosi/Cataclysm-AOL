@@ -335,6 +335,14 @@
         "ledger_work"
       ],
       "action": "retire_for_mutation_review"
+    },
+    {
+      "name": "late-claim-allows-independent-work",
+      "facts": [
+        "live_task",
+        "deadline_incident"
+      ],
+      "action": "coordinate_live_work"
     }
   ],
   "trace_cases": [
