@@ -169,13 +169,23 @@ TEST_CASE( "faction manager semantic controls reject stale actors and return",
     manager.set_receipt_observer( [&]( const semantic_action_receipt & receipt ) {
         receipts.push_back( receipt );
     } );
-    faction_ui ui;
-    CHECK_FALSE( ui.execute() );
+    std::string old_world_frame;
+    {
+        semantic_surface_scope world( manager, "world", "World" );
+        old_world_frame = manager.top()->frame_id;
+        REQUIRE( manager.withhold_parent_authority_until_recreated( world.surface_id() ) );
+        faction_ui ui;
+        CHECK_FALSE( ui.execute() );
+        CHECK_FALSE( manager.top().has_value() );
+    }
     REQUIRE( receipts.size() == 3 );
     CHECK( receipts[0].rejection_reason == "stale_frame" );
     CHECK( receipts[1].rejection_reason == "stale_or_unavailable_follower" );
     CHECK( receipts[2].accepted );
     CHECK_FALSE( manager.top().has_value() );
+    semantic_surface_scope returned_world( manager, "world", "World" );
+    REQUIRE( manager.top().has_value() );
+    CHECK( manager.top()->frame_id != old_world_frame );
 }
 
 TEST_CASE( "semantic World advertises native Examine registered in DEFAULTMODE",
