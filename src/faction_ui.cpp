@@ -86,7 +86,7 @@ static bool can_contact( const Character &alpha, const Character &beta )
 }
 
 // opposite to previouis one, far enough to check for radio contact
-static radio_contact_result can_radio_contact( const Character &alpha, const Character &beta )
+radio_contact_result can_radio_contact( const Character &alpha, const Character &beta )
 {
     bool u_has_radio = has_radio( alpha );
     bool guy_has_radio = has_radio( beta );

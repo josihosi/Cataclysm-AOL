@@ -14,6 +14,7 @@
 #include "type_id.h"
 
 class basecamp;
+class Character;
 class faction;
 class npc;
 
@@ -33,6 +34,8 @@ enum class radio_contact_result : int {
     YES,
     last
 };
+
+radio_contact_result can_radio_contact( const Character &alpha, const Character &beta );
 
 class faction_ui : public cataimgui::window
 {

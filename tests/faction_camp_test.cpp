@@ -39,11 +39,13 @@
 #include "enums.h"
 #include "faction.h"
 #include "flag.h"
+#include "faction_ui.h"
 #include "game.h"
 #include "faction_camp.h"
 #include "flexbuffer_json.h"
 #include "game_constants.h"
 #include "item.h"
+#include "item_group.h"
 #include "item_components.h"
 #include "item_location.h"
 #include "itype.h"
@@ -81,6 +83,39 @@
 
 static const efftype_id effect_lying_down( "lying_down" );
 static const efftype_id effect_sleep( "sleep" );
+
+TEST_CASE( "faction_manager_radio_contact_uses_both_charged_endpoints_and_elevation",
+           "[camp][faction][radio]" )
+{
+    clear_avatar();
+    clear_map_without_vision();
+
+    avatar &alpha = get_avatar();
+    alpha.set_pos_abs_only( tripoint_abs_ms( 1000, 1000, 0 ) );
+    npc &beta = spawn_npc( tripoint_bub_ms{ 6, 5, 0 }.xy(), "thug" );
+    clear_character( beta, true );
+    beta.set_pos_abs_only( tripoint_abs_ms( 1001, 1000, 0 ) );
+
+    CHECK( can_radio_contact( alpha, beta ) == radio_contact_result::BOTH_NO_RADIO );
+
+    alpha.set_wielded_item( item_group::item_from( item_group_id( "charged_two_way_radio" ),
+                            calendar::turn ) );
+    alpha.clear_inventory_search_cache();
+    CHECK( alpha.get_wielded_item()->typeId() == itype_id( "two_way_radio" ) );
+    CHECK( alpha.get_wielded_item()->ammo_remaining( &alpha ) > 0 );
+    CHECK( can_radio_contact( alpha, beta ) == radio_contact_result::BETA_NO_RADIO );
+
+    beta.set_wielded_item( item_group::item_from( item_group_id( "charged_two_way_radio" ),
+                           calendar::turn ) );
+    beta.clear_inventory_search_cache();
+    CHECK( can_radio_contact( alpha, beta ) == radio_contact_result::YES );
+
+    beta.set_pos_abs_only( tripoint_abs_ms( 6000, 1000, 0 ) );
+    CHECK( can_radio_contact( alpha, beta ) == radio_contact_result::TOO_FAR );
+
+    beta.set_pos_abs_only( tripoint_abs_ms( 1001, 1000, -1 ) );
+    CHECK( can_radio_contact( alpha, beta ) == radio_contact_result::TOO_FAR );
+}
 
 static const itype_id itype_9mm( "9mm" );
 static const itype_id itype_38_special( "38_special" );
