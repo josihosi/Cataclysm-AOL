@@ -67,6 +67,7 @@
 #include "mapgendata.h"
 #include "memory_fast.h"
 #include "mission_companion.h"
+#include "mission_companion_outpost.h"
 #include "npc_turn_helpers.h"
 #include "npctalk.h"
 #include "overmapbuffer.h"
@@ -83,6 +84,50 @@
 
 static const efftype_id effect_lying_down( "lying_down" );
 static const efftype_id effect_sleep( "sleep" );
+
+TEST_CASE( "legacy_outpost_builder_routes_ranch_roles_and_level_gates",
+           "[camp][outpost][mission-builder]" )
+{
+    clear_avatar();
+    clear_map_without_vision();
+
+    npc &outpost = spawn_npc( tripoint_bub_ms{ 6, 6, 0 }.xy(), "thug" );
+    clear_character( outpost, true );
+
+    SECTION( "ranch scavenger role offers the default patrol" ) {
+        outpost.companion_mission_role_id = "SCAVENGER";
+        const mission_data menu = talk_function::build_outpost_mission_data( outpost );
+
+        const auto patrol = std::find_if( menu.entries[1].begin(), menu.entries[1].end(),
+        []( const mission_entry & entry ) {
+            return entry.id.id.id == Scavenging_Patrol_Job && !entry.id.ret;
+        } );
+        REQUIRE( patrol != menu.entries[1].end() );
+        CHECK( patrol->possible );
+        CHECK( patrol->name_display == "Assign Scavenging Patrol" );
+        CHECK( std::none_of( menu.entries[1].begin(), menu.entries[1].end(),
+        []( const mission_entry & entry ) {
+            return entry.id.id.id == Scavenging_Raid_Job || entry.id.id.id == Hospital_Raid_Job;
+        } ) );
+    }
+
+    SECTION( "ranch foreman role offers default menial work" ) {
+        outpost.companion_mission_role_id = "FOREMAN";
+        const mission_data menu = talk_function::build_outpost_mission_data( outpost );
+
+        const auto labor = std::find_if( menu.entries[1].begin(), menu.entries[1].end(),
+        []( const mission_entry & entry ) {
+            return entry.id.id.id == Menial_Job && !entry.id.ret;
+        } );
+        REQUIRE( labor != menu.entries[1].end() );
+        CHECK( labor->possible );
+        CHECK( labor->name_display == "Assign Ally to Menial Labor" );
+        CHECK( std::none_of( menu.entries[1].begin(), menu.entries[1].end(),
+        []( const mission_entry & entry ) {
+            return entry.id.id.id == Carpentry_Job;
+        } ) );
+    }
+}
 
 TEST_CASE( "faction_manager_radio_contact_uses_both_charged_endpoints_and_elevation",
            "[camp][faction][radio]" )

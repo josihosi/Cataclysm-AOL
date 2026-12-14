@@ -1,4 +1,5 @@
 #include "mission_companion.h"
+#include "mission_companion_outpost.h"
 
 #include <algorithm>
 #include <array>
@@ -477,13 +478,37 @@ static bool handle_outpost_mission( const mission_entry &cur_key, npc &p );
 
 void talk_function::companion_mission( npc &p )
 {
-    mission_data mission_key;
-
     std::string role_id = p.companion_mission_role_id;
     const tripoint_abs_omt omt_pos = p.pos_abs_omt();
     std::string title = _( "Outpost Missions" );
     if( role_id == "SCAVENGER" ) {
         title = _( "Junk Shop Missions" );
+    } else if( role_id == "COMMUNE CROPS" ) {
+        title = _( "Agricultural Missions" );
+    } else if( role_id == "FOREMAN" ) {
+        title = _( "Construction Missions" );
+    } else if( role_id == "REFUGEE MERCHANT" ) {
+        title = _( "Free Merchant Missions" );
+    } else if( role_id == "PLANT FIELD" ) {
+        field_plant( p, omt_ranch_camp_63 );
+        return;
+    } else if( role_id == "HARVEST FIELD" ) {
+        field_harvest( p, omt_ranch_camp_63 );
+        return;
+    } else {
+        return;
+    }
+    mission_data mission_key = build_outpost_mission_data( p );
+    if( display_and_choose_opts( mission_key, omt_pos, role_id, title ) ) {
+        handle_outpost_mission( mission_key.cur_key, p );
+    }
+}
+
+mission_data talk_function::build_outpost_mission_data( npc &p )
+{
+    mission_data mission_key;
+    const std::string &role_id = p.companion_mission_role_id;
+    if( role_id == "SCAVENGER" ) {
         scavenger_patrol( mission_key, p );
         if( p.has_trait( trait_NPC_MISSION_LEV_1 ) ) {
             scavenger_raid( mission_key, p );
@@ -494,30 +519,17 @@ void talk_function::companion_mission( npc &p )
             hospital_raid( mission_key, p );
         }
     } else if( role_id == "COMMUNE CROPS" ) {
-        title = _( "Agricultural Missions" );
         commune_forage( mission_key, p );
         commune_refuge_caravan( mission_key, p );
     } else if( role_id == "FOREMAN" ) {
-        title = _( "Construction Missions" );
         commune_menial( mission_key, p );
         if( p.has_trait( trait_NPC_MISSION_LEV_1 ) ) {
             commune_carpentry( mission_key, p );
         }
     } else if( role_id == "REFUGEE MERCHANT" ) {
-        title = _( "Free Merchant Missions" );
         commune_refuge_caravan( mission_key, p );
-    } else if( role_id == "PLANT FIELD" ) {
-        field_plant( p, omt_ranch_camp_63 );
-        return;
-    } else if( role_id == "HARVEST FIELD" ) {
-        field_harvest( p, omt_ranch_camp_63 );
-        return;
-    } else {
-        return;
     }
-    if( display_and_choose_opts( mission_key, omt_pos, role_id, title ) ) {
-        handle_outpost_mission( mission_key.cur_key, p );
-    }
+    return mission_key;
 }
 
 void talk_function::scavenger_patrol( mission_data &mission_key, npc &p )
