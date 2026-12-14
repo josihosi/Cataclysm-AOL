@@ -11314,7 +11314,8 @@ TEST_CASE( "legacy_camp_upgrade_return_availability_depends_on_worker_order", "[
     CHECK( legacy_return_available( false ) );
 }
 
-TEST_CASE( "legacy_blank_parameter_camp_upgrade_dispatches_and_recovers", "[camp][savegame]" )
+TEST_CASE( "synthetic_serialized_legacy_active_camp_upgrade_dispatches_and_recovers",
+           "[camp][savegame]" )
 {
     clear_avatar();
     clear_map_without_vision();
@@ -11340,14 +11341,42 @@ TEST_CASE( "legacy_blank_parameter_camp_upgrade_dispatches_and_recovers", "[camp
     worker.set_mission( NPC_MISSION_CAMP_RESIDENT );
     const mission_id historical_upgrade{ Camp_Upgrade, "", {}, dir };
     worker.set_companion_mission( camp_omt, "FACTION_CAMP", historical_upgrade );
+    worker.assigned_camp = camp_omt;
+    worker.companion_mission_role_id = "FACTION_CAMP";
+    worker.companion_mission_time = calendar::turn - 1_hours;
     worker.companion_mission_time_ret = calendar::turn - 1_minutes;
+
+    // Synthetic historical control: use the production NPC save format with
+    // an active upgrade whose legacy mission key has no blueprint parameter.
+    // This is a fixture built from the older record shape, not bytes from a
+    // recovered campaign save.
+    std::ostringstream saved_npc;
+    JsonOut npc_serializer( saved_npc );
+    worker.serialize( npc_serializer );
+    JsonValue historical_npc = json_loader::from_string( saved_npc.str() );
+    npc_ptr saved_generation = overmap_buffer.remove_npc( worker.getID() );
+    REQUIRE( saved_generation );
+    npc_ptr restored_worker = make_shared_fast<npc>();
+    restored_worker->deserialize( historical_npc.get_object() );
+    restored_worker->set_fac( restored_worker->get_fac_id() );
+    REQUIRE( restored_worker->getID() == saved_generation->getID() );
+    overmap_buffer.insert_npc( restored_worker );
+
+    const npc_companion_mission restored_mission = restored_worker->get_companion_mission();
+    CHECK( restored_mission.miss_id.id == Camp_Upgrade );
+    CHECK( restored_mission.miss_id.parameters.empty() );
+    REQUIRE( restored_mission.miss_id.dir.has_value() );
+    CHECK( *restored_mission.miss_id.dir == dir );
+    CHECK( restored_worker->companion_mission_time_ret < calendar::turn );
+
     camp.reset_camp_workers();
+    REQUIRE( camp.get_mission_workers( historical_upgrade ).size() == 1 );
 
     CHECK( camp.handle_mission( { historical_upgrade, true } ) );
 
     CHECK( camp.has_provides( "fbmc_fire_lookout_tower_shack_1", dir ) );
     CHECK( camp.get_mission_workers( historical_upgrade ).empty() );
-    CHECK_FALSE( worker.has_companion_mission() );
+    CHECK_FALSE( restored_worker->has_companion_mission() );
 }
 
 TEST_CASE( "camp_upgrade_offers_follow_the_camp_storage", "[camp]" )
