@@ -11256,6 +11256,100 @@ TEST_CASE( "camp_upgrade_missions_show_blueprint_and_parameter_names", "[camp]" 
         }
     }
 }
+
+TEST_CASE( "legacy_camp_upgrade_return_availability_depends_on_worker_order", "[camp][savegame]" )
+{
+    clear_avatar();
+    clear_map_without_vision();
+    get_player_character().camps.clear();
+    tripoint_abs_omt camp_omt;
+    basecamp &camp = place_test_camp( "faction_base_bare_bones_NPC_camp_0", camp_omt );
+    on_out_of_scope remove_camp( [&camp_omt]() {
+        overmap_buffer.clear_camps( camp_omt.xy() );
+    } );
+
+    const tripoint_bub_ms mid{ MAPSIZE_X / 2, MAPSIZE_Y / 2, 0 };
+    npc &overdue = spawn_npc( mid.xy() + point::east, "test_talker" );
+    npc &not_due = spawn_npc( mid.xy() + point::west, "test_talker" );
+    clear_character( overdue, true );
+    clear_character( not_due, true );
+    overdue.set_fac( faction_your_followers );
+    not_due.set_fac( faction_your_followers );
+
+    // Historical construction workers have no blueprint parameter. Preserve
+    // the original order-sensitive availability result as a baseline for the
+    // later selector comparison.
+    const mission_id historical_upgrade{ Camp_Upgrade, "", {}, base_camps::base_dir };
+    overdue.set_companion_mission( camp_omt, "FACTION_CAMP", historical_upgrade );
+    not_due.set_companion_mission( camp_omt, "FACTION_CAMP", historical_upgrade );
+    overdue.companion_mission_time_ret = calendar::turn - 1_minutes;
+    not_due.companion_mission_time_ret = calendar::turn + 1_minutes;
+
+    const npc_ptr first_ptr = overmap_buffer.find_npc( overdue.getID() );
+    const npc_ptr second_ptr = overmap_buffer.find_npc( not_due.getID() );
+    REQUIRE( first_ptr );
+    REQUIRE( second_ptr );
+
+    const auto legacy_return_available = [&camp, &overdue, &not_due]( const bool first_is_overdue ) {
+        overdue.companion_mission_time_ret = first_is_overdue ? calendar::turn - 1_minutes :
+                                             calendar::turn + 1_minutes;
+        not_due.companion_mission_time_ret = first_is_overdue ? calendar::turn + 1_minutes :
+                                             calendar::turn - 1_minutes;
+        camp.reset_camp_workers();
+        mission_data missions;
+        camp.get_available_missions_by_dir( missions, base_camps::base_dir );
+        for( const std::vector<mission_entry> &tab : missions.entries ) {
+            const auto row = std::find_if( tab.begin(), tab.end(), []( const mission_entry & entry ) {
+                return entry.id.ret && entry.id.id.id == Camp_Upgrade &&
+                       entry.id.id.parameters.empty() && entry.id.id.dir == base_camps::base_dir;
+            } );
+            if( row != tab.end() ) {
+                return row->possible;
+            }
+        }
+        return false;
+    };
+
+    CHECK_FALSE( legacy_return_available( true ) );
+    CHECK( legacy_return_available( false ) );
+}
+
+TEST_CASE( "legacy_blank_parameter_camp_upgrade_dispatches_and_recovers", "[camp][savegame]" )
+{
+    clear_avatar();
+    clear_map_without_vision();
+    get_player_character().camps.clear();
+    tripoint_abs_omt camp_omt;
+    basecamp &camp = place_test_camp( "faction_base_bare_bones_NPC_camp_0", camp_omt );
+    on_out_of_scope remove_camp( [&camp_omt]() {
+        overmap_buffer.clear_camps( camp_omt.xy() );
+    } );
+
+    const point_rel_omt dir( 1, 0 );
+    const tripoint_abs_omt upgrade_omt = camp_omt + tripoint_rel_omt( 1, 0, 0 );
+    const std::string current_shack = "faction_base_fire_lookout_tower_construction_shack_0";
+    const std::string next_shack = "faction_base_fire_lookout_tower_construction_shack_1";
+    camp.add_expansion( current_shack, upgrade_omt, dir );
+    REQUIRE( camp.next_upgrade( dir ) == next_shack );
+    REQUIRE( recipe_id( next_shack ).is_valid() );
+
+    const tripoint_bub_ms mid{ MAPSIZE_X / 2, MAPSIZE_Y / 2, 0 };
+    npc &worker = spawn_npc( mid.xy() + point::east, "test_talker" );
+    clear_character( worker, true );
+    worker.set_fac( faction_your_followers );
+    worker.set_mission( NPC_MISSION_CAMP_RESIDENT );
+    const mission_id historical_upgrade{ Camp_Upgrade, "", {}, dir };
+    worker.set_companion_mission( camp_omt, "FACTION_CAMP", historical_upgrade );
+    worker.companion_mission_time_ret = calendar::turn - 1_minutes;
+    camp.reset_camp_workers();
+
+    CHECK( camp.handle_mission( { historical_upgrade, true } ) );
+
+    CHECK( camp.has_provides( "fbmc_fire_lookout_tower_shack_1", dir ) );
+    CHECK( camp.get_mission_workers( historical_upgrade ).empty() );
+    CHECK_FALSE( worker.has_companion_mission() );
+}
+
 TEST_CASE( "camp_upgrade_offers_follow_the_camp_storage", "[camp]" )
 {
     clear_avatar();

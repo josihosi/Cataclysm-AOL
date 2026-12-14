@@ -1,0 +1,179 @@
+{
+  "manifest_version": 1,
+  "name": "caol.camp_board_baseline_radio_contact_observation_mcw",
+  "description": "Observe the native Faction Manager shortcut, remote TALK_RADIO contact path and original camp selector on a disposable copy derived from the verified Closed setup.",
+  "profile": "r-camp-board-radio-observe-001",
+  "config_profile": "dev-harness",
+  "world": "TestSetup00",
+  "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/reference-saves/josef-basecamp-closed-windows-20260924-122642/save/TestSetup00",
+  "suppress_profile_startup_input": true,
+  "capabilities": {
+    "runtime.entry_mode": "cockpit_live_session",
+    "runtime.world": "TestSetup00",
+    "runtime.reference_variant": "closed",
+    "runtime.reference_archive_sha256": "4b11469931507c49f0b373934730fed6b729b7a29b87c6f78eca0f728e8320c3",
+    "runtime.reference_save_tree_sha256": "2ed10f8f99cdff2972eae23b750a00030fbd53e21dac4ee31c1cba3f4bdce202",
+    "runtime.reference_save_path": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/reference-saves/josef-basecamp-closed-windows-20260924-122642/save/TestSetup00",
+    "runtime.reference_build_receipt": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/openclaw_harness/source_bindings/cataclysm-tiles-a0f057203d703846-1ae902529285b3eafcd5caa7264bb17f44ee5f69ab21b5c1e18f8399991738f6-4f6921e9f99e0808045514bd570a40ed220ccde9a9d423e1609bde291d6a053e-8e518cf80ff9af6f8f51260864ddc5eb4ad57e4907066cdaa20f11d2ddaad611.json",
+    "runtime.baseline_source_revision": "6e8d463ae862c9dcbd7ba05ef3a9aa62dd4f1b03",
+    "runtime.bound_executable_revision": "2e630134c50e6245d62b46bb78ec5069a39a8bcc",
+    "capabilities.r_camp_board.baseline": "charged_radios_then_faction_manager_radio_and_original_selector_observation",
+    "capabilities.r_camp_board.expected_parent_camp": "TestCamp01 at OMT [131,143,0] (verify live before scoring)",
+    "capabilities.r_camp_board.setup_policy": "native charged_two_way_radio item-group spawn and trade to the actual assigned contact as zero-credit setup; observe only currently advertised native controls afterward",
+    "capabilities.caol.reference_camp": "native_reference_camp_equipment_patrol_physical_signal_journey"
+  },
+  "runtime_contract": {
+    "permitted_input": [
+      "currently advertised frame-bound native semantic actions",
+      "cockpit:game.act",
+      "cockpit:run.witness",
+      "cockpit:run.finish"
+    ],
+    "forbidden_input": [
+      "raw keyboard or guessed key input",
+      "direct NPC, camp, mission, item, zone, or save mutation after installation",
+      "debug time bypass",
+      "synthetic receipts",
+      "OCR-only or screenshot-only proof",
+      "controlling another process or session"
+    ],
+    "setup_only_debug": false,
+    "disposable_copy": true,
+    "helpers": [
+      "native-semantic-broker"
+    ],
+    "permissions": [],
+    "platform": [
+      "macos"
+    ],
+    "profile": "r-camp-board-radio-observe-001",
+    "fixture": "",
+    "requirements": {
+      "os": "macos",
+      "source": "current-worktree",
+      "executable": "current source-bound native executable",
+      "profile": "r-camp-board-radio-observe-001",
+      "fixture": "owner-reference saved-world snapshot",
+      "helper": "native-semantic-broker",
+      "peekaboo": false,
+      "input": [
+        "currently advertised frame-bound native semantic actions",
+        "game.act"
+      ],
+      "ocr": false,
+      "cleanup": true,
+      "permissions": []
+    },
+    "grants_gameplay_proof": false,
+    "setup_permissions": [
+      "Use the exact read-only Windows Closed parent copied to this distinct disposable profile.",
+      "Before scoring, setup may use the native debug item menu to spawn exactly two entries from the charged_two_way_radio item group on the avatar; this setup is zero-credit.",
+      "Use native trade to transfer one charged two-way radio, including its loaded battery, to the actual assigned contact; retain one on the avatar. Do not edit saves or directly mutate items or actors.",
+      "Record the verified camp/contact identities and both charged device endpoints before testing contact.",
+      "Test the Faction Manager shortcut only if the current cockpit advertises an authorized frame-bound action for it. Do not synthesize or type a keyboard shortcut. If unavailable, record the exact missing action/capability and continue to the original selector through its independently advertised actor-bound action.",
+      "If Faction Manager opens through an advertised action, select the assigned contact only when the native radio eligibility says available and record whether remote TALK_RADIO begins. Do not substitute ordinary TALK or personal follower rules.",
+      "No debug time, teleport, NPC/camp/map/mission mutation or direct save edit. The original owner save remains read-only."
+    ]
+  },
+  "steps": [
+    {
+      "kind": "native_semantic_bootstrap",
+      "label": "bind_closed_camp_radio_observation_world",
+      "native_semantic_checkpoint": {
+        "required_actions": [
+          "world.wait"
+        ],
+        "required_state": "world",
+        "require_initial_hud_world_ready_frame": false
+      }
+    },
+    {
+      "kind": "cockpit_live_session",
+      "label": "qualify_radio_entry_and_original_camp_selector",
+      "cleanup_on_finish": true,
+      "objective": "On this disposable copy, verify the exact Closed parent build/world, TestCamp01 owner/OMT and a real assigned contact. Set up exactly two charged_two_way_radio items with the declared native Debug item-group spawn and native trade; this setup earns no credit. Inspect the complete current World controls. Use only a currently advertised frame-bound action for the Faction Manager shortcut; never type or guess a key. If none is advertised, record the missing action/capability, then use the independently advertised actor-bound world.basecamp_missions route on the verified assigned contact to open the original camp selector and cancel it. If the Faction Manager route is actually advertised, enter it, test only the assigned contact’s radio eligibility and remote TALK_RADIO route, then still exercise and cancel the original camp selector.",
+      "proof_targets": [
+        "exact Closed parent archive/tree identity and distinct disposable destination profile",
+        "same-run native build, world, player, camp owner/OMT and assigned contact identity",
+        "native charged_two_way_radio item-group spawn and native trade receipts, with two_way_radio item types and positive charge on avatar and contact; setup is zero-credit",
+        "complete live World action list showing whether an authorized Faction Manager shortcut action is actually advertised; no guessed key input",
+        "if advertised, actual Faction Manager entry and assigned-contact radio eligibility / remote TALK_RADIO transition or exact native refusal",
+        "independent actor-bound entry into the original camp selector and cancellation without starting a mission",
+        "native exit, process exit and accepted cleanup"
+      ],
+      "authority": [
+        "currently advertised native semantic actions",
+        "game.act",
+        "native debug item-group spawn for the declared radio setup only",
+        "native trade transfer for the declared radio setup only",
+        "run.witness",
+        "run.finish"
+      ],
+      "invariants": [
+        "The standard Closed parent remains read-only; all game input is in the distinct disposable profile.",
+        "Native debug item spawn and trade are setup only and earn no proof credit; preserve exact native item/owner/charge evidence.",
+        "No raw or guessed keyboard input. Use only the exact actions shown in the current World controls.",
+        "Do not enter ordinary TALK or personal follower rules as substitutes for remote TALK_RADIO.",
+        "Bind the actual assigned camp/contact and the two radio item owners before any contact attempt.",
+        "If Faction Manager is not exposed as an authorized native action, report the exact missing action/capability and continue the independent original camp selector route.",
+        "No direct save edits, debug time, teleport, NPC/camp/map/mission mutation or control of another process/session."
+      ],
+      "live_operations": [
+        "game.act",
+        "game.wait",
+        "game.raw_wait"
+      ],
+      "transition_timeout_seconds": 25.0,
+      "observe_interval_seconds": 0.1
+    }
+  ],
+  "proof_route": {
+    "precondition": [
+      "bind_closed_camp_radio_observation_world"
+    ],
+    "production_behavior": [
+      "qualify_radio_entry_and_original_camp_selector"
+    ],
+    "terminal_persistence": [
+      "qualify_radio_entry_and_original_camp_selector"
+    ],
+    "artifact_verdict": [
+      "qualify_radio_entry_and_original_camp_selector"
+    ],
+    "disallowed_shortcuts": [
+      "bind_closed_camp_radio_observation_world"
+    ]
+  },
+  "catalogue": {
+    "kind": "maintained",
+    "family_id": "camp-board-baseline",
+    "family_title": "Original Camp Board Baseline",
+    "family_purpose": "Qualify independent original camp entry paths before redesign comparison.",
+    "variant": "Faction Manager shortcut, assigned-contact TALK_RADIO and original camp selector"
+  },
+  "playtest_recipe": {
+    "title": "Camp board baseline: radio contact and original selector",
+    "question": "Does the qualified native Faction Manager shortcut expose remote TALK_RADIO to the charged assigned contact, and can the original camp selector still be opened independently?",
+    "starting_state": {
+      "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/reference-saves/josef-basecamp-closed-windows-20260924-122642/save/TestSetup00",
+      "fixture": "",
+      "profile": "r-camp-board-radio-observe-001",
+      "guidance": "Exact read-only Windows Closed parent copied to a distinct profile; perform only the previously verified charged-radio item-group spawn and native trade as zero-credit setup, then qualify current controls."
+    },
+    "exercise": "Set up both charged radio endpoints natively. Read current World controls and use only an advertised Faction Manager semantic action if present. If absent, record the exact missing capability without attempting a key, then open and cancel the original selector through the independent assigned-actor action. If Faction Manager is advertised, check the assigned contact’s eligibility and remote TALK_RADIO transition before testing the original selector.",
+    "controls": [
+      "play look — bind current owner, turn, camp and assigned contact.",
+      "play controls — read the complete current native actions and permissions.",
+      "play act ACTION [--target STABLE_ID] — choose only a currently advertised action and exact target.",
+      "play collect — retrieve a pending response without resubmitting input.",
+      "play inspect SELECTOR — read a retained field from the exact observation."
+    ],
+    "batching": "Stop at each camp identity, mission commitment, failure, due and collection boundary. Do not fast-forward or batch past a changed owner.",
+    "success": "Two charged radio endpoints are verified, the current Faction Manager route is recorded, remote TALK_RADIO is observed if a supported action exists, and the original selector opens and cancels without starting work.",
+    "failure": "An advertised native transition contradicts its declared result (for example, two eligible charged devices produce an explicit contact refusal); preserve the exact frame and native response.",
+    "inconclusive": "If the Faction Manager action is absent, report the complete World control list and exact unavailable capability; do not send a guessed key. Continue the independent original selector route. A missing assigned contact or device blocks only its dependent contact observation.",
+    "evidence": "Bind parent/build, camp/contact, charged device owners, complete World controls, each exact action and response, selector cancellation, native exit/process exit and cleanup. Setup facts are non-credit.",
+    "finish": "Save and quit natively, verify the game and broker exit, then clean only this new task-owned disposable profile/session.",
+    "reuse": "Preserve the exact route-availability result and any selector/remote-talk observation; keep the existing setup-only declaration unchanged."
+  }
+}
