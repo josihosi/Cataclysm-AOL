@@ -1,0 +1,29 @@
+{
+  "requirements": [
+    {
+      "key": "runtime.entry_mode",
+      "op": "eq",
+      "value": "cockpit_live_session",
+      "minimum_evidence": "declared"
+    },
+    {
+      "key": "runtime.reference_variant",
+      "op": "eq",
+      "value": "closed",
+      "minimum_evidence": "declared"
+    },
+    {
+      "key": "runtime.baseline_source_revision",
+      "op": "eq",
+      "value": "6e8d463ae862c9dcbd7ba05ef3a9aa62dd4f1b03",
+      "minimum_evidence": "declared"
+    },
+    {
+      "key": "capabilities.r_camp_board.baseline",
+      "op": "eq",
+      "value": "native_companion_founding_and_physical_board_observation_from_closed_save",
+      "minimum_evidence": "declared"
+    }
+  ],
+  "preferences": []
+}

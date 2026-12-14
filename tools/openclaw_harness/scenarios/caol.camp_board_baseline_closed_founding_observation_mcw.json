@@ -1,0 +1,175 @@
+{
+  "manifest_version": 1,
+  "name": "caol.camp_board_baseline_closed_founding_observation_mcw",
+  "description": "Observe native companion founding at a separate field on the Windows Closed save, then try the new camp's original physical bulletin board.",
+  "profile": "r-camp-board-closed-founding-observation-001",
+  "config_profile": "dev-harness",
+  "world": "TestSetup00",
+  "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/reference-saves/josef-basecamp-closed-windows-20260924-122642/save/TestSetup00",
+  "suppress_profile_startup_input": true,
+  "capabilities": {
+    "runtime.entry_mode": "cockpit_live_session",
+    "runtime.world": "TestSetup00",
+    "runtime.reference_variant": "closed",
+    "runtime.reference_archive_sha256": "4b11469931507c49f0b373934730fed6b729b7a29b87c6f78eca0f728e8320c3",
+    "runtime.reference_save_tree_sha256": "2ed10f8f99cdff2972eae23b750a00030fbd53e21dac4ee31c1cba3f4bdce202",
+    "runtime.reference_save_path": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/reference-saves/josef-basecamp-closed-windows-20260924-122642/save/TestSetup00",
+    "runtime.reference_build_receipt": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/openclaw_harness/source_bindings/cataclysm-tiles-a0f057203d703846-1ae902529285b3eafcd5caa7264bb17f44ee5f69ab21b5c1e18f8399991738f6-4f6921e9f99e0808045514bd570a40ed220ccde9a9d423e1609bde291d6a053e-8e518cf80ff9af6f8f51260864ddc5eb4ad57e4907066cdaa20f11d2ddaad611.json",
+    "runtime.baseline_source_revision": "6e8d463ae862c9dcbd7ba05ef3a9aa62dd4f1b03",
+    "runtime.bound_executable_revision": "2e630134c50e6245d62b46bb78ec5069a39a8bcc",
+    "capabilities.r_camp_board.baseline": "native_companion_founding_and_physical_board_observation_from_closed_save",
+    "capabilities.r_camp_board.expected_existing_camp": "TestCamp01 at OMT [131,143,0] (rebind live)",
+    "capabilities.r_camp_board.preflight_candidate": "field at OMT [135,139,0], four OMT from TestCamp01 (recheck live)",
+    "capabilities.r_camp_board.expected_companion": "Tilda Wray character 2 at OMT [131,143,0] on parent (rebind live)"
+  },
+  "runtime_contract": {
+    "permitted_input": [
+      "currently advertised native semantic actions",
+      "cockpit:game.act",
+      "cockpit:game.wait",
+      "cockpit:run.witness",
+      "cockpit:run.finish"
+    ],
+    "forbidden_input": [
+      "raw keyboard or guessed key input",
+      "debug item or NPC spawning",
+      "direct NPC, camp, mission, map or save mutation",
+      "debug time bypass or teleport",
+      "synthetic receipts",
+      "OCR-only or screenshot-only proof",
+      "radio contact or Faction Manager route",
+      "repeating the previously completed gathering collection",
+      "controlling another process or session"
+    ],
+    "setup_only_debug": false,
+    "disposable_copy": true,
+    "helpers": [
+      "native-semantic-broker"
+    ],
+    "permissions": [],
+    "platform": [
+      "macos"
+    ],
+    "profile": "r-camp-board-closed-founding-observation-001",
+    "fixture": "",
+    "requirements": {
+      "os": "macos",
+      "source": "current-worktree",
+      "executable": "current source-bound Tiles build",
+      "profile": "r-camp-board-closed-founding-observation-001",
+      "fixture": "owner-reference Windows Closed saved-world snapshot",
+      "helper": "native-semantic-broker",
+      "peekaboo": false,
+      "input": [
+        "currently advertised native semantic actions",
+        "game.act",
+        "game.wait"
+      ],
+      "ocr": false,
+      "cleanup": true,
+      "permissions": []
+    },
+    "grants_gameplay_proof": false
+  },
+  "steps": [
+    {
+      "kind": "native_semantic_bootstrap",
+      "label": "bind_closed_camp_founding_world",
+      "native_semantic_checkpoint": {
+        "required_actions": [
+          "world.wait"
+        ],
+        "required_state": "world",
+        "require_initial_hud_world_ready_frame": true
+      }
+    },
+    {
+      "kind": "cockpit_live_session",
+      "label": "found_second_camp_and_try_physical_board",
+      "cleanup_on_finish": true,
+      "objective": "Diagnostic observation only: use a real companion and ordinary native dialogue to try founding a second field camp at OMT [135,139,0] from this disposable Windows Closed copy, then test whether the original physical bulletin board opens that camp. The scenario grants no gameplay-proof credit. Stop after the first actual board result; never start a mission or repeat the earlier collection.",
+      "proof_targets": [
+        "exact Windows Closed parent archive/tree identity, source-bound build receipt and distinct disposable profile",
+        "same-run TestCamp01 identity, current three-OMT founding exclusion, live companion identity and eligibility",
+        "live terrain type and exact OMT for the candidate field before founding",
+        "native companion movement/follow, TALK_CAMP start_camp dialogue and camp-type choice receipts, or exact refusal/control result",
+        "if created: actual second-camp owner and OMT, loaded map terrain/furniture and physical f_bulletin location",
+        "physical world.examine result on the new camp's actual bulletin board: selector opens, does not open, or exact action/control absence; cancel if it opens",
+        "native close, exact process/helper exit and accepted disposal of only this run's generated copy"
+      ],
+      "authority": [
+        "currently advertised native semantic actions",
+        "game.act",
+        "game.wait",
+        "run.witness",
+        "run.finish"
+      ],
+      "invariants": [
+        "This is a diagnostic observation arm; runtime_contract.grants_gameplay_proof remains false.",
+        "Keep the Windows Closed parent read-only; all game input and save writes belong to this fresh disposable profile.",
+        "Rebind Tilda Wray character 2, the selected companion state, TestCamp01 and the field terrain from the live world before action.",
+        "Use only ordinary native dialogue, current advertised native movement/actions and the actual camp-type menu. Never spawn, teleport, directly assign, create or edit an actor, camp or map.",
+        "Do not use Faction Manager, radio contact, the ambiguous scratch alias or the previously completed collection.",
+        "The preflight field is a candidate only. Record native refusal, unsafe route, mapgen collision, unsuitable terrain or absent control exactly; do not force another hidden setup.",
+        "Bind the created camp's actual owner and OMT before testing its physical bulletin board.",
+        "If the selector opens, cancel it without starting work or changing either camp; make no gameplay-proof claim beyond this route ceiling."
+      ],
+      "live_operations": [
+        "game.act",
+        "game.wait",
+        "game.raw_wait"
+      ],
+      "transition_timeout_seconds": 25.0,
+      "observe_interval_seconds": 0.1
+    }
+  ],
+  "proof_route": {
+    "precondition": [
+      "bind_closed_camp_founding_world"
+    ],
+    "production_behavior": [
+      "found_second_camp_and_try_physical_board"
+    ],
+    "terminal_persistence": [
+      "found_second_camp_and_try_physical_board"
+    ],
+    "artifact_verdict": [
+      "found_second_camp_and_try_physical_board"
+    ],
+    "disallowed_shortcuts": [
+      "bind_closed_camp_founding_world"
+    ]
+  },
+  "catalogue": {
+    "kind": "maintained",
+    "family_id": "camp-board-baseline",
+    "family_title": "Original Camp Board Baseline",
+    "family_purpose": "Qualify independent original camp entry paths before redesign comparison.",
+    "variant": "Diagnostic: native founding from Closed save and physical original board"
+  },
+  "playtest_recipe": {
+    "title": "Camp board baseline: Closed-save founding observation",
+    "question": "Can native companion dialogue found a distinct field camp from the Windows Closed save, and does its physical old board open that new camp?",
+    "starting_state": {
+      "saved_world_snapshot": "/Volumes/CodexBulk/Schanigarten/workspaces/Cataclysm-AOL/.userdata/reference-saves/josef-basecamp-closed-windows-20260924-122642/save/TestSetup00",
+      "fixture": "",
+      "profile": "r-camp-board-closed-founding-observation-001",
+      "guidance": "Use this exact-name, diagnostic-only scenario on a fresh disposable copy of the read-only Windows Closed parent. Preflight found Tilda Wray character 2 and a field at [135,139,0], four OMT from TestCamp01 [131,143,0]. Recheck all facts live."
+    },
+    "exercise": "Verify the exact source/build/parent; rebind Tilda and TestCamp01; check whether native follow can bring the companion to field [135,139,0]; ask through TALK_CAMP to invoke start_camp and choose only an actually offered camp type; if created, inspect the live new-camp map, examine its actual f_bulletin and cancel its selector.",
+    "controls": [
+      "play look — bind current owner, turn, input owner, camp and companion.",
+      "play controls — inspect the currently advertised native actions and movement requests.",
+      "play act ACTION [--target STABLE_ID] — choose only an advertised action and exact target.",
+      "play collect — retrieve a pending response without resubmitting input.",
+      "play inspect SELECTOR — read exact terrain, actor, camp and furniture facts from the evidence handle."
+    ],
+    "batching": "Observe before each transition: companion follow, entry to candidate OMT, start_camp conversation, camp selection, camp creation, and physical board examination. Do not fast-forward or start work.",
+    "success": "Diagnostic observation: native dialogue creates the second camp, then its actual physical bulletin board opens the original selector and can be canceled.",
+    "failure": "Record the first exact refusal or control absence under the verified opportunity, including the actual NPC, terrain and input surface.",
+    "inconclusive": "A missing exact scenario selection, live terrain mismatch, unavailable companion, unsafe path or unsupported action leaves the dependent transition unobserved; name the exact missing operation.",
+    "evidence": "Retain exact scenario name/ID and source hash, parent/build/profile, native request IDs and responses, companion and camp identities, field type/OMT, board furniture/control result, closeout and cleanup. No gameplay-proof credit is granted.",
+    "finish": "Quit through the native route, verify game/helper process exit, then clean only this diagnostic run's generated copy and output through accepted harness cleanup.",
+    "reuse": "Preserve the minimum native route and qualification inputs needed for a future supported proof-capable run."
+  }
+}
