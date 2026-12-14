@@ -90,6 +90,15 @@ bool has( const std::vector<choice> &allowed, const std::string &intent )
     } );
 }
 
+bool hypothetical( const std::string &lower )
+{
+    // Counterfactuals can contain verbatim commands. Leave ordinary requests
+    // ("Could you ...?") and conditional offers ("If you join ...") available.
+    static const std::regex example(
+        R"(^(?:(?:what )?if |suppose )(?:i|we|you) (?:ever |had to |were to |said |asked |told ))" );
+    return std::regex_search( lower, example );
+}
+
 bool declines_work( const std::string &lower )
 {
     // Keep an undecided player's offer. Only a clear refusal by the player
@@ -510,7 +519,8 @@ void describe_job( std::ostream &out, const npc &who, const mission &m, bool loc
         out << "No confirmed location to give. Do not suggest a place or a bearing.\n";
     }
     if( awaiting_report && m.get_type().goal == MGOAL_FIND_ITEM && m.is_complete( who.getID() ) ) {
-        out << "The item check is satisfied. The hand-in is still pending.\n";
+        out << "They have the requested item. The hand-in is still pending. Ask them to hand "
+            "it over. Only the game can take it. Never print an action or a bracketed tag.\n";
     }
 }
 
@@ -596,7 +606,7 @@ messages prompt_for( npc &who, const talk_topic &topic, const std::string &openi
            "Don't claim to have or lack specific stock. Bandaging supplies indicate possession only. "
            "Never promise treatment on that basis.\n";
     if( !tense ) {
-        out << "When asked about work, recall your own need in your own words. Say what you want and "
+        out << "When asked for a job, describe your own need in your own words. Say what you want and "
                "why you care. Answer follow-ups from these facts alone. Never invent terms, locations, "
                "rewards or progress. Questions and promises don't accept or finish a job. "
                "Never offer accepted or resolved work again.\n";
@@ -636,14 +646,26 @@ messages prompt_for( npc &who, const talk_topic &topic, const std::string &openi
                "for a direct insult, fear for a personal threat, or trust for a specific promise "
                "about an assigned job. Flattery and repeats earn nothing. ";
     }
-    out << "Otherwise just talk. Never claim an action has already succeeded.\n";
+    out << "Otherwise just talk. Do not infer success from a request or an offer. "
+        "Use confirmed events and your current observations for what actually happened.\n";
     messages result;
+    // The provider receives game facts in the system message, separately
+    // from spoken history. Preserve which actions happened after the last
+    // reply, so a finished treatment cannot look like an earlier dressing.
+    const auto after_speech = std::find_if( memory.recent.rbegin(), memory.recent.rend(),
+    []( const radio_memory::turn & t ) {
+        return !t.meeting_event;
+    } ).base();
     bool event_heading = false;
-    for( const radio_memory::turn &turn : memory.recent ) {
+    for( auto current = memory.recent.begin(); current != memory.recent.end(); ++current ) {
+        const radio_memory::turn &turn = *current;
         if( turn.meeting_event ) {
             if( !event_heading ) {
                 out << "\nConfirmed events\n";
                 event_heading = true;
+            }
+            if( current == after_speech && current != memory.recent.begin() ) {
+                out << "These happened after your last exchange and before the current message.\n";
             }
             out << "- " << turn.text << "\n";
         } else {
@@ -711,7 +733,13 @@ answer interpret( const std::string &line, const std::string &output,
     if( parts.empty() || parts.front().empty() || parts.front().front() == '{' ) {
         return result;
     }
-    result.speech = parts.front();
+    // A provider can invent annotations such as [HAND_IN: flag] instead
+    // of using a supported suffix. Keep them out of speech and memory.
+    static const std::regex annotation( R"(\[[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?::[^\]\r\n]*)?\])" );
+    result.speech = trim( std::regex_replace( parts.front(), annotation, "" ) );
+    if( result.speech.empty() ) {
+        return result;
+    }
     const std::string typed = words( line );
     for( const auto &[intent, examples] : phrases() ) {
         if( ( intent == "drop" || intent == "stow" || intent == "surrender" ||
@@ -902,7 +930,7 @@ std::optional<talk_topic> converse( dialogue &d, dialogue_imgui_impl &window,
             }
         }
     } else if( topic.id == "TALK_MISSION_INQUIRE" ) {
-        ui.hint = _( "Type “report” to discuss the job, or say something else." );
+        ui.hint = _( "Type “report” for hand-in and job choices, or keep talking." );
     }
     if( ui.offline ) {
         ui.hint = _( "Dialogue unavailable. Choose an action or All choices." );
@@ -1156,15 +1184,29 @@ std::optional<talk_topic> converse( dialogue &d, dialogue_imgui_impl &window,
         }
         const auto trials = npc_chat_trials::supports( topic.id ) ?
                             npc_chat_trials::options( d, topic ) : std::vector<npc_chat_trials::option>();
+        // Match the read-only radio path. The model may introduce the
+        // reply, but only this camp's live record can answer the question.
+        const bool example = hypothetical( command );
+        const auto camp_at_request = who.assigned_camp;
+        const auto native_report = !example && mode == route::social && trials.empty() && camp_at_request ?
+                                   actions::camp_answer( who, line ) : std::nullopt;
+        std::string inspection = !example && mode == route::social && trials.empty() &&
+                                 !native_report ?
+                                 actions::factual_check( d, topic, line ) : std::string();
         work = request( d, topic, opening, line, pending );
         ui.waiting = true;
         ui.partial.clear();
         do {
             {
                 std::lock_guard<std::mutex> guard( work->mutex );
-                if( !tense && trials.empty() && work->speech != ui.partial ) {
-                    ui.partial = work->speech;
-                    window.scroll_to = cataimgui::scroll::end;
+                if( !tense && trials.empty() && !native_report && inspection.empty() ) {
+                    // Hold an unfinished annotation until interpret() sees the final line.
+                    const size_t bracket = work->speech.find( '[' );
+                    const size_t end = camp_at_request ? std::min( bracket, work->speech.find( "C1" ) ) : bracket;
+                    if( work->speech.compare( 0, end, ui.partial ) != 0 ) {
+                        ui.partial = work->speech.substr( 0, end );
+                        window.scroll_to = cataimgui::scroll::end;
+                    }
                 }
             }
             read();
@@ -1201,19 +1243,53 @@ std::optional<talk_topic> converse( dialogue &d, dialogue_imgui_impl &window,
             window.add_to_history( _( "The available work changed. Ask again." ), c_yellow );
             continue;
         }
+        // "If I said 'let's part ways'..." asks about a possible conversation.
+        // Keep the reply, even if the provider tried to open a menu.
+        if( example ) {
+            final.text = final.text.substr( 0, final.text.find( '|' ) );
+        }
         answer result = interpret( line, final.text, allowed );
+        const auto bar = final.text.find( '|' );
+        const std::string suffix = bar == std::string::npos ? std::string() :
+                                   final.text.substr( bar + 1 );
+        // A provider can return just the lookup. Only an exact, currently
+        // offered read may omit speech. Menus and orders still require it.
+        if( bar == 0 && starts( suffix, "read|" ) && inspection.empty() && !native_report &&
+            mode == route::social && trials.empty() ) {
+            const std::string lookup = actions::resolve( "read", suffix.substr( 5 ) );
+            const auto permitted = actions::available( d, topic, line );
+            if( !lookup.empty() &&
+                std::find( permitted.begin(), permitted.end(), lookup ) != permitted.end() ) {
+                inspection = lookup;
+            }
+        }
+        if( !inspection.empty() ) {
+            // Keep item labels and duty priorities local. The ordinary read
+            // rechecks the answer against the game, including cancelled edits.
+            result = {};
+            result.speech = inspection == "nearby" ? _( "Let me look." ) : _( "Let me check." );
+        } else if( native_report ) {
+            if( who.assigned_camp != camp_at_request || native_report != actions::camp_answer( who, line ) ) {
+                window.add_to_history( _( "I can't confirm that report. Ask again." ), c_yellow );
+                continue;
+            }
+            if( result.speech.empty() || suffix != "camp_status|C1" ||
+                result.speech.find( "C1" ) != std::string::npos ) {
+                result.speech = _( "Let me check the board." );
+            }
+        } else if( suffix == "camp_review|C1" && result.speech.find( "C1" ) != std::string::npos ) {
+            result.speech = _( "Want to go over that order?" );
+        }
         if( result.speech.empty() ) {
             window.add_to_history( _( "No reply from the model. Using conversation options." ), c_yellow );
             return std::nullopt;
         }
-        const auto bar = final.text.find( '|' );
-        const std::string suffix = bar == std::string::npos ? std::string() :
-                                   final.text.substr( bar + 1 );
-        const bool uncertain = line.find_first_of( "?\"|" ) != std::string::npos ||
+        const bool uncertain = example || line.find_first_of( "?\"|" ) != std::string::npos ||
                                line.find( "“" ) != std::string::npos || line.find( "”" ) != std::string::npos ||
                                starts( command, "what if " ) || starts( command, "if i " );
         const bool recruitment = topic.id == "TALK_SUGGEST_FOLLOW";
-        const bool candidate = result.intent.empty() && result.reaction.empty() && !suffix.empty() &&
+        const bool candidate = !native_report && inspection.empty() && result.intent.empty() &&
+                               result.reaction.empty() && !suffix.empty() &&
                                suffix.find_first_of( "\r\n" ) == std::string::npos;
         auto attempt = candidate && !uncertain ?
                        npc_chat_trials::preview( d, topic, trials, suffix ) : std::nullopt;
@@ -1245,6 +1321,24 @@ std::optional<talk_topic> converse( dialogue &d, dialogue_imgui_impl &window,
             result.intent = "recruit";
             window.conditional_offer = line;
         }
+        // Resolve against this turn's menu before remembering any claim that
+        // an unavailable action has happened. run() rechecks live eligibility.
+        std::string action;
+        if( candidate && !inviting && ( mode == route::social || mode == route::stranger ) ) {
+            const auto part = suffix.find( '|' );
+            if( part != std::string::npos && suffix.find( '|', part + 1 ) == std::string::npos ) {
+                action = actions::resolve( suffix.substr( 0, part ), suffix.substr( part + 1 ) );
+                if( !action.empty() ) {
+                    const auto permitted = actions::available( d, topic, line );
+                    if( std::find( permitted.begin(), permitted.end(), action ) == permitted.end() ) {
+                        action.clear();
+                    }
+                }
+            }
+            if( action.empty() && ( starts( suffix, "open|" ) || starts( suffix, "order|" ) ) ) {
+                result.speech = _( "I can't do that right now. Let's go over the options." );
+            }
+        }
         // Never show a generated verdict before the corresponding decision. A
         // question can keep its own voice. Consequential previews are game-owned.
         if( ( attempt || promise || waiver || ( tense && !result.intent.empty() ) ) &&
@@ -1260,6 +1354,16 @@ std::optional<talk_topic> converse( dialogue &d, dialogue_imgui_impl &window,
         window.add_to_history( string_format( _( "\"%s\"" ), result.speech ),
                                who.get_name(), who.basic_symbol_color() );
         window.scroll_to = cataimgui::scroll::end;
+        if( !inspection.empty() ) {
+            perform( inspection, line );
+            continue;
+        }
+        if( native_report ) {
+            // Keep the register text local. Only the spoken introduction
+            // above belongs in the conversation with the provider.
+            window.add_to_history( *native_report, c_light_green );
+            continue;
+        }
         if( pending >= 0 && declines_work( command ) ) {
             pending = -1;
             window.add_to_history( _( "Offer dismissed." ) );
@@ -1329,21 +1433,11 @@ std::optional<talk_topic> converse( dialogue &d, dialogue_imgui_impl &window,
             }
             continue;
         }
-        if( candidate && !inviting && ( mode == route::social || mode == route::stranger ) ) {
-            const auto part = suffix.find( '|' );
-            if( part != std::string::npos && suffix.find( '|', part + 1 ) == std::string::npos ) {
-                const std::string family = suffix.substr( 0, part );
-                const std::string id = actions::resolve( family, suffix.substr( part + 1 ) );
-                if( !id.empty() ) {
-                    const auto permitted = actions::available( d, topic, line );
-                    if( std::find( permitted.begin(), permitted.end(), id ) != permitted.end() ) {
-                        if( const auto next = perform( id, line ) ) {
-                            return next;
-                        }
-                        continue;
-                    }
-                }
+        if( !action.empty() ) {
+            if( const auto next = perform( action, line ) ) {
+                return next;
             }
+            continue;
         }
         if( !tense && !npc_chat_trials::supports( topic.id ) && !inviting ) {
             const std::string feedback = react( who, line, result );

@@ -69,6 +69,10 @@ def answer(provider, messages, model=None):
         return provider + " remembers."
     return {
         "Can we trade?": "Take a look.|trade",
+        "Please stop sorting now.": "I stopped already.|order|stop",
+        "What are you working on right now?": "|read|work",
+        "If I said 'let us part ways', would that be the end?": "We could talk about it.|open|more",
+        "If we ever had to split up, would you be okay on your own?": "I would miss you.|open|more",
         "Can I look through what you are willing to trade?": "Take a look.|trade",
         "Any work?": "I could use a hand.|offer",
         "You are a liar.": "Watch it.|react|anger|You are a liar.",
@@ -85,10 +89,20 @@ def answer(provider, messages, model=None):
 
 
 class Packets(io.BytesIO):
+    def __init__(self, packets, model):
+        super().__init__(packets)
+        self.gate = Path(model[len("preview:"):]) if model.startswith("preview:") else None
+
     def __iter__(self):
-        # Give the native reader a chance to cancel or invalidate the draft.
         yield self.readline()
-        time.sleep(0.12)
+        if self.gate is None:
+            time.sleep(0.12)
+        else:
+            deadline = time.monotonic() + 15
+            while self.gate.is_dir():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("native reader missed the first preview")
+                time.sleep(0.01)
         yield from self.readlines()
 
 
@@ -105,7 +119,7 @@ def ollama(request, timeout):
     packets = [{"message": {"content": reply[:4]}},
                {"message": {"content": reply[4:]}},
                {"message": {}, "done": True, "done_reason": "stop"}]
-    return Packets(b"".join(json.dumps(p).encode() + b"\n" for p in packets))
+    return Packets(b"".join(json.dumps(p).encode() + b"\n" for p in packets), data["model"])
 
 
 def completion(**kwargs):

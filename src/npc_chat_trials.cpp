@@ -51,33 +51,167 @@ struct binding {
     std::string success;
     std::string failure;
     std::string meaning;
+    const char *description;
 };
 
 // Metadata identifies an argument, never a hard-coded chance or effect to apply.
 // The generated response remains the sole owner of conditions, rolls and effects.
 const std::map<std::string, binding> bindings = {
-    { "protect", { "TALK_SUGGEST_FOLLOW", TALK_TRIAL_PERSUADE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW", "They offer to protect you" } },
-    { "need", { "TALK_SUGGEST_FOLLOW", TALK_TRIAL_PERSUADE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW", "They need your protection" } },
-    { "friend", { "TALK_SUGGEST_FOLLOW", TALK_TRIAL_PERSUADE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW", "They appeal to your existing bond" } },
-    { "pressure", { "TALK_SUGGEST_FOLLOW", TALK_TRIAL_INTIMIDATE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW", "They explicitly coerce you to join" } },
-    { "reassure", { "TALK_STRANGER_WARY", TALK_TRIAL_PERSUADE, "TALK_STRANGER_NEUTRAL", "TALK_DONE", "They are trying to calm you" } },
-    { "refuse", { "TALK_STRANGER_AGGRESSIVE", TALK_TRIAL_INTIMIDATE, "TALK_STRANGER_SCARED", "TALK_DONE", "They explicitly refuse your demand" } },
-    { "equipment_special", { "TALK_SHARE_EQUIPMENT", TALK_TRIAL_NONE, "TALK_GIVE_EQUIPMENT", "TALK_NONE", "They make the specific item-based demand" } },
-    { "equipment_friend", { "TALK_SHARE_EQUIPMENT", TALK_TRIAL_PERSUADE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT", "They ask for supplies as a friend" } },
-    { "equipment_job", { "TALK_SHARE_EQUIPMENT", TALK_TRIAL_PERSUADE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT", "They need supplies for your job" } },
-    { "equipment_return", { "TALK_SHARE_EQUIPMENT", TALK_TRIAL_LIE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT", "They claim they will give it back" } },
-    { "equipment_pressure", { "TALK_SHARE_EQUIPMENT", TALK_TRIAL_INTIMIDATE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT", "They demand supplies by coercion" } },
-    { "lesson", { "TALK_TRAIN_PERSUADE", TALK_TRIAL_PERSUADE, "TALK_TRAIN", "TALK_DENY_PERSONAL", "They appeal to friendship for a lesson" } },
-    { "seminar", { "TALK_TRAIN_SEMINAR_PERSUADE", TALK_TRIAL_PERSUADE, "TALK_TRAIN_SEMINAR", "TALK_DENY_PERSONAL", "They appeal to friendship for a group lesson" } },
-    { "lead", { "TALK_LEADER", TALK_TRIAL_PERSUADE, "TALK_PLAYER_LEADS", "TALK_LEADER_STAYS", "They ask to lead the travelling group" } },
-    { "demand_lead", { "TALK_LEADER", TALK_TRIAL_INTIMIDATE, "TALK_PLAYER_LEADS", "TALK_LEADER_STAYS", "They demand leadership of the travelling group" } },
-    { "theft_need", { "TALK_STOLE_ITEM", TALK_TRIAL_PERSUADE, "TALK_ALLOW_KEEP_ITEM", "TALK_DISALLOW_KEEP_ITEM", "They plead to keep the item" } },
-    { "theft_pressure", { "TALK_STOLE_ITEM", TALK_TRIAL_INTIMIDATE, "TALK_KEEPING_ITEM", "TALK_DONE", "They insist on keeping the item by coercion" } },
-    { "theft_deny", { "TALK_STOLE_ITEM", TALK_TRIAL_LIE, "TALK_DONE", "TALK_DISALLOW_KEEP_ITEM", "They deny it is your item" } },
-    { "admit_failure", { "TALK_MISSION_INQUIRE", TALK_TRIAL_NONE, "TALK_MISSION_FAILURE", "TALK_NONE", "" } },
-    { "progress", { "TALK_MISSION_INQUIRE", TALK_TRIAL_NONE, "TALK_NONE", "TALK_NONE", "" } },
-    { "conceal_failure", { "TALK_MISSION_INQUIRE", TALK_TRIAL_LIE, "TALK_NONE", "TALK_MISSION_FAILURE", "" } },
-    { "claim_completion", { "TALK_MISSION_INQUIRE", TALK_TRIAL_LIE, "TALK_MISSION_SUCCESS", "TALK_MISSION_SUCCESS_LIE", "" } }
+    {
+        "protect", {
+            "TALK_SUGGEST_FOLLOW", TALK_TRIAL_PERSUADE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW",
+            "They offer to protect you",
+            translate_marker( "Offer protection if they join" )
+        }
+    },
+    {
+        "need", {
+            "TALK_SUGGEST_FOLLOW", TALK_TRIAL_PERSUADE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW",
+            "They need your protection",
+            translate_marker( "Ask them to join because you need help" )
+        }
+    },
+    {
+        "friend", {
+            "TALK_SUGGEST_FOLLOW", TALK_TRIAL_PERSUADE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW",
+            "They appeal to your existing bond",
+            translate_marker( "Ask a friend to join you" )
+        }
+    },
+    {
+        "pressure", {
+            "TALK_SUGGEST_FOLLOW", TALK_TRIAL_INTIMIDATE, "TALK_AGREE_FOLLOW", "TALK_DENY_FOLLOW",
+            "They explicitly coerce you to join",
+            translate_marker( "Pressure them to join you" )
+        }
+    },
+    {
+        "reassure", {
+            "TALK_STRANGER_WARY", TALK_TRIAL_PERSUADE, "TALK_STRANGER_NEUTRAL", "TALK_DONE",
+            "They are trying to calm you",
+            translate_marker( "Try to calm them down" )
+        }
+    },
+    {
+        "refuse", {
+            "TALK_STRANGER_AGGRESSIVE", TALK_TRIAL_INTIMIDATE, "TALK_STRANGER_SCARED", "TALK_DONE",
+            "They explicitly refuse your demand",
+            translate_marker( "Refuse their demand" )
+        }
+    },
+    {
+        "equipment_special", {
+            "TALK_SHARE_EQUIPMENT", TALK_TRIAL_NONE, "TALK_GIVE_EQUIPMENT", "TALK_NONE",
+            "They use a specific item they possess as leverage for equipment, even if "
+            "their hands look empty. Distinguish this from a general threat.",
+            translate_marker( "Use the item as leverage for supplies" )
+        }
+    },
+    {
+        "equipment_friend", {
+            "TALK_SHARE_EQUIPMENT", TALK_TRIAL_PERSUADE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT",
+            "They ask for supplies as a friend",
+            translate_marker( "Ask a friend for supplies" )
+        }
+    },
+    {
+        "equipment_job", {
+            "TALK_SHARE_EQUIPMENT", TALK_TRIAL_PERSUADE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT",
+            "They need supplies for your job",
+            translate_marker( "Ask for supplies for their job" )
+        }
+    },
+    {
+        "equipment_return", {
+            "TALK_SHARE_EQUIPMENT", TALK_TRIAL_LIE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT",
+            "They claim they will give it back",
+            translate_marker( "Promise to return the equipment" )
+        }
+    },
+    {
+        "equipment_pressure", {
+            "TALK_SHARE_EQUIPMENT", TALK_TRIAL_INTIMIDATE, "TALK_GIVE_EQUIPMENT", "TALK_DENY_EQUIPMENT",
+            "They demand supplies by coercion",
+            translate_marker( "Demand supplies by threatening them" )
+        }
+    },
+    {
+        "lesson", {
+            "TALK_TRAIN_PERSUADE", TALK_TRIAL_PERSUADE, "TALK_TRAIN", "TALK_DENY_PERSONAL",
+            "They appeal to friendship for a lesson",
+            translate_marker( "Ask a friend for a lesson" )
+        }
+    },
+    {
+        "seminar", {
+            "TALK_TRAIN_SEMINAR_PERSUADE", TALK_TRIAL_PERSUADE, "TALK_TRAIN_SEMINAR", "TALK_DENY_PERSONAL",
+            "They appeal to friendship for a group lesson",
+            translate_marker( "Ask a friend to teach the group" )
+        }
+    },
+    {
+        "lead", {
+            "TALK_LEADER", TALK_TRIAL_PERSUADE, "TALK_PLAYER_LEADS", "TALK_LEADER_STAYS",
+            "They ask to lead the travelling group",
+            translate_marker( "Ask to lead the group" )
+        }
+    },
+    {
+        "demand_lead", {
+            "TALK_LEADER", TALK_TRIAL_INTIMIDATE, "TALK_PLAYER_LEADS", "TALK_LEADER_STAYS",
+            "They demand leadership of the travelling group",
+            translate_marker( "Demand leadership of the group" )
+        }
+    },
+    {
+        "theft_need", {
+            "TALK_STOLE_ITEM", TALK_TRIAL_PERSUADE, "TALK_ALLOW_KEEP_ITEM", "TALK_DISALLOW_KEEP_ITEM",
+            "They plead to keep the item",
+            translate_marker( "Plead to keep the item" )
+        }
+    },
+    {
+        "theft_pressure", {
+            "TALK_STOLE_ITEM", TALK_TRIAL_INTIMIDATE, "TALK_KEEPING_ITEM", "TALK_DONE",
+            "They insist on keeping the item by coercion",
+            translate_marker( "Threaten them to keep the item" )
+        }
+    },
+    {
+        "theft_deny", {
+            "TALK_STOLE_ITEM", TALK_TRIAL_LIE, "TALK_DONE", "TALK_DISALLOW_KEEP_ITEM",
+            "They deny it is your item",
+            translate_marker( "Deny the item belongs to them" )
+        }
+    },
+    {
+        "admit_failure", {
+            "TALK_MISSION_INQUIRE", TALK_TRIAL_NONE, "TALK_MISSION_FAILURE", "TALK_NONE",
+            "",
+            translate_marker( "Admit you failed the job" )
+        }
+    },
+    {
+        "progress", {
+            "TALK_MISSION_INQUIRE", TALK_TRIAL_NONE, "TALK_NONE", "TALK_NONE",
+            "",
+            translate_marker( "Report that the job is unfinished" )
+        }
+    },
+    {
+        "conceal_failure", {
+            "TALK_MISSION_INQUIRE", TALK_TRIAL_LIE, "TALK_NONE", "TALK_MISSION_FAILURE",
+            "",
+            translate_marker( "Conceal the failure" )
+        }
+    },
+    {
+        "claim_completion", {
+            "TALK_MISSION_INQUIRE", TALK_TRIAL_LIE, "TALK_MISSION_SUCCESS", "TALK_MISSION_SUCCESS_LIE",
+            "",
+            translate_marker( "Claim the job is done" )
+        }
+    }
 };
 
 bool tense( const std::string &topic )
@@ -193,12 +327,9 @@ candidates generate( dialogue &d, const talk_topic &topic )
         if( !seen.insert( key ).second ) {
             return {};
         }
-        std::string label = ( r.truefalse_condition( view ) ? r.truetext : r.falsetext ).translated();
-        if( key == "conceal_failure" ) {
-            label = _( "Conceal the failure" );
-        } else if( key == "claim_completion" ) {
-            label = _( "Claim the job is done" );
-        }
+        // Retain the native line for stale option checks. The review describes
+        // the action because the player already spoke in their own words.
+        const std::string label = ( r.truefalse_condition( view ) ? r.truetext : r.falsetext ).translated();
         result.emplace_back( option{ suffix, label, key, origin }, r );
     }
     return result;
@@ -291,7 +422,9 @@ std::string instructions( const std::vector<option> &allowed )
         // Keep this text identical for an honest delay and a concealed failure.
         return "You asked about your job. Interpret only what they explicitly report. "
                "For still working use |claim|progress, for a claim of completion use |claim|complete, "
-               "for an admission of failure use |claim|failed. Do not decide the truth or result.\n";
+               "for an admission of failure use |claim|failed. Do not decide the truth or result. "
+               "Before the suffix ask one short question in your own voice about what they reported. "
+               "End the question with ? and give no verdict.\n";
     }
     std::string result = "Reply without deciding the result. For a clear attempt append one suffix. "
                          "Questions, quotations, hypotheticals or unclear speech need no suffix.\n";
@@ -320,6 +453,10 @@ std::string instructions( const std::vector<option> &allowed )
         result += "If their line is clearly trying to change your mind, keep your guard up, "
                   "ask a short question and put the matching suffix at the end of that same line. "
                   "The suffix proposes an attempt, never consent or success.\n";
+    } else {
+        result += "When using a suffix, first ask one short question in your own voice. "
+                  "React to a detail or concern in their words. End the question with ? "
+                  "then append the suffix on the same line. Do not agree or refuse yet.\n";
     }
     return result;
 }
@@ -353,7 +490,7 @@ std::optional<review> preview( dialogue &d, const talk_topic &topic,
         }
         review result;
         result.selected = entry;
-        result.label = entry.label;
+        result.label = _( bindings.at( entry.key ).description );
         result.key = entry.key;
         result.trial = response->trial.name();
         result.modifier = delta;
@@ -374,7 +511,7 @@ std::optional<talk_topic> commit( dialogue &d, const talk_topic &topic, review &
     entry.origin->spent = true;
     auto response = resolve( d, topic, entry );
     if( !response || !adjust( *response, attempt.modifier ) ||
-        attempt.key != entry.key || attempt.label != entry.label ||
+        attempt.key != entry.key || attempt.label != _( bindings.at( entry.key ).description ) ||
         response->trial.name() != attempt.trial || response->trial.calc_chance( d ) != attempt.chance ||
         ( tense( topic.id ) || risky( d, *response ) ) != attempt.dangerous ) {
         return std::nullopt;

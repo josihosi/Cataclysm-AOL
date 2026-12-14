@@ -10,7 +10,10 @@
 #include <string>
 #include <vector>
 
+#include "activity_actor_definitions.h"
 #include "avatar.h"
+#include "basecamp.h"
+#include "bodypart.h"
 #include "calendar.h"
 #include "cached_options.h"
 #include "cata_catch.h"
@@ -37,8 +40,10 @@
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "path_info.h"
+#include "player_activity.h"
 #include "player_helpers.h"
 #include "radio_memory.h"
+#include "recipe.h"
 #include "sdl_renderer_recovery.h"
 #include "semantic_surface.h"
 #include "talker.h"
@@ -64,6 +69,22 @@ TEST_CASE( "in-person speech cannot grant consent or execute arbitrary tools",
     CHECK( npc_chat::local_backend( "ollama", "http://127.0.0.1:11434", "gemma" ) );
     CHECK_FALSE( npc_chat::local_backend( "ollama", "http://fixture.invalid", "synthetic" ) );
     CHECK_FALSE( npc_chat::local_backend( "openvino", "https://fixture.invalid", "" ) );
+}
+
+TEST_CASE( "unsupported action annotations stay out of speech", "[npc_chat][nogame]" )
+{
+    const auto hand_in = npc_chat::interpret( "Here it is.", "Thanks. [HAND_IN: American flag]", {} );
+    CHECK( hand_in.speech == "Thanks." );
+    CHECK( hand_in.intent.empty() );
+    CHECK( npc_chat::interpret( "Take it.", "[ACCEPT_ITEM]", {} ).speech.empty() );
+    CHECK( npc_chat::interpret( "Read it.", "It says [OPEN].", {} ).speech == "It says [OPEN]." );
+    CHECK( npc_chat::interpret( "Read it.", "Locker [23].", {} ).speech == "Locker [23]." );
+    const std::vector<npc_chat::choice> offers = { { "trade", {}, "TALK_FRIEND" } };
+    CHECK( npc_chat::interpret( "Let's barter.", "|trade", offers ).intent.empty() );
+    CHECK( npc_chat::interpret( "Stay here.", "|order|guard", offers ).speech.empty() );
+    const auto trade = npc_chat::interpret( "Let's barter.", "Sure. [OPEN_TRADE]|trade", offers );
+    CHECK( trade.speech == "Sure." );
+    CHECK( trade.intent == "trade" );
 }
 
 TEST_CASE( "original actors keep their histories and individual memories", "[npc_chat][nogame]" )
@@ -121,6 +142,138 @@ npc &prepare_neighbor()
     return who;
 }
 } // namespace
+
+TEST_CASE( "the patient remembers who actually finished applying a bandage",
+           "[.][npc_chat_handoff][isolated_process]" )
+{
+    npc &who = prepare_neighbor();
+    avatar &u = get_avatar();
+    const bodypart_id arm( "arm_l" );
+    const efftype_id bandaged( "bandaged" );
+    who.apply_damage( nullptr, arm, 20 );
+    const item_location dressing = u.i_add( item( itype_id( "bandages" ) ) );
+    REQUIRE( dressing );
+    const auto receipts = [&]( bool local ) {
+        const auto history = radio_memory::prepare( npc_chat::memory_key( who, local ) );
+        return std::count_if( history.recent.begin(), history.recent.end(),
+        []( const radio_memory::turn & t ) {
+            return t.meeting_event && t.text.find( "putting a bandage on you" ) != std::string::npos;
+        } );
+    };
+    u.assign_activity( firstaid_activity_actor( 500, dressing->tname(), who.getID() ) );
+    u.activity.targets.emplace_back( dressing );
+    u.activity.str_values.emplace_back( arm.id().c_str() );
+    CHECK( receipts( true ) == 0 );
+    CHECK( receipts( false ) == 0 );
+    SECTION( "cancelled before completion" ) {
+        u.cancel_activity();
+        CHECK_FALSE( who.has_effect( bandaged, arm ) );
+        CHECK( receipts( true ) == 0 );
+        CHECK( receipts( false ) == 0 );
+    }
+    SECTION( "awake during treatment" ) {
+        REQUIRE_FALSE( who.in_sleep_state() );
+        const std::string key = npc_chat::memory_key( who, false );
+        radio_memory::append( key, true, "Let me wrap that arm." );
+        radio_memory::append( key, false, "I will hold still." );
+        process_activity( u );
+        REQUIRE( who.has_effect( bandaged, arm ) );
+        CHECK( receipts( true ) == 1 );
+        CHECK( receipts( false ) == 1 );
+        const auto context = [&]() {
+            return npc_chat::prompt_for( who, talk_topic( "TALK_ALLY_SOCIAL" ), "Hi.", {}, "",
+                                         radio_memory::prepare( key ), "Did I help?", false );
+        };
+        const auto prompt = context();
+        REQUIRE( prompt.size() == 4 );
+        CHECK( prompt.front().second.find( "after your last exchange and before the current message.\n"
+                                           "- The player finished putting a bandage on you." ) != std::string::npos );
+        CHECK( prompt[1].second == "Let me wrap that arm." );
+        CHECK( prompt[2].second == "I will hold still." );
+        CHECK( prompt[3].second == "Did I help?" );
+        radio_memory::append( key, true, "Did I help?" );
+        radio_memory::append( key, false, "Yes." );
+        const auto later = context();
+        CHECK( later.front().second.find( "putting a bandage on you" ) != std::string::npos );
+        CHECK( later.front().second.find( "after your last exchange" ) == std::string::npos );
+    }
+    SECTION( "an existing dressing does not identify the healer to a sleeping patient" ) {
+        who.add_effect( efftype_id( "sleep" ), 1_hours );
+        REQUIRE( who.in_sleep_state() );
+        process_activity( u );
+        REQUIRE( who.has_effect( bandaged, arm ) );
+        CHECK( receipts( true ) == 0 );
+        CHECK( receipts( false ) == 0 );
+    }
+}
+
+TEST_CASE( "only a completed handoff enters both personal histories",
+           "[.][npc_chat_handoff][isolated_process]" )
+{
+    const override_option enabled( "LLM_INTENT_ENABLE", "false" );
+    npc &who = prepare_neighbor();
+    who.set_fac( faction_id( "your_followers" ) );
+    who.set_attitude( NPCATT_FOLLOW );
+    who.chatbin.first_topic = "TALK_FRIEND";
+    avatar &u = get_avatar();
+    REQUIRE( u.wear_item( item( itype_id( "debug_backpack" ) ) ) );
+    REQUIRE( who.wear_item( item( itype_id( "debug_backpack" ) ) ) );
+    const itype_id coat( "coat_winter" );
+    const item_location jacket = u.i_add( item( coat ) );
+    REQUIRE( jacket );
+    const std::string jacket_id = std::to_string( jacket->uid().get_value() );
+    const auto receipts = [&]( bool local ) {
+        const auto history = radio_memory::prepare( npc_chat::memory_key( who, local ) );
+        return std::count_if( history.recent.begin(), history.recent.end(),
+        []( const radio_memory::turn & t ) {
+            return t.meeting_event && t.text.find( "puffer jacket for safekeeping" ) != std::string::npos;
+        } );
+    };
+    software_render_fixture renderer;
+    REQUIRE( renderer.available() );
+    renderer_recovery_test_support::setup_software_ui();
+    semantic_surface_manager manager( "chat-handoff" );
+    semantic_surface_manager_session session( manager );
+    restore_on_out_of_scope<bool> mode( test_mode );
+    test_mode = false;
+    int sent = 0;
+    for( bool take : {
+             false, true
+         } ) {
+        bool started = false;
+        bool picker = false;
+        manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & f ) {
+            std::string action;
+            std::optional<std::string> ref;
+            if( f.kind == "npc_chat" ) {
+                action = started ? "npc_chat.leave" : "npc_chat.hold";
+                started = true;
+            } else {
+                REQUIRE( f.kind == "inventory" );
+                picker = true;
+                action = "inventory.cancel";
+                if( take ) {
+                    // A bag can include its sole content in its own label.
+                    action = "inventory.select";
+                    ref = jacket_id;
+                    REQUIRE( std::any_of( f.valid_actions.begin(), f.valid_actions.end(),
+                    [&]( const semantic_action_descriptor & a ) {
+                        return a.enabled && a.id == action && a.stable_id == jacket_id;
+                    } ) );
+                }
+            }
+            REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id,
+                                               std::to_string( ++sent ), action, ref, {} } ) );
+        } );
+        g->chat( who.pos_bub() );
+        manager.set_descriptor_observer( {} );
+        REQUIRE( picker );
+        CHECK( u.amount_of( coat ) == ( take ? 0 : 1 ) );
+        CHECK( who.amount_of( coat ) == ( take ? 1 : 0 ) );
+        CHECK( receipts( true ) == ( take ? 1 : 0 ) );
+        CHECK( receipts( false ) == ( take ? 1 : 0 ) );
+    }
+}
 
 TEST_CASE( "typed dialogue drives the native trade and quest owners",
            "[.][npc_chat_ui][isolated_process]" )
@@ -376,6 +529,101 @@ struct chat_controls_fixture {
     }
 };
 } // namespace
+
+TEST_CASE_METHOD( chat_controls_fixture, "a camp question gets one live answer even without a tool",
+                  "[.][npc_chat_camp_inquiry][isolated_process]" )
+{
+    const tripoint_abs_omt origin( 1709, 1709, 0 );
+    overmap_buffer.ter_set( origin, oter_id( "field" ) );
+    get_map().add_camp( origin, "faction_camp", false );
+    const auto site = overmap_buffer.find_camp( origin.xy() );
+    REQUIRE( site.has_value() );
+    REQUIRE( *site );
+    on_out_of_scope cleanup( [&]() {
+        who.assigned_camp.reset();
+        overmap_buffer.remove_camp( origin.xy() );
+    } );
+    basecamp &camp = **site;
+    camp.set_owner( faction_id( "your_followers" ) );
+    who.set_fac( faction_id( "your_followers" ) );
+    who.set_attitude( NPCATT_NULL );
+    who.set_mission( NPC_MISSION_CAMP_RESIDENT );
+    who.chatbin.first_topic = "TALK_FRIEND_CAMP_RESIDENT";
+    who.assigned_camp = origin;
+    const auto queue = [&]() {
+        return camp.queue_crafting_request( recipe_id( "bandages" ).obj(), 2, who,
+                                            "craft two bandages", "bandages", who.getID() );
+    };
+    REQUIRE( queue() == 1 );
+    // The test provider gives an unrelated reaction to the questions.
+    REQUIRE( who.wear_item( item( itype_id( "debug_backpack" ) ) ) );
+    REQUIRE( who.i_add( item( itype_id( "rock" ) ) ) );
+    visit( {
+        say( "How is order one going?" ), [&]( const frame & f )
+        {
+            CHECK( f.payload.at( "history" ).find( "bandages" ) != std::string::npos );
+            CHECK( f.payload.at( "history" ).find( "I hear you." ) == std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            REQUIRE( queue() == 2 );
+            send( f, "npc_chat.say", "How's that order for bandages coming along?" );
+        }, [&]( const frame & f )
+        {
+            CHECK( f.payload.at( "history" ).find( "one request number" ) != std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            send( f, "npc_chat.say", "Could you check your own pack for a rock? I need a weight." );
+        }, [&]( const frame & f )
+        {
+            CHECK( f.payload.at( "history" ).find( "got the rock with me" ) != std::string::npos );
+            CHECK( f.payload.at( "history" ).find( "I hear you." ) == std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            CHECK( who.amount_of( itype_id( "rock" ) ) == 1 );
+            send( f, "npc_chat.say", "If I said 'let us part ways', would that be the end?" );
+        }, [&]( const frame & f )
+        {
+            REQUIRE( f.kind == "npc_chat" );
+            CHECK( f.payload.at( "history" ).find( "We could talk about it." ) != std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            CHECK( who.is_player_ally() );
+            send( f, "npc_chat.say", "If we ever had to split up, would you be okay on your own?" );
+        }, [&]( const frame & f )
+        {
+            REQUIRE( f.kind == "npc_chat" );
+            CHECK( f.payload.at( "history" ).find( "I would miss you." ) != std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            CHECK( who.is_player_ally() );
+            // An invalid proposal must not leave a successful stop in memory.
+            send( f, "npc_chat.say", "Please stop sorting now." );
+        }, [&]( const frame & f )
+        {
+            REQUIRE( f.kind == "npc_chat" );
+            CHECK( f.payload.at( "history" ).find( "I stopped already." ) == std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            // A bare |read|work should use the current activity, without
+            // closing the chat or falling back to the classic menu.
+            talk_function::sort_loot( who );
+            send( f, "npc_chat.say", "What are you working on right now?" );
+        }, [&]( const frame & f )
+        {
+            REQUIRE( f.kind == "npc_chat" );
+            CHECK( f.payload.at( "history" ).find( "Current activity" ) != std::string::npos );
+            CHECK( f.payload.at( "history" ).find( "|read|" ) == std::string::npos );
+            CHECK( f.payload.at( "review" ).empty() );
+            CHECK( who.activity.id() == activity_id( "ACT_MOVE_LOOT" ) );
+            send( f, "npc_chat.leave" );
+        }
+    } );
+    REQUIRE( camp.get_camp_requests().size() == 2 );
+    for( const auto &order : camp.get_camp_requests() ) {
+        CHECK( order.status == "awaiting_approval" );
+    }
+    const auto memory = radio_memory::prepare( key );
+    REQUIRE_FALSE( memory.recent.empty() );
+    for( const auto &turn : memory.recent ) {
+        CHECK( turn.text.find( "waiting on your go-ahead" ) == std::string::npos );
+        CHECK( turn.text.find( "got the rock with me" ) == std::string::npos );
+        CHECK( turn.text.find( "I stopped already." ) == std::string::npos );
+    }
+}
 
 TEST_CASE_METHOD( chat_controls_fixture, "a proposal is a draft until the player gives their word",
                   "[.][npc_chat_promise_ui][isolated_process]" )
@@ -1215,6 +1463,15 @@ TEST_CASE( "one dialogue survives provider switches and keeps private recaps loc
     for( const std::string mode_change : { "cancel", "backend", "model" } ) {
         INFO( mode_change );
         for( const std::string stale : { "You are a liar.", "Can we trade?" } ) {
+            // Wait for the first packet to reach the UI. A fixed delay can elapse during
+            // redraw, in which case "Opening trade" belongs to an already committed turn.
+            const auto gate = std::filesystem::u8path( PATH_INFO::user_dir() ) /
+                              ( "hold-preview-" + std::to_string( sent ) );
+            REQUIRE( std::filesystem::create_directory( gate ) );
+            on_out_of_scope release( [&]() {
+                std::filesystem::remove( gate );
+            } );
+            const override_option paused( "LLM_INTENT_OLLAMA_MODEL", "preview:" + gate.u8string() );
             std::optional<override_option> change;
             bool started = false;
             bool preview = false;
@@ -1225,6 +1482,7 @@ TEST_CASE( "one dialogue survives provider switches and keeps private recaps loc
                     send( frame, "npc_chat.say", stale );
                 } else if( frame.payload.at( "waiting" ) == "true" ) {
                     if( !preview && !frame.payload.at( "preview" ).empty() ) {
+                        REQUIRE( frame.payload.at( "preview" ) == ( stale == "Can we trade?" ? "Take" : "Watc" ) );
                         preview = true;
                         if( mode_change == "cancel" ) {
                             send( frame, "npc_chat.leave" );
@@ -1233,6 +1491,7 @@ TEST_CASE( "one dialogue survives provider switches and keeps private recaps loc
                         } else {
                             change.emplace( "LLM_INTENT_OLLAMA_MODEL", "second-shift" );
                         }
+                        REQUIRE( std::filesystem::remove( gate ) );
                     }
                 } else {
                     REQUIRE( change.has_value() );

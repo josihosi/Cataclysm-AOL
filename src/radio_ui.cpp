@@ -846,7 +846,7 @@ class radio_chat : public cataimgui::window
                     if( npc *who = check_contact() ) {
                         human_speaker = who->getID();
                         check_key = radio_memory::two_way_key( get_avatar().getID(), human_speaker, local_scope );
-                        requested_report = npc_chat::actions::camp_status( *who, draft );
+                        requested_report = npc_chat::actions::radio_camp_answer( *who, draft );
                         requested_camp = who->assigned_camp;
                         human_reply = radio_dialogue::request_check_in( *who, check_key, draft,
                                       requested_report.has_value() );
@@ -952,9 +952,12 @@ class radio_chat : public cataimgui::window
                     if( requested_report || reply.read_camp_status ) {
                         // The handle belongs to a single question. Re-read the same
                         // camp record even when the model fails and we use native text.
-                        const auto report = npc_chat::actions::camp_status( *who, transcript.back().text );
+                        const auto report = npc_chat::actions::radio_camp_answer( *who, transcript.back().text );
                         if( requested_camp != who->assigned_camp || !report || report != requested_report ) {
                             speech = _( "I can't confirm that report. Ask again." );
+                        } else if( report != npc_chat::actions::camp_status( *who, transcript.back().text ) ) {
+                            // Only the status of an actual order needs a timestamp.
+                            speech = *report;
                         } else {
                             speech = string_format( _( "As of %1$s — %2$s" ), to_string( calendar::turn ), *report );
                         }

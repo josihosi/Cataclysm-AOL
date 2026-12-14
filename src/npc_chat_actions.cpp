@@ -13,10 +13,12 @@
 
 #include "avatar.h"
 #include "basecamp.h"
+#include "bodypart.h"
 #include "calendar.h"
 #include "cata_scope_helpers.h"
 #include "cata_utility.h"
 #include "clzones.h"
+#include "effect.h"
 #include "line.h"
 #include "llm_intent.h"
 #include "math_parser_diag_value.h"
@@ -26,6 +28,8 @@
 #include "output.h"
 #include "overmapbuffer.h"
 #include "player_activity.h"
+#include "radio_meeting.h"
+#include "spoken_quantity.h"
 #include "string_formatter.h"
 #include "talker.h"
 #include "translations.h"
@@ -36,6 +40,8 @@ namespace npc_chat::actions
 {
 namespace
 {
+static const efftype_id effect_bandaged( "bandaged" );
+
 // Ids are stable across translations. Effects and destinations identify existing
 // responses, never arbitrary strings supplied by the model.
 struct action {
@@ -253,11 +259,12 @@ bool question_about_work( const std::string &line )
 std::optional<activity_id> requested_duty( const npc &who, const std::string &input )
 {
     const std::string words = " " + input + " ";
+    static const std::regex sorting( R"(\bsort(?:s|ed|ing)?\b(?! of\b))" );
     std::optional<activity_id> result;
     for( const activity_id &job : who.job.get_prioritised_vector() ) {
         const std::string label = plain_words( player_activity( job ).get_verb().translated() );
         if( ( !label.empty() && words.find( " " + label + " " ) != std::string::npos ) ||
-            ( job.str() == "ACT_MOVE_LOOT" && words.find( " sort" ) != std::string::npos ) ) {
+            ( job.str() == "ACT_MOVE_LOOT" && std::regex_search( words, sorting ) ) ) {
             if( result ) {
                 return std::nullopt;
             }
@@ -265,6 +272,45 @@ std::optional<activity_id> requested_duty( const npc &who, const std::string &in
         }
     }
     return result;
+}
+
+bool mentions_priority( const std::string &input )
+{
+    static const std::regex priority( R"(\bpriorit(?:y|ies)\b)" );
+    return std::regex_search( input, priority );
+}
+
+bool asks_priority( const std::string &line )
+{
+    // "Could we change the priority?" requests an edit, unlike "Did it change?".
+    static const std::regex edit(
+        R"(^(?:can|could) we (?:please )?(?:set|change|adjust|raise|lower) )" );
+    // A player can explain a change of mind before asking for the actual value.
+    const auto question = line.find( '?' );
+    const auto end = question == std::string::npos ? std::string::npos :
+                     line.find_last_of( ".!", question );
+    const std::string input = plain_words( end == std::string::npos ? line : line.substr( end + 1 ) );
+    return question_about_work( input ) && mentions_priority( input ) &&
+           !std::regex_search( input, edit );
+}
+
+std::optional<int> priority_hint( const std::string &input )
+{
+    // A suggestion for a single focused row. The player still edits the number.
+    static const std::regex amount( R"(\b(?:priority|to) ([0-9]{1,5})\b)" );
+    static const std::regex word( R"(\b(?:priority|to) ([a-z]+)(?:,? please)?[.,!?]*$)" );
+    std::smatch m;
+    if( std::regex_search( input, m, amount ) ) {
+        return std::stoi( m[1].str() );
+    }
+    if( std::regex_search( input, m, word ) ) {
+        const std::string value = m[1];
+        const int count = parse_spoken_count_word( value );
+        if( count > 0 || value == "zero" ) {
+            return count;
+        }
+    }
+    return std::nullopt;
 }
 
 std::string work_report( npc &who, const std::string &line )
@@ -287,7 +333,12 @@ std::string work_report( npc &who, const std::string &line )
     }
     const auto recorded = who.maybe_get_value( "npc_last_work_turn" );
     if( !recorded || !recorded->is_dbl() ) {
-        return _( "I'm between tasks. I don't know what stopped the work." );
+        // Guard duty, patrol, travel and following are mission or attitude
+        // states. They do not require a player_activity to be in progress.
+        if( who.is_guarding() || who.is_following() || who.is_travelling() ) {
+            return string_format( _( "Current status — %s." ), who.get_current_status() );
+        }
+        return _( "I'm between tasks." );
     }
     const int age = to_turns<int>( calendar::turn - calendar::turn_zero ) -
                     static_cast<int>( recorded->dbl() );
@@ -315,19 +366,52 @@ std::string work_report( npc &who, const std::string &line )
                           player_activity( job ).get_verb().translated(), to_string( age * 1_seconds ), detail );
 }
 
-std::optional<std::string> find_item( npc &who, const std::string &line, bool pack )
+// Keep the initial inspection and the later read on the same noun. In
+// "What about the coat? Is it in your pack?" the second question sets
+// the scope, but only the first one names the object.
+std::string inspection_text( const std::string &line )
+{
+    const size_t end = line.find( '?' );
+    const std::string text = plain_words( line.substr( 0, end ) );
+    if( end != std::string::npos && end + 1 < line.size() ) {
+        static const std::regex subject( R"(^(?:and,? )?(?:what|how) about (.{1,80})$)" );
+        static const std::regex carried(
+            R"(^(?:do you (?:still )?have it|is it) (?:in your (?:own )?(?:bag|pack|inventory)|on you)(?: (?:right )?now)?$)" );
+        std::smatch noun;
+        if( std::regex_match( text, noun, subject ) &&
+            std::regex_match( plain_words( line.substr( end + 1 ) ), carried ) ) {
+            return "do you have " + noun[1].str() + " in your pack";
+        }
+    }
+    static const std::regex now( R"(,? (?:right )?now[.!]?$)" );
+    return std::regex_replace( text, now, "" );
+}
+
+std::optional<std::string> find_item( npc &who, const std::string &line, bool pack,
+                                      bool require_match = false )
 {
     if( !who.is_player_ally() || !who.is_active() || who.is_enemy() ) {
         return std::nullopt;
     }
-    const std::string input = plain_words( line );
+    const std::string input = inspection_text( line );
     static const std::regex prefix(
-        R"(^(?:(?:please|hey) )?(?:(?:do|did|can|could|have|are) you (?:see|seen|spot|notice|have|got|carry|carrying|holding|find|find any)|is there|are there|where is|where s|where are|got|any)(?: an?| any| some| the)? )" );
+        R"(^(?:(?:please|hey) )?(?:(?:do|did|can|could|have|are) you (?:still )?(?:see|seen|spot|notice|have|got|carry|carrying|holding|wearing|check your (?:own )?(?:bag|pack|inventory) for|find|find any)|is there|are there|where is|where s|where are|got|any)(?: an?| any| some| the| my)? )" );
     static const std::regex suffix(
-        R"( (?:in (?:your|the) (?:pack|bag|inventory)|on you|here|nearby|around(?: here)?|anywhere)$)" );
-    std::string query = std::regex_replace( std::regex_replace( input, prefix, "" ), suffix, "" );
+        R"( (?:in (?:your|the) (?:pack|bag|inventory)|on you|here|nearby|(?:lying |sitting )?around(?: here)?|anywhere|or (?:just )?(?:wearing|carrying|holding) it(?: for me)?)$)" );
+    // A model can propose a lookup for a whole anecdote. Don't treat an
+    // unparsed sentence as an item name and tell the player it is absent.
+    if( !std::regex_search( input, prefix ) ) {
+        if( require_match ) {
+            return std::nullopt;
+        }
+        return _( "Which item do you mean?" );
+    }
+    const std::string query = std::regex_replace( std::regex_replace( input, prefix, "" ), suffix, "" );
     if( query.empty() || query == "one" || query == "it" || query == "any" ||
         query == "anything" || query == "something" ) {
+        if( require_match ) {
+            return std::nullopt;
+        }
         return _( "Which item do you mean?" );
     }
     const std::string key = " " + query + " ";
@@ -336,25 +420,55 @@ std::optional<std::string> find_item( npc &who, const std::string &line, bool pa
     for( const auto &item : sightings ) {
         const std::string name = " " + plain_words( item.name ) + " ";
         if( item.name.empty() || ( name.find( key ) == std::string::npos &&
-                                   key.find( name ) == std::string::npos ) ) {
+                                   ( require_match || key.find( name ) == std::string::npos ) ) ) {
             continue;
         }
-        if( match && ( match->name != item.name || match->dx != item.dx || match->dy != item.dy ) ) {
+        if( match && ( match->name != item.name || match->dx != item.dx || match->dy != item.dy ||
+                       match->worn != item.worn ) ) {
             return _( "There are several possibilities. Which one?" );
         }
         match = &item;
     }
     if( !match ) {
+        // An explicitly named pack warrants a negative answer after a trade.
+        // Leave unqualified idioms such as "Do you have a minute?" alone.
+        static const std::regex explicit_pack(
+            R"((?: in your (?:bag|pack|inventory)$| check your (?:own )?(?:bag|pack|inventory) for ))" );
+        if( require_match && !( pack && std::regex_search( input, explicit_pack ) ) ) {
+            // A companion may have agreed to hold an item without ever
+            // receiving it. Reuse the game's goods vocabulary for physical
+            // questions, leaving "carrying the weight of the world" alone.
+            static const std::regex holding(
+                R"(\bare you (?:still )?(?:holding|carrying|wearing) (?:the|my|an?) )" );
+            if( !pack || !std::regex_search( input, holding ) ||
+                !radio_meeting::parse_goods( ";1 " + query ) ) {
+                return std::nullopt;
+            }
+        }
         return pack ? _( "I don't see that in my things." ) : _( "I don't see that around here." );
     }
     if( pack ) {
-        return string_format( _( "I've got %s with me." ), match->name );
+        return match->worn ? string_format( _( "I'm wearing the %s." ), match->name ) :
+               string_format( _( "I've got the %s with me." ), match->name );
     }
     if( match->dx == 0 && match->dy == 0 ) {
-        return string_format( _( "I can see %s right here." ), match->name );
+        return string_format( _( "I can see the %s right here." ), match->name );
     }
-    return string_format( _( "I can see %1$s to my %2$s." ), match->name,
+    return string_format( _( "I can see the %1$s to my %2$s." ), match->name,
                           direction_name( direction_from( point( match->dx, match->dy ) ) ) );
+}
+
+bool asks_about_order( const std::string &line )
+{
+    const std::string input = plain_words( line );
+    static const std::regex subject( R"(\b(?:orders?|requests?)\b)" );
+    static const std::regex progress(
+        R"(\b(?:status|going|coming along|doing|happened|holding up|blocked|started|finished|pending)\b)" );
+    static const std::regex numbered(
+        R"(\b(?:order|request) +(?:(?:number|id) +)?(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)\b)" );
+    return question_about_work( line ) && input.compare( 0, 8, "what if " ) != 0 &&
+           std::regex_search( input, subject ) &&
+           ( std::regex_search( input, progress ) || std::regex_search( input, numbered ) );
 }
 
 std::optional<basecamp_ai::parsed_camp_request_reference> reference( const std::string &line )
@@ -364,6 +478,11 @@ std::optional<basecamp_ai::parsed_camp_request_reference> reference( const std::
     static const std::regex number( R"(\b([0-9]+)\b)" );
     std::smatch m;
     if( std::regex_search( input, m, number ) ) {
+        // "order for 2 bandages" contains a quantity, not an order ID.
+        static const std::regex label( R"(\b(?:order|request|job) +(?:number +|id +)?$)" );
+        if( asks_about_order( line ) && !std::regex_search( m.prefix().str(), label ) ) {
+            return std::nullopt;
+        }
         const std::string tail = m.suffix();
         if( std::regex_search( tail, number ) ) {
             return std::nullopt;
@@ -377,6 +496,27 @@ std::optional<basecamp_ai::parsed_camp_request_reference> reference( const std::
         }
         found.has_request_id = true;
         return found;
+    }
+    // These are read-only paraphrases. Never infer approval from a name.
+    if( asks_about_order( line ) ) {
+        static const std::regex several( R"(\b(?:and|or)\b)" );
+        if( std::regex_search( input, several ) ) {
+            return std::nullopt;
+        }
+        static const std::regex spoken( R"(\b(?:order|request) (?:number )?([a-z]+)\b)" );
+        if( std::regex_search( input, m, spoken ) ) {
+            const int id = parse_spoken_count_word( m[1].str() );
+            if( id > 0 ) {
+                return basecamp_ai::parse_heard_camp_status_query( "status of " + std::to_string( id ) );
+            }
+        }
+        static const std::regex named(
+            R"(\b(?:order|request) for (.+?)(?: coming along| going| doing| now)?[.]*$)" );
+        static const std::regex by_item(
+            R"(\b(?:that|our|the|my) ([a-z -]+?) (?:order|request)(?: coming along| going| doing| now)?[.]*$)" );
+        if( std::regex_search( input, m, named ) || std::regex_search( input, m, by_item ) ) {
+            return basecamp_ai::parse_heard_camp_status_query( "status of " + m[1].str() );
+        }
     }
     return basecamp_ai::parse_heard_camp_status_query( line );
 }
@@ -416,13 +556,29 @@ std::string receipt( const basecamp &camp, const camp_llm_request &request )
     return result;
 }
 
-bool can_review( const camp_llm_request &request, const std::string &line )
+bool asks_to_review( const std::string &line )
 {
     const std::string input = plain_words( line );
     static const std::regex approve(
         R"(^(?:please )?(?:retry|start|approve|try again|go ahead with)\b)" );
+    return line.find( '?' ) == std::string::npos && std::regex_search( input, approve );
+}
+
+bool can_review( const camp_llm_request &request, const std::string &line )
+{
     return ( request.status == "blocked" || request.status == "awaiting_approval" ) &&
-           line.find( '?' ) == std::string::npos && std::regex_search( input, approve );
+           asks_to_review( line );
+}
+
+std::string craft_phrase( const std::string &line )
+{
+    // Reuse the camp's quantity and recipe parser for a complete explicit
+    // request. The same phrase drives the review and the confirmed action.
+    static const std::regex order(
+        R"((?:^|[.!]\s+)(?:please )?(?:place|put in) (?:a |the )?camp order for ([^.!?"]+)[.!]?$)",
+        std::regex::icase );
+    std::smatch m;
+    return std::regex_search( line, m, order ) ? "craft " + m[1].str() : line;
 }
 
 std::optional<basecamp_ai::parsed_camp_craft_order> craft_order( const std::string &line )
@@ -432,7 +588,48 @@ std::optional<basecamp_ai::parsed_camp_craft_order> craft_order( const std::stri
     if( question_about_work( line ) || line.find_first_of( "?|=" ) != std::string::npos ) {
         return std::nullopt;
     }
-    return basecamp_ai::parse_heard_camp_craft_order( line );
+    return basecamp_ai::parse_heard_camp_craft_order( craft_phrase( line ) );
+}
+
+// Keep discussion of the camp queue out of personal work and rule menus.
+// This only narrows a typed request. Buttons still expose the full list.
+bool camp_order_context( const std::string &line )
+{
+    const std::string input = plain_words( line );
+    static const std::regex subject(
+        R"(\b(?:camp (?:orders?|requests?)|(?:approve|retry|start|cancel) (?:the |our )?(?:order|request)|)"
+        R"((?:craft|make) .+ for (?:the |our )?camp)\b)" );
+    static const std::regex feasibility( R"(^(?:can|could) we (?:craft|make) .+\bif\b)" );
+    return asks_about_order( line ) || std::regex_search( input, subject ) ||
+           std::regex_search( input, feasibility );
+}
+
+std::string camp_instructions( npc &who, const std::string &line )
+{
+    std::ostringstream out;
+    out << "\nPersonal crafting is separate from camp orders. Never open a personal picker "
+        "for a camp order or a question about feasibility.";
+    if( camp_status( who, line ) ) {
+        out << "\nA camp report matches their question. Say you'll check and append "
+            "|camp_status|C1. Let the game supply the report. Your own activity is unrelated. "
+            "C1 is a private token. Never say it aloud.";
+    } else if( asks_about_order( line ) ) {
+        out << "\nAsk for a single order number. Do not guess its status or check your own work.";
+    }
+    if( const auto *request = requested( *authorized_camp( who ), line ) ) {
+        if( can_review( *request, line ) ) {
+            out << "\nThe camp has this request on file. They can review "
+                << ( request->status == "blocked" ? "retrying" : "starting" )
+                << " it now. Point them to the review and append |camp_review|C1. "
+                "C1 is a private token, never its number. The game asks for confirmation here.";
+        }
+    }
+    if( craft_order( line ) ) {
+        out << "\nFor an explicit camp order, request confirmation with |camp_request|craft. "
+            "If you can't tell whether this is for camp or just for you, ask which, without a suffix.";
+    }
+    out << '\n';
+    return out.str();
 }
 
 std::string camp_action( npc &who, const std::string &id, const std::string &line,
@@ -451,7 +648,7 @@ std::string camp_action( npc &who, const std::string &id, const std::string &lin
             return _( "What should I put in for? Please say craft, the amount and the item." );
         }
         if( !confirm( string_format(
-                          _( "Place a request for %1$d × %2$s at %3$s? Work may start immediately." ),
+                          _( "Request crafting %1$d × %2$s at %3$s? Work may start immediately." ),
                           order->count, order->item_query, camp->camp_name() ) ) ) {
             return {};
         }
@@ -460,7 +657,8 @@ std::string camp_action( npc &who, const std::string &id, const std::string &lin
         }
         const auto &requests = camp->get_camp_requests();
         const int before = requests.empty() ? 0 : requests.back().request_id;
-        if( camp->handle_heard_camp_request( who, line ) && !requests.empty() &&
+        if( camp->handle_heard_camp_request( who, craft_phrase( line ) ) &&
+            !requests.empty() &&
             requests.back().request_id > before && requests.back().heard_by_npc_id == who.getID() ) {
             return receipt( *camp, requests.back() );
         }
@@ -515,27 +713,53 @@ bool in_family( const action &a, const std::string &family )
     return *a.family && family == a.family;
 }
 
-} // namespace
-
-std::optional<std::string> inspect( npc &who, const std::string &line )
+std::string inspection_target( const std::string &line )
 {
-    const std::string text = plain_words( line );
+    const std::string text = inspection_text( line );
     // Ambient check-ins and requests for work go through ordinary speech.
     static const std::regex other(
         R"(\b(work|jobs?|quests?|missions?|orders?|camp|news|time|plans?|advice|questions?|people|survivors?|friends?|anyone|someone|you|we|they|he|she)\b)" );
     const auto you = text.find( " you " );
     if( std::regex_search( you == std::string::npos ? text : text.substr( you + 5 ), other ) ) {
-        return std::nullopt;
+        return {};
     }
-    static const std::regex pack( R"(^(?:(?:please|hey) )?(?:(?:do|did) you have|(?:have you )?got|are you (?:carrying|holding)) )" );
+    static const std::regex pack( R"(^(?:(?:please|hey) )?(?:(?:do|did) you (?:still )?have|(?:have you )?got|are you (?:still )?(?:carrying|holding|wearing)|(?:can|could) you check your (?:own )?(?:bag|pack|inventory) for) )" );
     static const std::regex nearby( R"(^(?:(?:please|hey) )?(?:(?:do|did|can|could|have) you (?:see|seen|spot|notice)|is there|are there|where is|where s|where are) )" );
     if( std::regex_search( text, pack ) ) {
-        return find_item( who, line, true );
+        return "own_pack";
     }
     if( std::regex_search( text, nearby ) ) {
-        return find_item( who, line, false );
+        return "nearby";
     }
-    return std::nullopt;
+    return {};
+}
+
+} // namespace
+
+std::optional<std::string> inspect( npc &who, const std::string &line )
+{
+    const std::string target = inspection_target( line );
+    return target.empty() ? std::nullopt : find_item( who, line, target == "own_pack" );
+}
+
+std::string factual_check( dialogue &d, const talk_topic &topic, const std::string &line )
+{
+    const std::string target = inspection_target( line );
+    const bool priority = asks_priority( line );
+    if( target.empty() && !priority ) {
+        return {};
+    }
+    const options allowed = collect( d, topic );
+    if( priority && allowed.count( "work" ) && allowed.count( "duties" ) &&
+        requested_duty( *d.actor( true )->get_npc(), plain_words( line ) ) ) {
+        return "work";
+    }
+    if( target.empty() || !allowed.count( target ) ) {
+        return {};
+    }
+    // Only a known item or an explicit pack check merits a factual interruption.
+    npc &who = *d.actor( true )->get_npc();
+    return find_item( who, line, target == "own_pack", true ) ? target : std::string();
 }
 
 std::optional<std::string> camp_status( npc &who, const std::string &line )
@@ -548,13 +772,36 @@ std::optional<std::string> camp_status( npc &who, const std::string &line )
     if( parsed && parsed->all_requests ) {
         return basecamp_ai::camp_board_status_bark( camp->get_camp_requests() );
     }
-    if( !parsed && !question_about_work( line ) ) {
+    if( !parsed && !asks_about_order( line ) ) {
         return std::nullopt;
     }
     if( const auto *request = requested( *camp, line ) ) {
         return receipt( *camp, *request );
     }
     return std::nullopt;
+}
+
+std::optional<std::string> camp_answer( npc &who, const std::string &line )
+{
+    const auto report = camp_status( who, line );
+    if( !report && authorized_camp( who ) && asks_about_order( line ) ) {
+        return _( "Which camp order? Please give me one request number." );
+    }
+    return report;
+}
+
+std::optional<std::string> radio_camp_answer( npc &who, const std::string &line )
+{
+    // Do not let a spoken acknowledgement imply an order was changed.
+    static const std::regex subject( R"(\b(?:orders?|requests?)\b)" );
+    if( !authorized_camp( who ) ) {
+        return std::nullopt;
+    }
+    if( craft_order( line ) ||
+        ( asks_to_review( line ) && std::regex_search( plain_words( line ), subject ) ) ) {
+        return _( "I can check camp orders over the radio. Come see me in person to make changes." );
+    }
+    return camp_answer( who, line );
 }
 
 std::string resolve( const std::string &family, const std::string &verb )
@@ -590,6 +837,9 @@ std::vector<std::string> available( dialogue &d, const talk_topic &topic, const 
         ids.emplace_back( "more" );
     }
     if( !line.empty() && allowed.count( "duties" ) ) {
+        if( camp_order_context( line ) ) {
+            ids.clear();
+        }
         npc &who = *d.actor( true )->get_npc();
         if( camp_status( who, line ) ) {
             ids.emplace_back( "camp_status" );
@@ -613,18 +863,81 @@ std::string prompt( dialogue &d, const talk_topic &topic, const std::string &lin
         return {};
     }
     npc &who = *d.actor( true )->get_npc();
+    if( allowed.count( "duties" ) && camp_order_context( line ) ) {
+        return camp_instructions( who, line );
+    }
     std::ostringstream out;
-    out << "\nActions are proposals. Never claim completion. For a request to choose, "
-           "append |open|VERB with exactly one of:";
+    if( allowed.count( "duties" ) ) {
+        const std::string input = plain_words( line );
+        if( mentions_priority( input ) && requested_duty( who, input ) ) {
+            out << "\nUse |read|work to check a current priority. For a request to change it now, "
+                "append |open|duties. Only the player can save a change. For speculation, just talk.";
+            if( const auto hint = priority_hint( input ) ) {
+                out << " Suggested priority " << *hint << " is unconfirmed.";
+            }
+            return out.str();
+        }
+    }
+    out << "\nProposing an action does not complete it. For a clear request to choose "
+        "something now, append |open|VERB with exactly one of:";
     for( const auto &entry : allowed ) {
         if( in_family( *entry.second.definition, "open" ) ) {
             out << ' ' << entry.first;
         }
     }
-    out << ". give_use lets you try their item, hold stores it, care is treatment by them.";
+    out << ". Questions about possibilities, quotations and requests not to act do not open menus.";
+    if( contains( allowed, orders ) ) {
+        out << "\nIf they want to see the list of orders they can give you, append |open|orders. "
+            "Reserve that for showing the list, never a request to do a specific task.";
+    }
+    if( allowed.count( "leave_group" ) ) {
+        out << "\nIf they explicitly ask to discuss parting ways, use |open|more. "
+            "The player must select that conversation. Never decide to leave for them.";
+    }
+    if( allowed.count( "give_use" ) ) {
+        out << "\n|open|give_use means you use or wear an item they give you.";
+    }
+    if( allowed.count( "hold" ) ) {
+        out << "\n|open|hold means you carry something for them. Wait for them to ask you.";
+    }
+    if( allowed.count( "care" ) ) {
+        out << "\n|open|care means the player uses an item on you, e.g. 'let me treat you'.";
+        // The picker can be cancelled and first aid takes time. Report only
+        // what the NPC can feel now, without inferring who applied it.
+        if( who.has_effect( effect_bandaged ) ) {
+            for( const bodypart_id &part : who.get_all_body_parts() ) {
+                if( who.has_effect( effect_bandaged, part ) ) {
+                    out << "\nCurrently bandaged: " << body_part_name( part ) << ".";
+                }
+            }
+        }
+    }
+    if( allowed.count( "rules" ) ) {
+        out << "\n|open|rules edits follower behavior. When following them, you currently "
+            << ( who.rules.has_flag( ally_rule::follow_close ) ? "stay close." : "give them room." );
+    }
+    if( allowed.count( "equipment" ) ) {
+        out << "\nA request to lend or share gear for free goes to |open|equipment. Reserve trade for barter.";
+    }
+    if( allowed.count( "report" ) ) {
+        out << "\nWhen they want to report back to you, ask for their news and append |open|report.";
+    }
+    if( allowed.count( "missions" ) ) {
+        out << "\nTo review the jobs already assigned to them, append |open|missions.";
+    }
+    if( allowed.count( "craft" ) ) {
+        out << "\nTo make something personally, use |open|craft so the player can pick a recipe.";
+    }
+    if( allowed.count( "stop" ) ) {
+        out << "\nTo stop current work use |open|stop. Wait for confirmation.";
+        if( who.activity ) {
+            out << " Your present activity is " << who.get_current_activity()
+                << ". This is current even if you previously said you would stop.";
+        }
+    }
     if( allowed.count( "work" ) ) {
         out << "\nQuestions only: |read|nearby for a visible item, |read|own_pack for your own item, "
-               "|read|work for your activity or last obstacle. Don't fetch or change anything."
+               "|read|work for your personal activity or last obstacle. Don't fetch or change anything."
                " Let the game give the result. Your current state: " << who.get_current_status() << ".";
         if( !question_about_work( line ) ) {
             out << "\nOnly for a clear order to you now, use |order|VERB with one of:";
@@ -637,18 +950,7 @@ std::string prompt( dialogue &d, const talk_topic &topic, const std::string &lin
         }
     }
     if( allowed.count( "duties" ) ) {
-        if( camp_status( who, line ) ) {
-            out << "\nFor the camp request they asked about, append |camp_status|C1 to check its status.";
-        }
-        if( const auto *request = requested( *authorized_camp( who ), line ) ) {
-            if( can_review( *request, line ) ) {
-                out << "\nTo review starting this one request append |camp_review|C1.";
-            }
-        }
-        if( craft_order( line ) ) {
-            out << "\nFor an explicit camp crafting order append |camp_request|craft. "
-                   "Ask if they mean personal crafting when unclear.";
-        }
+        out << camp_instructions( who, line );
     }
     out << '\n';
     return out.str();
@@ -657,10 +959,7 @@ std::string prompt( dialogue &d, const talk_topic &topic, const std::string &lin
 void edit_duties( npc &who, const std::string &line )
 {
     const std::string input = plain_words( line );
-    static const std::regex amount( R"(\b(?:priority|to) ([0-9]{1,5})\b)" );
-    std::smatch m;
-    const bool propose = std::regex_search( input, m, amount );
-    const int proposed = propose ? std::stoi( m[1].str() ) : 0;
+    const auto proposed = priority_hint( input );
     const auto requested = input.empty() ? std::nullopt : requested_duty( who, input );
     bool first = true;
     while( true ) {
@@ -695,7 +994,7 @@ void edit_duties( npc &who, const std::string &line )
         } else if( menu.ret >= 2 && static_cast<size_t>( menu.ret - 2 ) < jobs.size() ) {
             const activity_id &job = jobs[menu.ret - 2];
             const int current = who.job.get_priority_of_job( job );
-            priority = menu.ret == focus && propose ? proposed : current;
+            priority = menu.ret == focus ? proposed.value_or( current ) : current;
             if( query_int( priority, true, _( "Priority for %1$s (currently %2$d)" ),
                            player_activity( job ).get_verb(), current ) ) {
                 who.job.set_task_priority( job, priority );
@@ -732,6 +1031,21 @@ outcome run( dialogue &d, const talk_topic &topic, const std::string &id, const 
     }
     npc &who = *d.actor( true )->get_npc();
     if( id == "work" ) {
+        // A camp order and this listener's activity can be unrelated.
+        if( allowed.count( "duties" ) ) {
+            if( const auto answer = camp_answer( who, line ) ) {
+                return { std::nullopt, *answer };
+            }
+            if( asks_priority( line ) ) {
+                if( const auto duty = requested_duty( who, plain_words( line ) ) ) {
+                    // Report what the player actually selected. A spoken number
+                    // or a dismissed picker is no evidence of a change.
+                    return { std::nullopt, string_format( _( "%1$s — priority %2$d. %3$s" ),
+                                                          player_activity( *duty ).get_verb().translated(),
+                                                          who.job.get_priority_of_job( *duty ), work_report( who, line ) ) };
+                }
+            }
+        }
         return { std::nullopt, work_report( who, line ) };
     }
     if( id == "nearby" || id == "own_pack" ) {
@@ -765,15 +1079,36 @@ outcome run( dialogue &d, const talk_topic &topic, const std::string &id, const 
         id == "stop" || id == "drop_unused" ||
         consequences.count( dialogue_consequence::hostile ) ||
         consequences.count( dialogue_consequence::helpless ) ) {
-        if( !review( string_format( _( "%1$s — %2$s? This may interrupt existing work." ),
-                                    who.get_name(), _( chosen.definition->label ) ) ) ) {
+        std::string label = string_format( _( "%1$s — %2$s? This may interrupt existing work." ),
+                                           who.get_name(), _( chosen.definition->label ) );
+        if( id == "stop" && who.assigned_camp && who.activity ) {
+            const int priority = who.job.get_priority_of_job( who.activity.id() );
+            if( priority > 0 ) {
+                label = string_format( _( "%1$s — stop current activity? This duty stays at priority %2$d "
+                                          "and may restart." ), who.get_name(), priority );
+            }
+        }
+        if( !review( label ) ) {
             return {};
         }
         if( !collect( d, topic ).count( id ) ) {
             return { std::nullopt, _( "That option changed. Ask again." ) };
         }
     }
+    const bool stopping = id == "stop" && who.activity;
+    const bool stayed_close = id == "rules" && who.rules.has_flag( ally_rule::follow_close );
     const talk_topic next = d.apply_response( talk_topic( chosen.source ), chosen.response, true );
+    if( id == "rules" && stayed_close != who.rules.has_flag( ally_rule::follow_close ) ) {
+        // The player can browse, undo a change or edit a different follower.
+        // Only a change to this speaker's effective instructions counts.
+        remember_event( who, stayed_close ?
+                        "The player changed how you follow them, from staying close to giving them more room." :
+                        "The player changed how you follow them, from giving them room to staying close." );
+    }
+    if( stopping && !who.activity && !who.has_destination_activity() ) {
+        // A spoken intention precedes review. Only the native interruption is a fact.
+        remember_event( who, "You stopped your activity at the player's request before finishing it." );
+    }
     if( ( id == "give_use" || id == "hold" ) && next.id == "TALK_FRIEND" ) {
         return { std::nullopt, std::exchange( d.reason, std::string() ) };
     }

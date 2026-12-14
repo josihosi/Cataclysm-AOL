@@ -9,8 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 TAGS = (
-    "npc_chat", "npc_chat_providers", "npc_chat_ui", "npc_chat_controls",
-    "npc_chat_consent", "npc_chat_objective", "npc_chat_stale_offer",
+    "npc_chat", "npc_chat_providers", "npc_chat_ui", "npc_chat_handoff",
+    "npc_chat_camp_inquiry", "npc_chat_controls", "npc_chat_consent", "npc_chat_objective", "npc_chat_stale_offer",
     "npc_chat_routes", "npc_chat_branches", "npc_chat_trials",
     "npc_chat_tense_ui", "npc_chat_promise_ui", "npc_chat_joint_ui", "npc_promises", "speech_memory",
 )

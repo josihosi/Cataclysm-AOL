@@ -21,6 +21,7 @@ struct item_sighting {
     int quantity;
     int dx;
     int dy;
+    bool worn = false;
 };
 // Read-only view. Offsets are relative to the listener, positive east and south.
 std::vector<item_sighting> item_sightings( npc &listener, bool own_pack );

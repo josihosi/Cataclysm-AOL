@@ -88,6 +88,10 @@ TEST_CASE( "recruitment proposals preserve native arguments and never roll on pr
             CHECK( proposed->chance == native.calc_chance( d ) );
             CHECK( proposed->modifier == modifier );
             CHECK( proposed->trial == native.name() );
+            if( key == "pressure" && modifier == 0 ) {
+                CHECK( proposed->label == "Pressure them to join you" );
+                CHECK( proposed->dangerous );
+            }
             CHECK_FALSE( proposed->consumed );
         }
     }
@@ -235,6 +239,7 @@ TEST_CASE( "same progress words bind to a different authored response after miss
     auto honest = trials::preview( d, topic, allowed, "claim|progress" );
     REQUIRE( honest );
     CHECK( honest->trial.empty() );
+    CHECK( honest->label == "Report that the job is unfinished" );
     CHECK_FALSE( trials::preview( d, topic, allowed, "claim|complete" ) );
     quest->fail();
     CHECK_FALSE( trials::commit( d, topic, *honest ) );
@@ -244,6 +249,7 @@ TEST_CASE( "same progress words bind to a different authored response after miss
     auto bluff = trials::preview( d, topic, failed, "claim|progress" );
     REQUIRE( bluff );
     CHECK( bluff->key == "conceal_failure" );
+    CHECK( bluff->label == "Conceal the failure" );
     CHECK( bluff->chance == 100 );
     CHECK_FALSE( bluff->trial.empty() );
     const auto next = trials::commit( d, topic, *bluff );
@@ -271,6 +277,7 @@ TEST_CASE( "local trial aliases cannot be resubmitted in a different topic", "[n
     talk_trial lie;
     lie.type = TALK_TRIAL_LIE;
     CHECK( trial->trial == lie.name() );
+    CHECK( trial->label == "Promise to return the equipment" );
     CHECK_FALSE( trials::preview( d, supplies, allowed, offer->suffix + "|+4" ) );
     const talk_topic lesson( "TALK_TRAIN_PERSUADE" );
     d.add_topic( lesson );
@@ -280,6 +287,7 @@ TEST_CASE( "local trial aliases cannot be resubmitted in a different topic", "[n
     auto appeal = trials::preview( d, lesson, trials::options( d, lesson ), "trial|A1" );
     REQUIRE( appeal );
     REQUIRE( appeal->chance == 0 );
+    CHECK( appeal->label == "Ask a friend for a lesson" );
     const auto next = trials::commit( d, lesson, *appeal );
     REQUIRE( next );
     CHECK( next->id == "TALK_DENY_PERSONAL" );
