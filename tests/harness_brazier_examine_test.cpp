@@ -6,9 +6,11 @@
 #include "avatar.h"
 #include "action.h"
 #include "cata_catch.h"
+#include "cata_scope_helpers.h"
 #include "cached_options.h"
 #include "coordinates.h"
 #include "game.h"
+#include "faction_ui.h"
 #include "iexamine.h"
 #include "imgui/imgui.h"
 #include "input_context.h"
@@ -19,6 +21,7 @@
 #include "map.h"
 #include "map_helpers.h"
 #include "map_helpers_tests.h"
+#include "npc.h"
 #include "player_activity.h"
 #include "player_helpers.h"
 #include "semantic_surface.h"
@@ -115,6 +118,65 @@ fireplace_menu_observation examine_brazier_menu( avatar &you, const tripoint_bub
 }
 
 } // namespace
+
+TEST_CASE( "faction manager semantic controls reject stale actors and return",
+           "[semantic_surface][harness][faction_manager]" )
+{
+    input_context unregistered( "faction-manager-unregistered" );
+    const auto missing = openclaw_harness_world_actions( unregistered );
+    CHECK( std::none_of( missing.begin(), missing.end(), []( const auto & action ) {
+        return action.first == "world.factions";
+    } ) );
+    const auto available = openclaw_harness_world_actions( get_default_mode_input_context() );
+    CHECK( std::count_if( available.begin(), available.end(), []( const auto & action ) {
+        return action.first == "world.factions" && action.second == "factions";
+    } ) == 1 );
+
+    clear_avatar();
+    clear_map();
+    clear_npcs();
+    npc &follower = spawn_npc( tripoint_bub_ms( 61, 60, 0 ).xy(), "thug" );
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 60, 60, 0 ), false );
+    g->add_npc_follower( follower.getID() );
+    on_out_of_scope cleanup( [&]() {
+        g->remove_npc_follower( follower.getID() );
+        clear_npcs();
+    } );
+    const std::string actor_id = std::to_string( follower.getID().get_value() );
+    scoped_imgui_context imgui;
+    semantic_surface_manager manager( "faction-manager-test" );
+    semantic_surface_manager_session session( manager );
+    std::vector<semantic_action_receipt> receipts;
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & descriptor ) {
+        if( descriptor.kind != "faction_manager" ) {
+            return;
+        }
+        CHECK( descriptor.payload.at( "native_owner" ) == "FACTION_MANAGER" );
+        const auto contact = std::find_if( descriptor.valid_actions.begin(), descriptor.valid_actions.end(),
+        [&]( const auto & action ) {
+            return action.id == "faction_manager.contact" && action.stable_id == actor_id;
+        } );
+        REQUIRE( contact != descriptor.valid_actions.end() );
+        CHECK( contact->enabled );
+        g->remove_npc_follower( follower.getID() );
+        REQUIRE( manager.submit_request( { manager.run_id(), descriptor.surface_id, "old-frame", "stale",
+                                           "faction_manager.contact", actor_id, {} } ) );
+        REQUIRE( manager.submit_request( { manager.run_id(), descriptor.surface_id, descriptor.frame_id,
+                                           "removed", "faction_manager.contact", actor_id, {} } ) );
+        REQUIRE( manager.submit_request( { manager.run_id(), descriptor.surface_id, descriptor.frame_id,
+                                           "close", "faction_manager.close", std::nullopt, {} } ) );
+    } );
+    manager.set_receipt_observer( [&]( const semantic_action_receipt & receipt ) {
+        receipts.push_back( receipt );
+    } );
+    faction_ui ui;
+    CHECK_FALSE( ui.execute() );
+    REQUIRE( receipts.size() == 3 );
+    CHECK( receipts[0].rejection_reason == "stale_frame" );
+    CHECK( receipts[1].rejection_reason == "stale_or_unavailable_follower" );
+    CHECK( receipts[2].accepted );
+    CHECK_FALSE( manager.top().has_value() );
+}
 
 TEST_CASE( "semantic World advertises native Examine registered in DEFAULTMODE",
            "[semantic_surface][harness][brazier]" )

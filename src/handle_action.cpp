@@ -2119,9 +2119,9 @@ static std::string harness_omt_preview_json( const harness_omt_preview &preview 
     out.start_object();
     out.member( "schema", "caol-omt-avatar-preview-v1" );
     out.member( "preview_request_id", preview.request_id );
-    out.member( "source_absolute_ms", std::vector<int>{ preview.source.x(), preview.source.y(), preview.source.z() } );
-    out.member( "target_absolute_omt", std::vector<int>{ preview.target.x(), preview.target.y(), preview.target.z() } );
-    out.member( "landing_absolute_ms", std::vector<int>{ preview.landing.x(), preview.landing.y(), preview.landing.z() } );
+    out.member( "source_absolute_ms", std::vector<int> { preview.source.x(), preview.source.y(), preview.source.z() } );
+    out.member( "target_absolute_omt", std::vector<int> { preview.target.x(), preview.target.y(), preview.target.z() } );
+    out.member( "landing_absolute_ms", std::vector<int> { preview.landing.x(), preview.landing.y(), preview.landing.z() } );
     out.member( "terrain", preview.terrain.empty() ? "unknown" : preview.terrain );
     out.member( "furniture", preview.furniture.empty() ? "unknown" : preview.furniture );
     out.member( "floor", preview.floor );
@@ -2153,6 +2153,7 @@ std::vector<std::pair<std::string, std::string>> openclaw_harness_world_actions(
         { "world.overmap", "map" },
         { "world.messages", "messages" },
         { "world.chat", "chat" },
+        { "world.factions", "factions" },
         { "world.fire", "fire" },
         { "world.reload", "reload_wielded" },
         { "world.toggle_safemode", "safemode" },
@@ -6082,6 +6083,8 @@ bool game::handle_action()
                         act = ACTION_MESSAGES;
                     } else if( request.action_id == "world.chat" ) {
                         act = ACTION_CHAT;
+                    } else if( request.action_id == "world.factions" ) {
+                        act = ACTION_FACTIONS;
                     } else if( request.action_id == "world.fire" ) {
                         act = ACTION_FIRE;
                     } else if( request.action_id == "world.reload" ) {
@@ -6124,6 +6127,7 @@ bool game::handle_action()
                                                             act == ACTION_INVENTORY || act == ACTION_MAP ||
                                                             act == ACTION_OPEN_MOVEMENT ||
                                                             act == ACTION_FIRE || act == ACTION_CHAT ||
+                                                            act == ACTION_FACTIONS ||
                                                             act == ACTION_PICKUP ||
                                                             act == ACTION_LOOK ||
                                                             semantic_npc_inspection_actor.has_value() ||

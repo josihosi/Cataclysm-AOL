@@ -40,6 +40,7 @@
 #include "overmapbuffer.h"
 #include "pimpl.h"
 #include "point.h"
+#include "semantic_surface.h"
 #include "skill.h"
 #include "stomach.h"
 #include "string_formatter.h"
@@ -193,9 +194,74 @@ bool faction_ui::execute()
     ctxt.register_action( "HELP_KEYBINDINGS" );
     ctxt.set_timeout( 16 );
 
+    // The manager's rows are identities, not list indices or translated names.
+    // The actual confirmation below remains the owner of the native dialogue.
+    std::string semantic_action;
+    std::optional<semantic_surface_scope> semantic_scope;
+    if( semantic_surface_manager *manager = active_semantic_surface_manager() ) {
+        std::vector<npc *> followers;
+        overmap_buffer.populate_followers_vec( followers );
+        std::set<std::string> advertised_followers;
+        std::vector<semantic_action_descriptor> actions = {
+            { "faction_manager.close", "", _( "Close" ), true }
+        };
+        for( npc *follower : followers ) {
+            if( follower == nullptr || follower->is_dead() ) {
+                continue;
+            }
+            const std::string id = std::to_string( follower->getID().get_value() );
+            const bool local = can_contact( get_avatar(), *follower );
+            const bool radio = can_radio_contact( get_avatar(), *follower ) == radio_contact_result::YES;
+            if( local || radio ) {
+                advertised_followers.insert( id );
+            }
+            actions.push_back( { "faction_manager.contact", id,
+                                 string_format( _( "Contact %s (%s)" ), follower->get_name(),
+                                                local ? _( "nearby" ) : radio ? _( "radio" ) : _( "unavailable" ) ),
+                                 local || radio } );
+        }
+        semantic_scope.emplace( *manager, "faction_manager", _( "Faction Manager" ),
+        std::map<std::string, std::string> { { "native_owner", "FACTION_MANAGER" } }, actions,
+        [ &, manager, advertised_followers]( const semantic_action_request & request ) {
+            if( request.action_id == "faction_manager.close" && !request.stable_id ) {
+                semantic_action = "QUIT";
+            } else if( request.action_id == "faction_manager.contact" && request.stable_id &&
+                       advertised_followers.count( *request.stable_id ) != 0 ) {
+                std::vector<npc *> current_followers;
+                overmap_buffer.populate_followers_vec( current_followers );
+                const auto found = std::find_if( current_followers.begin(), current_followers.end(),
+                [&]( const npc * candidate ) {
+                    return candidate != nullptr && !candidate->is_dead() &&
+                           std::to_string( candidate->getID().get_value() ) == *request.stable_id;
+                } );
+                if( found == current_followers.end() ||
+                    !( can_contact( get_avatar(), **found ) ||
+                       can_radio_contact( get_avatar(), **found ) == radio_contact_result::YES ) ) {
+                    return semantic_action_dispatch_result{ false, "stale_or_unavailable_follower", "" };
+                }
+                picked_follower = *found;
+                selected_tab = tab_mode::TAB_FOLLOWERS;
+                semantic_action = "CONFIRM";
+            } else {
+                return semantic_action_dispatch_result{ false, "unadvertised_action", "" };
+            }
+            manager->withhold_parent_authority_until_recreated( request.surface_id );
+            return semantic_action_dispatch_result{ true, "", "", false, false, "modal_dispatch_queued" };
+        } );
+    }
+
     while( true ) {
+        while( semantic_scope && semantic_action.empty() &&
+               active_semantic_surface_manager()->has_pending_request() ) {
+            semantic_scope->consume_request();
+        }
         ui_manager::redraw_invalidated();
-        last_action = ctxt.handle_input();
+        if( semantic_action.empty() ) {
+            last_action = ctxt.handle_input();
+        }
+        if( !semantic_action.empty() ) {
+            last_action = std::exchange( semantic_action, std::string() );
+        }
         if( last_action == "QUIT" || !get_is_open() ) {
             break;
         }
