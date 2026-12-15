@@ -3794,6 +3794,7 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
 
             if( draw_overlays && uistate.overmap_show_map_notes ) {
                 const std::string &note = g->overmap_data.markers.note_at( omp );
+                const ui::omap::point_markers::camp_pin *pin = g->overmap_data.markers.camp_pin_at( omp );
                 if( !note.empty() ) {
                     nc_color ter_color = c_black;
                     std::string ter_sym = " ";
@@ -3807,7 +3808,17 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
                 } else if( overmap_buffer.is_marked_dangerous( omp ) ) {
                     draw_from_id_string( "note_X_red", TILE_CATEGORY::OVERMAP_NOTE, "overmap_note",
                                          omp, 0, 0, lit_level::LIT, false );
-
+                } else if( pin ) {
+                    const std::string pin_id = std::string( "note_" ) + pin->symbol + "_cyan";
+                    draw_from_id_string( pin_id, TILE_CATEGORY::OVERMAP_NOTE, "overmap_note",
+                                         omp, 0, 0, lit_level::LIT, false );
+                }
+                if( pin ) {
+                    // Keep the personal note or danger glyph intact on shared tiles.
+                    const point pos = player_to_screen( omp.xy() );
+                    const SDL_Rect bar = { pos.x, pos.y, tile_width, std::max( 1, tile_height / 6 ) };
+                    geometry->rect( renderer, bar, color_as_sdl(
+                                        cata_cursesport::colorpairs[c_cyan.to_color_pair_index()].FG ) );
                 }
             }
         }
@@ -3967,20 +3978,7 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
         notes_window_text.emplace_back( c_yellow, _( "WEATHER MODE" ) );
     }
 
-    if( uistate.overmap_show_map_notes ) {
-        const std::string &note_text = g->overmap_data.markers.note_at( center_pos );
-        if( !note_text.empty() ) {
-            const std::tuple<char, nc_color, size_t> note_info = overmap_ui::get_note_display_info(
-                        note_text );
-            const size_t pos = std::get<2>( note_info );
-            if( pos != std::string::npos ) {
-                notes_window_text.emplace_back( std::get<1>( note_info ), note_text.substr( pos ) );
-            }
-            if( overmap_buffer.is_marked_dangerous( center_pos ) ) {
-                notes_window_text.emplace_back( c_red, _( "DANGEROUS AREA!" ) );
-            }
-        }
-    }
+    g->overmap_data.markers.append_note_text( center_pos, notes_window_text );
 
     const bool sees_center = has_debug_vision ||
                              overmap_buffer.seen_more_than( center_pos, om_vision_level::details );

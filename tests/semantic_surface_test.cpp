@@ -2486,6 +2486,17 @@ TEST_CASE( "native overmap editor owns catalog placement cancellation and receip
     on_out_of_scope restore_transport( [&]() {
         assign_test_environment( "OPENCLAW_HARNESS_SEMANTIC_REQUEST_PATH", old_request_path );
     } );
+#if defined(TILES)
+    // Reinitializing the whole SDL interface here clears the game options
+    // loaded from JSON before the next generated overmap scenario.
+    software_render_fixture renderer;
+    REQUIRE( renderer.available() );
+    renderer_recovery_test_support::setup_software_ui();
+    restore_on_out_of_scope restore_tiles( use_tiles );
+    restore_on_out_of_scope restore_overmap_tiles( use_tiles_overmap );
+    use_tiles = false;
+    use_tiles_overmap = false;
+#endif
     const bool owns_terminal = !catacurses::stdscr;
     if( owns_terminal ) {
         catacurses::init_interface();

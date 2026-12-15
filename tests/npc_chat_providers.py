@@ -24,6 +24,14 @@ def answer(provider, messages, model=None):
     payload = json.dumps(messages)
     if system.startswith("Use the recent radio exchange and the map"):
         return "NO_OFFER"
+    if player == "CHECK_CAMP_PINS":
+        # Echo every pin that reached the transport, independently of the prompt preview.
+        pins = re.findall(r'^Position "([^"]+)" = (\([^\n]+\))$', system, re.MULTILINE)
+        if "current bulletin board positions" in system:
+            return "Board " + (", ".join(f"{name} {tile}" for name, tile in pins) or "empty") + "."
+        if pins or "Board A " in payload or "Position A (" in payload:
+            raise ValueError("camp positions leaked to another call")
+        return "Personal channel."
     if "two-way radio" in system and player == "Good morning.":
         # Companion check-ins use the short radio prompt without an actor card.
         return provider + " heard you."

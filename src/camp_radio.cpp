@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <climits>
+#include <iterator>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 #include "avatar.h"
@@ -12,13 +15,16 @@
 #include "camp_board.h"
 #include "camp_board_model.h"
 #include "cata_utility.h"
+#include "catacharset.h"
 #include "game.h"
+#include "input_popup.h"
 #include "item.h"
 #include "item_location.h"
 #include "json.h"
 #include "npc.h"
 #include "output.h"
 #include "overmap.h"
+#include "overmap_ui.h"
 #include "overmapbuffer.h"
 #include "player_activity.h"
 #include "radio_contacts.h"
@@ -150,6 +156,196 @@ void offer_installation( const camp_board::access &entry )
     }
 }
 
+static bool known_destination( const basecamp &camp, const tripoint_abs_omt &where )
+{
+    const tripoint_abs_omt center = camp.camp_omt_pos();
+    return !where.is_invalid() && where.z() == center.z() &&
+           radio_contacts::in_range( center, where ) && camp_board::at_site( where ) != &camp &&
+           ( where == get_avatar().pos_abs_omt() || overmap_buffer.seen( where ) != om_vision_level::unseen );
+}
+
+static std::string position_name( const std::string &label, const tripoint_abs_omt &where )
+{
+    if( where.is_invalid() ) {
+        return string_format( _( "Position %s (unavailable)" ), label );
+    }
+    return string_format( _( "Position %1$s %2$s" ), label, where.to_string() );
+}
+
+static std::string clean_label( const std::string &text )
+{
+    std::istringstream input( text );
+    std::string result;
+    for( std::string word; input >> word; ) {
+        if( !result.empty() ) {
+            result += " ";
+        }
+        result += word;
+    }
+    return result;
+}
+
+static constexpr int max_label_width = 24;
+
+static bool valid_label( std::string_view name )
+{
+    const int width = utf8_width( name );
+    if( width < 1 || width > max_label_width || name.front() == '-' ) {
+        return false;
+    }
+    for( const unsigned char c : name ) {
+        if( c < 128 && !std::isalnum( c ) && c != ' ' && c != '-' ) {
+            return false;
+        }
+    }
+    // Keep multi-destination requests distinguishable from a single name.
+    for( const std::string &word : string_split( to_lower_case( name ), ' ' ) ) {
+        if( word == "and" || word == "or" || word == "here" || word == "position" ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void add_camp_pins( ui::omap::point_markers &markers, const basecamp &camp )
+{
+    for( const auto &[label, where] : camp.map_positions ) {
+        if( valid_label( label ) && known_destination( camp, where ) ) {
+            // Overmap note symbols are a single byte. Keep the full label on hover.
+            const char symbol = std::isalnum( static_cast<unsigned char>( label.front() ) ) ?
+                                std::toupper( static_cast<unsigned char>( label.front() ) ) : '*';
+            markers.add_camp_pin( where, symbol, string_format( _( "Camp %1$s · %2$s" ),
+                                  camp.camp_name(), position_name( label, where ) ) );
+        }
+    }
+}
+
+void add_map_pins( ui::omap::point_markers &markers )
+{
+    for( const tripoint_abs_omt &center : get_avatar().camps ) {
+        basecamp *camp = camp_board::at_center( center );
+        if( camp && owned( *camp ) ) {
+            add_camp_pins( markers, *camp );
+        }
+    }
+}
+
+static ui::omap::point_markers pins( const basecamp &camp )
+{
+    ui::omap::point_markers markers;
+    add_camp_pins( markers, camp );
+    return markers;
+}
+
+void manage_positions( const camp_board::access &entry )
+{
+    basecamp *camp = entry.resolve();
+    const auto at_board = [&]() {
+        return entry.board && !entry.radio && camp_board::examined_board( entry.center ) == entry.board &&
+               camp && entry.resolve() == camp && owned( *camp ) &&
+               !camp->accessed_by_radio() && camp_board::may_commit( camp );
+    };
+    while( at_board() ) {
+        // A map or text prompt can outlive the board selection. Do not retain
+        // iterators into the camp or overwrite a later edit on return.
+        const auto saved = camp->map_positions;
+        uilist list;
+        list.title = string_format( _( "Map positions · %s" ), camp->camp_name() );
+        list.addentry( 0, true, '+', _( "Add position" ) );
+        for( const auto &[name, point] : saved ) {
+            list.addentry( position_name( name, point ) );
+        }
+        list.query();
+        if( list.ret < 0 || static_cast<size_t>( list.ret ) > saved.size() || !at_board() ) {
+            return;
+        }
+        enum { add, move, rename, remove };
+        int action = add;
+        const auto previous = list.ret ? std::next( saved.begin(), list.ret - 1 ) : saved.end();
+        std::string label;
+        tripoint_abs_omt where = camp->camp_omt_pos();
+        if( previous != saved.end() ) {
+            label = previous->first;
+            where = previous->second;
+            uilist edit;
+            edit.title = position_name( label, where );
+            edit.addentry( move, true, 'm', _( "Move position" ) );
+            edit.addentry( rename, true, 'r', _( "Rename position" ) );
+            edit.addentry( remove, true, 'd', _( "Remove position" ) );
+            edit.query();
+            action = edit.ret;
+            if( action < move || action > remove || !at_board() ) {
+                continue;
+            }
+        }
+        if( action == add || action == move ) {
+            const tripoint_abs_omt origin = known_destination( *camp, where ) ? where : entry.center;
+            const std::string prompt = string_format(
+                                           _( "Choose a known tile outside camp on this level, within %d tiles of camp." ),
+                                           radio_contacts::radio_range_omt );
+            where = ui::omap::choose_point( prompt, origin, false, INT_MAX, pins( *camp ) );
+            if( where.is_invalid() || !at_board() ) {
+                continue;
+            }
+            if( !known_destination( *camp, where ) ) {
+                popup( "%s", _( "Pick a known place outside camp on this level, within radio range of camp." ) );
+                continue;
+            }
+        }
+        if( action == add || action == rename ) {
+            if( action == add ) {
+                for( char c = 'A'; c <= 'Z'; ++c ) {
+                    const std::string candidate( 1, c );
+                    if( !saved.count( candidate ) && !saved.count( to_lower_case( candidate ) ) ) {
+                        label = candidate;
+                        break;
+                    }
+                }
+            }
+            string_input_popup_imgui input( 40, label, _( "Position label" ) );
+            input.set_max_input_length( max_label_width );
+            input.set_description( string_format( _( "Name %s for this camp.  Try A, East Gate or Hill 2." ),
+                                                  where.to_string() ) );
+            label = clean_label( input.query() );
+            if( input.cancelled() ) {
+                continue;
+            }
+            if( !valid_label( label ) ) {
+                popup( "%s",
+                       _( "Use a short name with letters, numbers, spaces or hyphens.  Avoid the words \"and\", \"or\", \"here\" and \"position\"." ) );
+                continue;
+            }
+        } else if( action == remove && !query_yn( _( "Remove %s from this camp's map?" ),
+                   position_name( label, where ) ) ) {
+            continue;
+        }
+        if( !at_board() || camp->map_positions != saved ) {
+            return;
+        }
+        if( action != remove ) {
+            if( !known_destination( *camp, where ) ) {
+                popup( "%s", _( "That position is no longer available.  Move it or pick another place." ) );
+                continue;
+            }
+            const auto used = std::find_if( saved.begin(), saved.end(), [&]( const auto & other ) {
+                return ( previous == saved.end() || previous->first != other.first ) &&
+                       ( to_lower_case( other.first ) == to_lower_case( label ) || other.second == where );
+            } );
+            if( used != saved.end() ) {
+                popup( "%s", string_format( _( "That label or location is already in use at %s." ),
+                                            position_name( used->first, used->second ) ) );
+                continue;
+            }
+        }
+        if( previous != saved.end() ) {
+            camp->map_positions.erase( previous->first );
+        }
+        if( action != remove ) {
+            camp->map_positions.emplace( label, where );
+        }
+    }
+}
+
 void record( basecamp &camp, const std::string &text )
 {
     camp.watch_log.insert( camp.watch_log.begin(), to_string( calendar::turn ) + "  " + text );
@@ -171,7 +367,13 @@ static std::string squad_status( const basecamp &camp )
             names.push_back( camp_board::worker_name( *person, people ) );
         }
     }
-    const std::string where = team.destination.to_string();
+    // The squad follows the confirmed tile even if its label changes later.
+    const auto marker = std::find_if( camp.map_positions.begin(), camp.map_positions.end(),
+    [&]( const auto & entry ) {
+        return entry.second == team.destination;
+    } );
+    const std::string where = marker == camp.map_positions.end() ? team.destination.to_string() :
+                              position_name( marker->first, team.destination );
     const std::string who = enumerate_as_string( names );
     if( team.returning ) {
         return team.waiting ? string_format( _( "%1$s heading home from %2$s." ), who, where ) :
@@ -191,7 +393,8 @@ void add_board_rows( camp_board::content &view, basecamp &camp )
     if( !owned( camp ) ) {
         return;
     }
-    if( camp.installed_radio || ( !view.radio && examined_board( camp.camp_omt_pos() ) ) ) {
+    const bool at_board = !view.radio && examined_board( camp.camp_omt_pos() );
+    if( camp.installed_radio || at_board ) {
         row station;
         station.key = "camp_radio";
         station.group = _( "Camp" );
@@ -211,6 +414,20 @@ void add_board_rows( camp_board::content &view, basecamp &camp )
                 _( "Donate one charged two-way radio.  The camp keeps it powered permanently.  Keep a second radio tuned to this camp to hear warnings and call for a squad." );
         }
         view.page( tab::administration ).push_back( std::move( station ) );
+    }
+    if( at_board ) {
+        row positions;
+        positions.run = command::map_positions;
+        positions.key = "map_positions";
+        positions.group = _( "Camp" );
+        positions.label = _( "Map positions" );
+        positions.status = string_format( _( "%d saved" ), camp.map_positions.size() );
+        positions.detail =
+            _( "Add a position on the map or select one to move, rename or remove.  On this camp's radio, say \"send two to Position A\" or ask for \"positions\"." );
+        for( const auto &[label, where] : camp.map_positions ) {
+            positions.detail += "\n" + position_name( label, where );
+        }
+        view.page( tab::administration ).push_back( std::move( positions ) );
     }
     if( !camp.watch_log.empty() || camp.radio_squad ) {
         row log;
@@ -341,6 +558,53 @@ call::call( const contact &station ) : station( station )
 {
 }
 
+static auto find_position( const basecamp &camp, std::string_view name )
+{
+    const auto &positions = camp.map_positions;
+    auto match = positions.end();
+    const std::string key = to_lower_case( name );
+    for( auto it = positions.begin(); it != positions.end(); ++it ) {
+        if( to_lower_case( clean_label( it->first ) ) == key ) {
+            if( match != positions.end() ) {
+                return positions.end();
+            }
+            match = it;
+        }
+    }
+    return match;
+}
+
+std::string call::position_context( const npc &speaker ) const
+{
+    const basecamp *camp = camp_board::at_center( station.center );
+    if( !camp || station.resolve() != &speaker ) {
+        return {};
+    }
+    // Take a fresh snapshot on the game thread. A station is identified by its
+    // installation and operator, never by a nearby camp or a personal note.
+    std::string result;
+    for( const auto &[label, where] : camp->map_positions ) {
+        if( valid_label( label ) && known_destination( *camp, where ) &&
+            find_position( *camp, label ) != camp->map_positions.end() ) {
+            result += "\nPosition \"" + label + "\" = " + where.to_string();
+        }
+    }
+    return result.empty() ? "\nNone." : result;
+}
+
+static std::string position_list( const basecamp &camp )
+{
+    std::vector<std::string> places;
+    places.reserve( camp.map_positions.size() );
+    for( const auto &[label, where] : camp.map_positions ) {
+        places.push_back( position_name( label, where ) );
+    }
+    if( places.empty() ) {
+        return _( "No positions saved.  Add one at the bulletin board.  You can pick a destination on the map for this trip." );
+    }
+    return string_format( _( "%1$s has %2$s." ), camp.camp_name(), enumerate_as_string( places ) );
+}
+
 std::string call::greeting() const
 {
     const basecamp *camp = camp_board::at_center( station.center );
@@ -348,15 +612,23 @@ std::string call::greeting() const
         return _( "No reply." );
     }
     const std::string report = camp->watch_log.empty() ? "" : "\n" + camp->watch_log.front();
-    return camp->radio_squad ? squad_status( *camp ) + report :
-           std::string(
-               _( "We're listening.  Need a squad?  Mark a destination on the map or say \"send two here\"." ) ) +
+    if( camp->radio_squad ) {
+        return squad_status( *camp ) + report;
+    }
+    if( !camp->map_positions.empty() ) {
+        return string_format(
+                   _( "Need a squad?  Say \"send two to Position %s\", ask for \"positions\", or pick a destination on the map." ),
+                   camp->map_positions.begin()->first ) + report;
+    }
+    return std::string(
+               _( "We're listening.  Need a squad?  Pick a destination on the map or say \"send two here\"." ) ) +
            report;
 }
 
 void call::reset()
 {
     destination.reset();
+    position_label.clear();
     count.reset();
     volunteers.clear();
     review.clear();
@@ -382,12 +654,19 @@ std::string call::prepare()
         reset();
         return squad_status( *camp );
     }
-    if( destination && ( destination->is_invalid() || destination->z() != station.center.z() ||
-                         !radio_contacts::in_range( station.center, *destination ) ||
-                         camp_board::at_site( *destination ) == camp ||
-                         ( *destination != get_avatar().pos_abs_omt() &&
-                           overmap_buffer.seen( *destination ) == om_vision_level::unseen ) ) ) {
+    // The spoken name and the reviewed tile must still agree, including
+    // after answering a count prompt or returning from the final dialog.
+    if( !position_label.empty() ) {
+        const auto current = find_position( *camp, position_label );
+        if( current == camp->map_positions.end() || current->first != position_label ||
+            current->second != destination ) {
+            reset();
+            return _( "That position changed.  Tell me where to send them again." );
+        }
+    }
+    if( destination && !known_destination( *camp, *destination ) ) {
         destination.reset();
+        position_label.clear();
         return _( "Pick a known place outside camp on this level, within radio range of camp." );
     }
     const comp_list people = camp_board::posted_at( station.center );
@@ -425,16 +704,23 @@ std::string call::prepare()
                               available );
     }
     if( !destination ) {
-        return count ? _( "Where to?  Mark the map or say \"here\"." ) :
-               _( "Where to, and how many people?  Mark the map or say \"here\", then give a number." );
+        if( !camp->map_positions.empty() ) {
+            return count ? _( "Where to?  Say \"Position\" and its name, pick a tile or say \"here\"." ) :
+                   _( "Where to, and how many people?  Say \"Position\" and its name, pick a tile or say \"here\"." );
+        }
+        return count ? _( "Where to?  Pick a tile on the map or say \"here\"." ) :
+               _( "Where to, and how many people?  Pick a tile on the map or say \"here\", then give a number." );
     }
+    const std::string place = position_label.empty() ? destination->to_string() :
+                              position_name( position_label, *destination );
     if( !count ) {
         return string_format( _( "How many people should I send to %1$s?  I can spare up to %2$d." ),
-                              destination->to_string(), available );
+                              place, available );
     }
     crew.resize( *count );
     if( !radio_meeting::route_squad( crew, *destination, station.center, false ) ) {
         destination.reset();
+        position_label.clear();
         return _( "We can't confirm a safe route there and back.  Pick another place." );
     }
     std::vector<std::string> names;
@@ -444,8 +730,18 @@ std::string call::prepare()
     }
     review = string_format(
                  _( "Send %1$s from %2$s to %3$s?  They'll stand watch for two hours there, then come home." ),
-                 enumerate_as_string( names ), camp->camp_name(), destination->to_string() );
+                 enumerate_as_string( names ), camp->camp_name(), place );
     return review + "  " + _( "Confirm dispatch or say \"cancel\"." );
+}
+
+tripoint_abs_omt call::choose_destination() const
+{
+    const basecamp *camp = camp_board::at_center( station.center );
+    if( !camp || !station.resolve() ) {
+        return tripoint_abs_omt::invalid;
+    }
+    return ui::omap::choose_point( _( "Where should the squad go?" ), get_avatar().pos_abs_omt(),
+                                   false, INT_MAX, pins( *camp ) );
 }
 
 std::string call::select( const tripoint_abs_omt &where )
@@ -454,6 +750,7 @@ std::string call::select( const tripoint_abs_omt &where )
         reset();
         return _( "Canceled.  Nobody is leaving." );
     }
+    position_label.clear();
     destination = where;
     return prepare();
 }
@@ -462,16 +759,23 @@ std::optional<std::string> call::respond( const std::string &line )
 {
     // Natural language can only draft a plan. The native map and review
     // controls resolve ambiguous places and authorize the exact party.
-    std::string words = line;
+    const std::string lower = to_lower_case( line );
+    std::string words = lower;
     for( char &ch : words ) {
         const unsigned char byte = static_cast<unsigned char>( ch );
-        ch = std::ispunct( byte ) && ch != '-' && ch != '\'' ? ' ' :
-             static_cast<char>( std::tolower( byte ) );
+        if( std::ispunct( byte ) && ch != '-' && ch != '\'' ) {
+            ch = ' ';
+        }
     }
     std::istringstream input( words );
     bool send = false;
     bool here = false;
     bool status = false;
+    bool list_positions = false;
+    bool other_place = false;
+    bool alternatives = false;
+    bool go = false;
+    std::optional<std::string> requested;
     std::optional<int> size;
     const std::vector<std::string> numbers = { "zero", "one", "two", "three", "four", "five",
                                                "six", "seven", "eight", "nine", "ten"
@@ -484,6 +788,24 @@ std::optional<std::string> call::respond( const std::string &line )
             return _( "Standing down.  No new orders." );
         }
         send |= word == "squad" || word == "send" || word == "dispatch" || word == "reinforcements";
+        go |= word == "go";
+        list_positions |= word == "positions";
+        alternatives |= word == "or" || word == "and";
+        other_place |= previous == "to" && word != "here" && word != "me" &&
+                       word != "my" && word != "position";
+        if( word == "position" ) {
+            // Read the original suffix, including internal punctuation. "Hill 2"
+            // is one label, and "A/B" must never turn into a match for "A B".
+            std::string label = input.eof() ? "" :
+                                clean_label( lower.substr( static_cast<size_t>( input.tellg() ) ) );
+            const size_t end = label.find_last_not_of( ".?!, " );
+            label.resize( end == std::string::npos ? 0 : end + 1 );
+            if( previous != "my" || !label.empty() ) {
+                other_place |= previous == "my";
+                requested = label;
+                break;
+            }
+        }
         here |= word == "here" || ( previous == "to" && word == "me" ) ||
                 ( previous == "my" && ( word == "position" || word == "location" ) );
         status |= word == "status" || word == "report";
@@ -500,19 +822,40 @@ std::optional<std::string> call::respond( const std::string &line )
         reset();
         return _( "Radio contact lost." );
     }
-    if( status ) {
+    if( list_positions || status ) {
         reset();
         const basecamp &camp = *camp_board::at_center( station.center );
+        if( list_positions ) {
+            return position_list( camp );
+        }
         return squad_status( camp ) + ( camp.watch_log.empty() ? "" : "\n" + camp.watch_log.front() );
     }
-    if( !send && ( !asking || ( !here && !size ) ) ) {
+    if( !requested && !send && ( !asking || ( !here && !size ) ) ) {
         reset();
         return std::nullopt;
     }
-    if( send && !review.empty() ) {
+    // A new order must not inherit a headcount from a rejected position.
+    // A bare "Position A" can still answer "Where to?" after "send two".
+    if( ( ( send || go ) && requested ) || ( !review.empty() && ( send || requested ) ) ||
+        ( !position_label.empty() && other_place ) ) {
         reset();
     }
-    if( here ) {
+    if( requested ) {
+        const basecamp &camp = *camp_board::at_center( station.center );
+        const auto match = find_position( camp, *requested );
+        if( here || alternatives || other_place || !valid_label( *requested ) ||
+            match == camp.map_positions.end() ) {
+            reset();
+            asking = true;
+            count = size;
+            return string_format(
+                       _( "Which position?  Say \"Position\" and one exact name.  %s" ),
+                       position_list( camp ) );
+        }
+        position_label = match->first;
+        destination = match->second;
+    } else if( here ) {
+        position_label.clear();
         destination = get_avatar().pos_abs_omt();
     }
     if( size ) {

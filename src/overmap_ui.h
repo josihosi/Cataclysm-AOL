@@ -98,17 +98,26 @@ tripoint_abs_omt choose_point( const std::string &message = "", bool show_debug_
 tripoint_abs_omt choose_point( const std::string &message, int z, bool show_debug_info = false,
                                const int distance = INT_MAX );
 
-// Routes and range rings belong to a single picker. Drawing them must not add
-// notes to the world, reveal new terrain, or erase an identical player note.
+// Drawing a route, range ring or camp pin must not add notes to the world,
+// reveal terrain or erase a player note. Several camps can mark the same tile.
 class point_markers
 {
     public:
+        struct camp_pin {
+            char symbol = '*';
+            std::vector<std::string> captions;
+        };
         void add_range( const tripoint_abs_omt &origin, int range,
                         const std::string &message = "Y;X: MAX RANGE" );
         void add_path( const std::vector<tripoint_abs_omt> &points );
+        void add_camp_pin( const tripoint_abs_omt &where, char symbol, const std::string &caption );
+        const camp_pin *camp_pin_at( const tripoint_abs_omt &where ) const;
         const std::string &note_at( const tripoint_abs_omt &where ) const;
+        void append_note_text( const tripoint_abs_omt &where,
+                               std::vector<std::pair<nc_color, std::string>> &lines ) const;
     private:
         std::map<tripoint_abs_omt, std::string> marks;
+        std::map<tripoint_abs_omt, camp_pin> camp_pins;
 };
 
 /**

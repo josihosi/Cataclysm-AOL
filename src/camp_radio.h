@@ -19,6 +19,11 @@ class item;
 class item_location;
 class npc;
 
+namespace ui::omap
+{
+class point_markers;
+} // namespace ui::omap
+
 namespace camp_board
 {
 struct access;
@@ -44,6 +49,8 @@ int channel( const item &radio );
 bool tune( item_location radio, int frequency );
 bool install( const camp_board::access &entry, item_location radio, int frequency );
 void offer_installation( const camp_board::access &entry );
+void manage_positions( const camp_board::access &entry );
+void add_map_pins( ui::omap::point_markers &markers );
 void add_board_rows( camp_board::content &view, basecamp &camp );
 void record( basecamp &camp, const std::string &text );
 bool audible( basecamp &camp );
@@ -65,13 +72,16 @@ class call
     public:
         explicit call( const contact &station );
         std::string greeting() const;
+        std::string position_context( const npc &speaker ) const;
         std::optional<std::string> respond( const std::string &line );
+        tripoint_abs_omt choose_destination() const;
         std::string select( const tripoint_abs_omt &where );
         const std::string &proposal() const;
         std::string confirm( bool accepted );
     private:
         contact station;
         std::optional<tripoint_abs_omt> destination;
+        std::string position_label;
         std::optional<int> count;
         std::vector<character_id> volunteers;
         std::string review;

@@ -15,6 +15,7 @@
 #include "activity_actor_definitions.h"
 #include "activity_handlers.h"
 #include "avatar.h"
+#include "avatar_action.h"
 #include "basecamp.h"
 #include "cached_options.h"
 #include "calendar.h"
@@ -27,6 +28,7 @@
 #include "cata_scope_helpers.h"
 #if defined(TILES)
 #include "cata_tiles.h"
+#include "color.h"
 #endif
 #include "cata_variant.h"
 #include "character_id.h"
@@ -35,6 +37,7 @@
 #include "coordinate_conversions.h"
 #include "craft_command.h"
 #include "craft_reservation.h"
+#include "dialogue.h"
 #include "do_turn.h"
 #include "enums.h"
 #include "faction.h"
@@ -54,6 +57,7 @@
 #include "itype.h"
 #include "json.h"
 #include "json_loader.h"
+#include "llm_prompt_sections.h"
 #include "map.h"
 #include "map_helpers.h"
 #include "map_helpers_tests.h"
@@ -65,6 +69,7 @@
 #include "mission_companion.h"
 #include "monster.h"
 #include "npc.h"
+#include "npc_chat.h"
 #include "npc_inspection.h"
 #include "npctalk.h"
 #include "options_helpers.h"
@@ -72,19 +77,24 @@
 #include "overmap.h"
 #include "overmap_ui.h"
 #include "overmapbuffer.h"
+#include "path_info.h"
 #include "player_activity.h"
 #include "player_helpers.h"
 #include "pocket_type.h"
 #include "radio_contacts.h"
+#include "radio_dialogue.h"
+#include "radio_memory.h"
 #include "recipe.h"
 #include "requirements.h"
 #include "rng.h"
 #include "sdl_renderer_recovery.h"
 #include "semantic_surface.h"
 #include "submap.h"
+#include "talker.h"
 #include "temp_crafting_inventory.h"
 #include "type_id.h"
 #include "ui_manager.h"
+#include "uistate.h"
 #include "units.h"
 #include "veh_type.h"
 #include "vehicle.h"
@@ -414,6 +424,205 @@ TEST_CASE( "a camp installation keeps one actual set through a save", "[camp_boa
     wrong.confirm( true );
     CHECK_FALSE( home.radio_squad );
     CHECK_FALSE( second->radio_squad );
+
+    // Both operators can use the same short call sign. A name from the
+    // other board must never become an implied fallback on this channel.
+    test.post( point::west ).set_attitude( NPCATT_NULL );
+    npc &helper = test.post( offset + point::east );
+    helper.set_attitude( NPCATT_NULL );
+    home.remove_assignee( helper.getID() );
+    second->add_assignee( helper.getID() );
+    const tripoint_abs_omt local_a = test.pos + point( 0, 2 );
+    const tripoint_abs_omt remote_a = other + point( 0, 2 );
+    std::map<tripoint_abs_omt, om_vision_level> vision;
+    on_out_of_scope restore_vision( [&]() {
+        for( const auto &[where, level] : vision ) {
+            const overmap_with_local_coords om = overmap_buffer.get_om_global( where );
+            om.om->set_seen( om.local, level, true );
+        }
+    } );
+    for( const auto &where : {
+             local_a, remote_a
+         } ) {
+        vision.emplace( where, overmap_buffer.seen( where ) );
+        overmap_buffer.set_seen( where, om_vision_level::full );
+    }
+    home.map_positions.emplace( "A", local_a );
+    second->map_positions.emplace( "A", remote_a );
+    second->map_positions.emplace( "B", local_a );
+    camp_radio::call there( outpost );
+    CHECK( there.position_context( at_home ).empty() );
+    CHECK( there.position_context( away ) == "\nPosition \"A\" = " + remote_a.to_string() +
+           "\nPosition \"B\" = " + local_a.to_string() );
+    ui::omap::point_markers map;
+    camp_radio::add_map_pins( map );
+    REQUIRE( map.camp_pin_at( local_a ) );
+    CHECK( map.camp_pin_at( local_a )->symbol == '*' );
+    CHECK( map.camp_pin_at( local_a )->captions.size() == 2 );
+    REQUIRE( map.camp_pin_at( remote_a ) );
+    CHECK( map.camp_pin_at( remote_a )->symbol == 'A' );
+    CHECK( there.respond( "go to position a" )->find( remote_a.to_string() ) != std::string::npos );
+    REQUIRE( camp_radio::tune( receiver, 3 ) );
+    CHECK( there.position_context( away ).empty() );
+    camp_radio::call here( origin );
+    CHECK( here.respond( "go to position a" )->find( local_a.to_string() ) != std::string::npos );
+    CHECK( here.respond( "send one to position B" )->find( "Which position" ) != std::string::npos );
+    CHECK( here.proposal().empty() );
+    CHECK( there.respond( "one" )->find( "lost" ) != std::string::npos );
+    CHECK_FALSE( home.radio_squad );
+    CHECK_FALSE( second->radio_squad );
+}
+
+TEST_CASE( "camp position names are local, exact and rechecked with the route",
+           "[camp_positions][camp_board][camp_radio]" )
+{
+    settlement test;
+    basecamp &camp = test.camp();
+    const std::string legacy = saved( camp );
+    CHECK( legacy.find( "map_positions" ) == std::string::npos );
+    REQUIRE( camp_radio::install( test.entry(), charged_handset(), 17 ) );
+    REQUIRE( camp_radio::tune( charged_handset(), 17 ) );
+    for( const point &delta : {
+             point::north, point::east, point::north_east
+         } ) {
+        test.post( delta ).set_attitude( NPCATT_NULL );
+    }
+    const auto stations = camp_radio::stations();
+    REQUIRE( stations.size() == 1 );
+    camp_radio::call voice( stations.front() );
+    const npc *speaker = stations.front().resolve();
+    REQUIRE( speaker );
+    const tripoint_abs_omt a = test.pos + point( 2, 0 );
+    const tripoint_abs_omt gate = test.pos + point( 0, 2 );
+    const oter_id terrain_a = overmap_buffer.ter( a );
+    const oter_id terrain_gate = overmap_buffer.ter( gate );
+    const om_vision_level vision_a = overmap_buffer.seen( a );
+    const om_vision_level vision_gate = overmap_buffer.seen( gate );
+    const auto visibility = []( const tripoint_abs_omt & where, om_vision_level level ) {
+        const overmap_with_local_coords om = overmap_buffer.get_om_global( where );
+        om.om->set_seen( om.local, level, true );
+    };
+    on_out_of_scope restore( [&]() {
+        overmap_buffer.ter_set( a, terrain_a );
+        overmap_buffer.ter_set( gate, terrain_gate );
+        visibility( a, vision_a );
+        visibility( gate, vision_gate );
+    } );
+    for( const auto &where : {
+             a, gate
+         } ) {
+        overmap_buffer.ter_set( where, oter_id( "field" ) );
+        visibility( where, om_vision_level::full );
+    }
+    CHECK( voice.respond( "send two people to Position A" )->find( "No positions" ) !=
+           std::string::npos );
+    CHECK( voice.proposal().empty() );
+    voice.confirm( true );
+    REQUIRE_FALSE( camp.radio_squad );
+    camp.map_positions.emplace( "A", a );
+    camp.map_positions.emplace( "Hill 2", gate );
+    const std::string before = saved( camp );
+    basecamp copy;
+    copy.deserialize( json_loader::from_string( before ).get_object() );
+    CHECK( copy.map_positions == camp.map_positions );
+    copy.deserialize( json_loader::from_string( legacy ).get_object() );
+    CHECK( copy.map_positions.empty() );
+    CHECK( voice.respond( "positions" )->find( "Hill 2 " + gate.to_string() ) != std::string::npos );
+    CHECK( voice.respond( "send two to Position B" )->find( "Which position" ) != std::string::npos );
+    CHECK( voice.respond( "send a squad to position HILL 2" )->find( "How many" ) !=
+           std::string::npos );
+    CHECK( voice.proposal().empty() );
+    voice.respond( "two" );
+    CHECK( voice.proposal().find( "Position Hill 2 " + gate.to_string() ) != std::string::npos );
+    voice.confirm( false );
+    CHECK( voice.respond( "go to Position Hill 2" )->find( "How many" ) != std::string::npos );
+    camp.map_positions.erase( "Hill 2" );
+    CHECK( voice.respond( "2" )->find( "changed" ) != std::string::npos );
+    CHECK( voice.proposal().empty() );
+    camp.map_positions.emplace( "Hill 2", gate );
+    CHECK( voice.respond( "send two people" )->find( "Where" ) != std::string::npos );
+    voice.respond( "position a." );
+    CHECK( voice.proposal().find( "Position A " + a.to_string() ) != std::string::npos );
+    CHECK( saved( camp ) == before );
+    CHECK( voice.respond( "go to position A" )->find( "How many" ) != std::string::npos );
+    CHECK( voice.respond( "send two to the clinic" )->find( "Where" ) != std::string::npos );
+    CHECK( voice.proposal().empty() );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    for( const std::string request : {
+             "send one to Position", "send two to position AB",
+             "send two to Position A or Position Hill 2", "send two here or to Position A",
+             "send two to Position A and Hill 2", "send one to Position Hill",
+             "send two to Position Hill/2", "send two to Position A\nor Hill 2",
+             "send one to the clinic or Position A", "send one to my Position A"
+         } ) {
+        CAPTURE( request );
+        CHECK( voice.respond( request )->find( "Which position" ) != std::string::npos );
+        CHECK( voice.proposal().empty() );
+        voice.confirm( true );
+        CHECK_FALSE( camp.radio_squad );
+    }
+    // The usual directions still work even with a named destination on file.
+    get_avatar().setpos( project_to<coords::ms>( gate ) + point( 12, 12 ), false );
+    voice.respond( "send one to my position." );
+    CHECK( voice.proposal().find( gate.to_string() ) != std::string::npos );
+    CHECK( voice.proposal().find( "Hill 2" ) == std::string::npos );
+    voice.confirm( false );
+    get_avatar().setpos( get_map(), test.mid );
+    camp.map_positions.emplace( "a", gate );
+    CHECK( voice.position_context( *speaker ) == "\nPosition \"Hill 2\" = " + gate.to_string() );
+    CHECK( voice.respond( "send one to Position A" )->find( "Which position" ) != std::string::npos );
+    CHECK( voice.proposal().empty() );
+    camp.map_positions.erase( "a" );
+    voice.respond( "send three to Position A" );
+    CHECK( voice.proposal().empty() );
+    voice.respond( "two" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    camp.map_positions.erase( "A" );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    CHECK( voice.proposal().empty() );
+    camp.map_positions.emplace( "A", a );
+    voice.respond( "send two to Position A" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    camp.map_positions.at( "A" ) = gate;
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    camp.map_positions.at( "A" ) = a;
+    voice.respond( "send one to position a" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    visibility( a, om_vision_level::unseen );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    for( const auto &bad : {
+             a, test.pos, a + tripoint_rel_omt( 0, 0, 1 ),
+             a + point( 41, 0 ), tripoint_abs_omt::invalid
+         } ) {
+        CAPTURE( bad );
+        camp.map_positions.at( "A" ) = bad;
+        CHECK( voice.position_context( *speaker ) == "\nPosition \"Hill 2\" = " + gate.to_string() );
+        voice.respond( "send one to position A" );
+        CHECK( voice.proposal().empty() );
+        voice.confirm( true );
+        CHECK_FALSE( camp.radio_squad );
+    }
+    camp.map_positions.at( "A" ) = a;
+    visibility( a, om_vision_level::full );
+    voice.respond( "send one to position A" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    overmap_buffer.ter_set( a, oter_id( "river_center" ) );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    CHECK( voice.respond( "send two to Position A" )->find( "route" ) != std::string::npos );
+    CHECK( voice.proposal().empty() );
+    voice.select( gate );
+    CHECK( voice.proposal().find( gate.to_string() ) != std::string::npos );
+    CHECK( voice.proposal().find( "Position A" ) == std::string::npos );
+    voice.confirm( false );
+    CHECK( saved( camp ) == before );
+    for( const character_id id : test.staff ) {
+        CHECK_FALSE( g->find_npc( id )->is_travelling() );
+    }
 }
 
 TEST_CASE( "radio orders must keep a guard and match the actual assignment at confirmation",
@@ -723,6 +932,8 @@ TEST_CASE( "camp_board_keeps_the_seven_sections_and_all_existing_actions", "[cam
     const camp_board::content local = camp_board::read( camp );
     camp.set_by_radio( true );
     const camp_board::content remote = camp_board::read( camp );
+    CHECK_FALSE( local.find( tab::administration, "map_positions" ) );
+    CHECK_FALSE( remote.find( tab::administration, "map_positions" ) );
     size_t local_count = 0;
     for( mission_kind kind : covered ) {
         if( camp_board::local_only( kind ) ) {
@@ -4633,6 +4844,537 @@ void choose_camp_action( semantic_surface_manager &manager, const semantic_surfa
 }
 } // namespace
 
+static void reload_position_world()
+{
+    const std::string world_name = world_generator->active_world->world_name;
+    REQUIRE( g->save() );
+    REQUIRE( turn_handler::cleanup_at_end() );
+    world_generator->set_active_world( nullptr );
+    REQUIRE( g->load( world_name ) );
+}
+
+// Draw a real tiles overmap frame from the same open map as the text renderer.
+// The software fixture uses a one-pixel atlas, scaled to 16-pixel squares here.
+static void check_tiled_camp_pin( const tripoint_abs_omt &a )
+{
+    using renderer = renderer_recovery_test_support;
+    const auto ts = renderer::install_synthetic_bundle_with_highlight(
+                        "camp_pin", "color_pixel_darken", 1, 1 );
+    REQUIRE( ts );
+    const auto tiles = renderer::make_test_tiles( ts );
+    tiles->set_draw_scale( 16 * 16 );
+    restore_on_out_of_scope<int> width( OVERMAP_WINDOW_TERM_WIDTH );
+    restore_on_out_of_scope<int> height( OVERMAP_WINDOW_TERM_HEIGHT );
+    OVERMAP_WINDOW_TERM_WIDTH = 96;
+    OVERMAP_WINDOW_TERM_HEIGHT = 20;
+    tiles->draw_om( point::zero, a, true );
+    const point p = tiles->player_to_screen( a.xy() );
+    const auto stripe = renderer::read_display_pixels( { p.x, p.y, tiles->get_tile_width(), 1 } );
+    const auto cyan = []( uint32_t pixel ) {
+        return ( ( pixel >> 8 ) & 255 ) > ( ( pixel >> 16 ) & 255 ) &&
+               ( pixel & 255 ) > ( ( pixel >> 16 ) & 255 );
+    };
+    CHECK( std::all_of( stripe.begin(), stripe.end(), cyan ) );
+    // The panel beside the cursor contains the note, danger warning and camp caption.
+    const auto panel = renderer::read_display_pixels( { p.x + tiles->get_tile_width(), p.y, 350, 80 } );
+    CHECK( std::any_of( panel.begin(), panel.end(), cyan ) );
+    CHECK( std::any_of( panel.begin(), panel.end(), []( uint32_t pixel ) {
+        return ( ( pixel >> 16 ) & 255 ) > ( ( pixel >> 8 ) & 255 );
+    } ) );
+}
+
+TEST_CASE( "regular overmap edits a dangerous personal note without touching the camp pin",
+           "[.][camp_positions_map_ui][isolated_process]" )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    settlement test;
+    const tripoint_abs_omt a = test.pos + point( 2, 0 );
+    overmap_buffer.set_seen( a, om_vision_level::full );
+    test.camp().map_positions.emplace( "A", a );
+    const std::string personal = "Y;N: Old trail";
+    const std::string edited = "C;N: New trail";
+    struct step {
+        std::string action;
+        std::string value;
+        int radius = -1;
+    };
+    const auto play = [&]( const std::vector<step> &script ) {
+        software_render_fixture renderer;
+        REQUIRE( renderer.available() );
+        renderer_recovery_test_support::setup_software_ui();
+        restore_on_out_of_scope<int> width( FULL_SCREEN_WIDTH );
+        restore_on_out_of_scope<int> height( FULL_SCREEN_HEIGHT );
+        FULL_SCREEN_WIDTH = EVEN_MINIMUM_TERM_WIDTH;
+        FULL_SCREEN_HEIGHT = EVEN_MINIMUM_TERM_HEIGHT;
+        // The text note editor sizes its preview without a terrain window.
+        // This fixture has fonts, but no terrain tileset.
+        restore_on_out_of_scope<bool> terrain_tiles( use_tiles );
+        restore_on_out_of_scope<bool> tiles( use_tiles_overmap );
+        restore_on_out_of_scope<bool> notes( uistate.overmap_show_map_notes );
+        restore_on_out_of_scope<bool> overlays( uistate.overmap_show_overlays );
+        use_tiles = false;
+        use_tiles_overmap = false;
+        uistate.overmap_show_map_notes = true;
+        uistate.overmap_show_overlays = true;
+        semantic_surface_manager manager( "camp-regular-map" );
+        semantic_surface_manager_session session( manager );
+        restore_on_out_of_scope<bool> mode( test_mode );
+        test_mode = false;
+        int sequence = 0;
+        int edits = 0;
+        size_t index = 0;
+        manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & f ) {
+            CAPTURE( index, f.kind );
+            if( f.kind == "overmap" && f.payload.at( "completed_editor_actions" ) != std::to_string( edits ) ) {
+                return; // the note prompt is still closing
+            }
+            REQUIRE( test.camp().map_positions.size() == 1 );
+            REQUIRE( test.camp().map_positions.at( "A" ) == a );
+            if( f.kind == "overmap" && f.payload.at( "cursor_position" ) != a.to_string() ) {
+                REQUIRE( sequence < 2 );
+                choose_camp_action( manager, f, sequence, "overmap.move_cursor", "east" );
+                return;
+            }
+            REQUIRE( index < script.size() );
+            const auto &[action, value, radius] = script[index++];
+            CAPTURE( action, value, radius );
+            if( f.kind == "overmap" ) {
+                const ui::omap::point_markers &markers = g->overmap_data.markers;
+                CHECK( markers.note_at( a ) == value );
+                CHECK( overmap_buffer.note( a ) == value );
+                CHECK( overmap_buffer.note_danger_radius( a ) == radius );
+                CHECK( overmap_buffer.is_marked_dangerous( a + point::east ) == ( radius >= 1 ) );
+                REQUIRE( markers.camp_pin_at( a ) );
+                CHECK( markers.camp_pin_at( a )->symbol == 'A' );
+                std::vector<std::pair<nc_color, std::string>> lines;
+                markers.append_note_text( a, lines );
+                REQUIRE( lines.size() == 1 + !value.empty() + ( radius >= 0 ) );
+                CHECK( lines.back().first == c_cyan );
+                CHECK( lines.back().second.find( "Orchard" ) != std::string::npos );
+                CHECK( lines.back().second.find( "Position A " + a.to_string() ) != std::string::npos );
+                if( !value.empty() ) {
+                    CHECK( lines.front().second == value.substr( 4 ) );
+                }
+                oter_display_args args( om_vision_level::full );
+                const auto glyph = oter_symbol_and_color( a, args, oter_display_options( a, 0 ) );
+                if( radius >= 0 ) {
+                    CHECK( lines[1].second == "DANGEROUS AREA!" );
+                    CHECK( glyph.first == "X" );
+                    CHECK( glyph.second == cyan_background( c_red ) );
+                    if( value == personal ) {
+                        check_tiled_camp_pin( a );
+                    }
+                } else if( !value.empty() ) {
+                    CHECK( glyph.first == "N" );
+                    CHECK( glyph.second == ( value == edited ? c_black_cyan : cyan_background( c_yellow ) ) );
+                } else {
+                    CHECK( glyph.first == "A" );
+                    CHECK( glyph.second == c_cyan );
+                    CHECK( std::none_of( f.valid_actions.begin(), f.valid_actions.end(),
+                    []( const semantic_action_descriptor & a ) {
+                        return a.id == "overmap.delete_note" || a.id == "overmap.mark_danger";
+                    } ) );
+                }
+                if( action != "overmap.close" ) {
+                    ++edits;
+                    choose_camp_action( manager, f, sequence, action, f.payload.at( "selected_stable_id" ) );
+                    return;
+                }
+            } else if( action == "prompt.choose" ) {
+                choose_camp_action( manager, f, sequence, action, value );
+                return;
+            }
+            std::map<std::string, std::string> params;
+            if( action == "prompt.submit" ) {
+                REQUIRE( f.kind == "string_prompt" );
+                if( value != "2" ) {
+                    CHECK( f.payload.at( "text" ) == overmap_buffer.note( a ) );
+                }
+                params["text"] = value;
+            }
+            REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id,
+                                               std::to_string( ++sequence ), action, std::nullopt, params } ) );
+        } );
+        ui::omap::display();
+        manager.set_descriptor_observer( {} );
+        REQUIRE( index == script.size() );
+        CHECK_FALSE( g->overmap_data.markers.camp_pin_at( a ) );
+    };
+    play( {
+        { "overmap.add_note", "" }, { "prompt.submit", personal },
+        { "overmap.mark_danger", personal }, { "prompt.submit", "2" },
+        { "overmap.close", personal, 2 }
+    } );
+    reload_position_world();
+    REQUIRE( camp_board::at_center( test.pos ) );
+    play( {
+        { "overmap.add_note", personal, 2 }, { "prompt.submit", edited },
+        { "overmap.mark_danger", edited, 2 }, { "prompt.choose", "YES" },
+        { "overmap.mark_danger", edited }, { "prompt.submit", "2" },
+        { "overmap.delete_note", edited, 2 }, { "prompt.choose", "YES" },
+        { "overmap.close", "" }
+    } );
+    CHECK_FALSE( overmap_buffer.has_note( a ) );
+    CHECK( test.camp().map_positions.at( "A" ) == a );
+}
+
+TEST_CASE( "two physical boards and their own radio prompts and dispatch after a world reload",
+           "[.][camp_positions_ui][isolated_process]" )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    const override_option backend( "LLM_INTENT_BACKEND", "ollama" );
+    const override_option model( "LLM_INTENT_OLLAMA_MODEL", "synthetic" );
+    const override_option url( "LLM_INTENT_OLLAMA_URL", "http://127.0.0.1:11434" );
+#if defined(_WIN32)
+    const override_option python( "LLM_INTENT_PYTHON", "tests/.build/chat/npc_chat_providers.exe" );
+#else
+    const override_option python( "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" );
+#endif
+    settlement test;
+    set_time( std::max( calendar::turn, calendar::start_of_game ) + 1_hours );
+    for( const point &delta : {
+             point::north, point::east, point::north_east
+         } ) {
+        test.post( delta ).set_attitude( NPCATT_NULL );
+    }
+    const tripoint_abs_omt a = test.pos + point( 2, 0 );
+    const tripoint_abs_omt b = test.pos + point( 0, 2 );
+    const tripoint_abs_omt moved = b + point::east;
+    const tripoint_abs_omt away = test.pos + point( 13, 0 );
+    const tripoint_abs_omt mill = test.pos + point( 0, -2 );
+    const tripoint_abs_omt mill_a = mill + point( 2, 0 );
+    for( int x = 0; x <= 14; ++x ) {
+        overmap_buffer.ter_set( test.pos + point( x, 0 ), oter_id( "field" ) );
+    }
+    for( const auto &where : {
+             test.pos, a, b, moved
+         } ) {
+        overmap_buffer.set_seen( where, om_vision_level::full );
+    }
+    const std::string personal = "Y;B: Position B";
+    overmap_buffer.add_note( b, personal );
+    const std::string named = "Position A " + a.to_string();
+    std::string confirmed;
+    // Each action can specify a menu choice or input and text expected before acting.
+    using step = std::array<std::string, 3>;
+    const auto play = [&]( const std::vector<step> &script, bool radio,
+    const tripoint_abs_omt & site ) {
+        const basecamp *camp = camp_board::at_center( site );
+        REQUIRE( camp );
+        const tripoint_abs_omt dest = site == mill ? mill_a : a;
+        const tripoint_abs_omt other = site == mill ? a : mill_a;
+        software_render_fixture renderer;
+        REQUIRE( renderer.available() );
+        renderer_recovery_test_support::setup_software_ui();
+        restore_on_out_of_scope<bool> overmap_tiles( use_tiles_overmap );
+        use_tiles_overmap = false;
+        semantic_surface_manager manager( "camp-positions" );
+        semantic_surface_manager_session session( manager );
+        restore_on_out_of_scope<bool> mode( test_mode );
+        test_mode = false;
+        int sequence = 0;
+        size_t index = 0;
+        const auto timeout = std::chrono::steady_clock::now() + std::chrono::seconds( 30 );
+        manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & f ) {
+            CAPTURE( index, f.kind );
+            REQUIRE( std::chrono::steady_clock::now() < timeout );
+            if( f.kind == "radio_chat" && f.payload.at( "status" ) == "waiting_for_reply" ) {
+                return;
+            }
+            REQUIRE( index < script.size() );
+            const auto &[action, target, expected] = script[index];
+            if( radio && f.kind == "menu" && action == "radio_chat.draft" ) {
+                // A channel can also have another local contact.
+                choose_camp_action( manager, f, sequence, "menu.choose", camp->camp_name() );
+                return;
+            }
+            ++index;
+            CAPTURE( action, target, expected );
+            if( f.kind == "overmap" ) {
+                const ui::omap::point_markers &markers = g->overmap_data.markers;
+                CHECK_FALSE( markers.camp_pin_at( other ) );
+                CHECK( markers.note_at( b ) == personal );
+                if( camp->map_positions.count( "A" ) ) {
+                    const auto *pin = markers.camp_pin_at( dest );
+                    REQUIRE( pin );
+                    CHECK( pin->symbol == 'A' );
+                    REQUIRE( pin->captions.size() == 1 );
+                    CHECK( pin->captions.front().find( "Position A " + dest.to_string() ) != std::string::npos );
+                    CHECK( markers.note_at( dest ).empty() );
+                    CHECK_FALSE( overmap_buffer.has_note( dest ) );
+                }
+            }
+            if( action != "radio_chat.close" && action != "radio_dial.close" ) {
+                CHECK_FALSE( camp->radio_squad );
+            }
+            if( !expected.empty() ) {
+                const std::string &text = f.payload.at( f.kind == "radio_chat" ? "latest_reply" :
+                                                        f.kind == "overmap" ? "cursor_position" : "text" );
+                CAPTURE( text );
+                CHECK( text.find( expected ) != std::string::npos );
+                if( expected.find( "Board " ) == 0 ) {
+                    const std::string prompt = llm_prompt::last_rendered( llm_prompt::conversation::radio );
+                    CHECK( prompt.find( "CHECK_CAMP_PINS" ) != std::string::npos );
+                    CHECK( prompt.find( "current bulletin board positions" ) != std::string::npos );
+                    CHECK( prompt.find( other.to_string() ) == std::string::npos );
+                    CHECK( prompt.find( personal ) == std::string::npos );
+                    CHECK( ( prompt.find( "Position \"A\" = " + dest.to_string() ) != std::string::npos ) ==
+                           ( expected != "Board empty." ) );
+                }
+                if( radio && action == "prompt.choose" ) {
+                    CHECK( text.find( other.to_string() ) == std::string::npos );
+                    CHECK( text.find( camp->camp_name() ) != std::string::npos );
+                }
+                if( radio && action == "prompt.choose" && target == "YES" ) {
+                    confirmed = text;
+                }
+            }
+            if( action == "overmap.select" ) {
+                REQUIRE( f.payload.at( "cursor_discovered" ) == "true" );
+                choose_camp_action( manager, f, sequence, action, f.payload.at( "selected_stable_id" ) );
+            } else if( action == "prompt.submit" || action == "radio_chat.draft" || target.empty() ) {
+                std::map<std::string, std::string> params;
+                if( !target.empty() ) {
+                    params["text"] = target;
+                }
+                REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id,
+                                                   std::to_string( ++sequence ), action, std::nullopt, params } ) );
+            } else {
+                choose_camp_action( manager, f, sequence, action, target );
+            }
+        } );
+        if( radio ) {
+            // The item-use menu measures text before its first draw.
+            ui_adaptor root;
+            root.on_redraw( []( ui_adaptor & ) {} );
+            ui_manager::redraw();
+            item_location receiver = get_avatar().get_wielded_item();
+            REQUIRE( receiver );
+            avatar_action::use_item( get_avatar(), receiver );
+        } else {
+            const tripoint_bub_ms board = get_avatar().pos_bub() + point::south;
+            REQUIRE( get_map().furn( board )->can_examine( board ) );
+            get_map().furn( board )->examine( get_avatar(), board );
+        }
+        manager.set_descriptor_observer( {} );
+        REQUIRE( index == script.size() );
+        CHECK_FALSE( g->overmap_data.markers.camp_pin_at( dest ) );
+        CHECK_FALSE( overmap_buffer.has_note( moved ) );
+        CHECK( overmap_buffer.note( b ) == personal );
+    };
+
+    REQUIRE( camp_radio::tune( charged_handset(), 13 ) );
+    play( {
+        { "camp.tab", "7" }, { "camp.select", "map_positions" }, { "camp.confirm", "map_positions" },
+        { "menu.choose", "Add position" }, { "overmap.close" },
+        { "menu.choose", "Add position" }, { "overmap.select", "", test.pos.to_string() },
+        { "prompt.cancel", "", "known place" },
+        { "menu.choose", "Add position" }, { "overmap.move_cursor", "east" },
+        { "overmap.move_cursor", "east" }, { "overmap.select", "", a.to_string() },
+        { "prompt.submit", "A", "A" },
+        { "menu.choose", "Position A" }, { "menu.choose", "Rename position" },
+        { "prompt.cancel", "", "A" },
+        { "menu.choose", "Add position" }, { "overmap.move_cursor", "east" },
+        { "overmap.move_cursor", "east" }, { "overmap.select" },
+        { "prompt.submit", "B", "B" }, { "prompt.cancel", "", "already in use" },
+        { "menu.choose", "Add position" }, { "overmap.move_cursor", "south" },
+        { "overmap.move_cursor", "south" }, { "overmap.select", "", b.to_string() },
+        { "prompt.submit", " a ", "B" }, { "prompt.cancel", "", "already in use" },
+        { "menu.choose", "Add position" }, { "overmap.move_cursor", "south" },
+        { "overmap.move_cursor", "south" }, { "overmap.select" },
+        { "prompt.submit", "  ", "B" }, { "prompt.cancel", "", "short name" },
+        { "menu.choose", "Add position" }, { "overmap.move_cursor", "south" },
+        { "overmap.move_cursor", "south" }, { "overmap.select" }, { "prompt.submit", "B", "B" },
+        { "menu.choose", "Position B" }, { "menu.choose", "Rename position" },
+        { "prompt.submit", "East Gate", "B" },
+        { "menu.choose", "Position East Gate" }, { "menu.choose", "Move position" },
+        { "overmap.move_cursor", "east", b.to_string() }, { "overmap.select", "", moved.to_string() },
+        { "menu.choose", "Position East Gate" }, { "menu.choose", "Remove position" },
+        { "prompt.choose", "NO", moved.to_string() },
+        { "menu.choose", "Position East Gate" }, { "menu.choose", "Remove position" },
+        { "prompt.choose", "YES", moved.to_string() }, { "menu.cancel" },
+        { "camp.select", "camp_radio" }, { "camp.confirm", "camp_radio" },
+        { "prompt.choose", "YES", "Orchard" }, { "camp.close" }
+    }, false, test.pos );
+    REQUIRE( test.camp().installed_radio );
+    REQUIRE( test.camp().map_positions.size() == 1 );
+    CHECK( test.camp().map_positions.at( "A" ) == a );
+    const point offset( 0, -4 * SEEY );
+    for( int x = 0; x <= 2; ++x ) {
+        overmap_buffer.ter_set( mill + point( x, 0 ), oter_id( "field" ) );
+        overmap_buffer.set_seen( mill + point( x, 0 ), om_vision_level::full );
+    }
+    get_map().add_camp( mill, "second camp" );
+    on_out_of_scope cleanup( [&]() {
+        overmap_buffer.clear_camps( mill.xy() );
+    } );
+    basecamp *second = camp_board::at_center( mill );
+    REQUIRE( second );
+    second->set_owner( faction_your_followers );
+    second->define_camp( mill, "faction_base_bare_bones_NPC_camp_0", false );
+    second->set_name( "Mill" );
+    get_avatar().setpos( get_map(), test.mid + offset );
+    get_map().furn_set( test.mid + offset + point::south, furn_f_bulletin );
+    second->set_bb_pos( get_map().get_abs( test.mid + offset + point::south ) );
+    for( const point &delta : {
+             point::north, point::east, point::north_east
+         } ) {
+        npc &worker = test.post( offset + delta );
+        worker.set_attitude( NPCATT_NULL );
+        test.camp().remove_assignee( worker.getID() );
+        second->add_assignee( worker.getID() );
+    }
+    REQUIRE( camp_radio::tune( charged_handset(), 14 ) );
+    play( {
+        { "camp.tab", "7" }, { "camp.select", "map_positions" }, { "camp.confirm", "map_positions" },
+        { "menu.choose", "Add position" }, { "overmap.move_cursor", "east" },
+        { "overmap.move_cursor", "east" }, { "overmap.select", "", mill_a.to_string() },
+        { "prompt.submit", "A", "A" }, { "menu.cancel" },
+        { "camp.select", "camp_radio" }, { "camp.confirm", "camp_radio" },
+        { "prompt.choose", "YES", "Mill" }, { "camp.close" }
+    }, false, mill );
+    REQUIRE( second->installed_radio );
+    REQUIRE( second->map_positions.at( "A" ) == mill_a );
+    charged_handset();
+    reload_position_world();
+    REQUIRE( camp_board::at_center( test.pos ) );
+    REQUIRE( test.camp().installed_radio );
+    REQUIRE( test.camp().map_positions.size() == 1 );
+    REQUIRE( test.camp().map_positions.at( "A" ) == a );
+    second = camp_board::at_center( mill );
+    REQUIRE( second );
+    REQUIRE( second->installed_radio );
+    REQUIRE( second->map_positions.at( "A" ) == mill_a );
+    const std::string channel = std::to_string( camp_radio::channel( *second->installed_radio ) );
+    const std::string mill_named = "Position A " + mill_a.to_string();
+    play( {
+        { "menu.choose", "Scan channels" }, { "radio_dial.tune", channel },
+        { "radio_chat.draft", "CHECK_CAMP_PINS", "Position A" }, { "radio_chat.send" },
+        { "radio_chat.draft", "send two people to Position A", "Board A " + mill_a.to_string() + "." },
+        { "radio_chat.send" }, { "radio_chat.review_offer", "", mill_named },
+        { "prompt.choose", "NO", mill_named }, { "radio_chat.map" }, { "overmap.close" },
+        { "radio_chat.close" }, { "radio_dial.close" }
+    }, true, mill );
+    REQUIRE_FALSE( second->radio_squad );
+    // Both local runners get the current board. The hosted settings keep the
+    // native camp dialogue and never enqueue a request with the board attached.
+    for( const std::string provider : {
+             "openvino", "api", "chatgpt"
+         } ) {
+        CAPTURE( provider );
+        const override_option runner( "LLM_INTENT_BACKEND", provider );
+        const override_option directory( "LLM_INTENT_MODEL_DIR", PATH_INFO::user_dir() );
+        const override_option cpu( "LLM_INTENT_DEVICE", "CPU" );
+        const override_option api_env( "LLM_INTENT_API_KEY_ENV", "CAOL_NO_FIXTURE_KEY" );
+        const override_option api_model( "LLM_INTENT_API_MODEL", "synthetic" );
+        const override_option profile_model( "LLM_INTENT_CHATGPT_MODEL", "synthetic" );
+        llm_prompt::clear_previews();
+        const std::string response = provider == "openvino" ? "Board A " + mill_a.to_string() + "." :
+                                     "Need a squad?";
+        play( {
+            { "menu.choose", "Scan channels" }, { "radio_dial.tune", channel },
+            { "radio_chat.draft", "CHECK_CAMP_PINS" }, { "radio_chat.send" },
+            { "radio_chat.draft", "send two people to Position A", response }, { "radio_chat.send" },
+            { "radio_chat.review_offer", "", mill_named }, { "prompt.choose", "NO", mill_named },
+            { "radio_chat.close" }, { "radio_dial.close" }
+        }, true, mill );
+        if( provider != "openvino" ) {
+            CHECK( llm_prompt::last_rendered( llm_prompt::conversation::radio ).empty() );
+        }
+        CHECK_FALSE( second->radio_squad );
+    }
+    // The operator's own handset must never inherit the station prompt or its replies.
+    const auto stations = camp_radio::stations();
+    const auto found = std::find_if( stations.begin(), stations.end(), [&]( const auto & station ) {
+        return station.center == mill;
+    } );
+    REQUIRE( found != stations.end() );
+    npc *speaker = found->resolve();
+    REQUIRE( speaker );
+    {
+        const override_option enable( "LLM_INTENT_ENABLE", "true" );
+        const std::string key = radio_memory::two_way_key( get_avatar().getID(), speaker->getID(), true );
+        CHECK( radio_memory::prepare( key ).recent.empty() );
+        const auto check_private = [&]( llm_prompt::conversation kind ) {
+            const std::string prompt = llm_prompt::last_rendered( kind );
+            CHECK( prompt.find( "CHECK_CAMP_PINS" ) != std::string::npos );
+            CHECK( prompt.find( "current bulletin board positions" ) == std::string::npos );
+            CHECK( prompt.find( "Board A " ) == std::string::npos );
+            CHECK( prompt.find( "Position \"A\"" ) == std::string::npos );
+        };
+        CHECK( radio_dialogue::request_check_in( *speaker, key, "CHECK_CAMP_PINS",
+                false ).get().checked.speech ==
+               "Personal channel." );
+        check_private( llm_prompt::conversation::radio );
+        const radio_contacts::human_contact traveler{ radio_contacts::human_role::traveler, speaker->getID(), {} };
+        CHECK( radio_dialogue::request_reply( *speaker, traveler, 7, "CHECK_CAMP_PINS",
+                                              "" ).get().checked.speech ==
+               "Personal channel." );
+        check_private( llm_prompt::conversation::radio );
+        dialogue d( get_talker_for( get_avatar() ), get_talker_for( *speaker ) );
+        const auto chat = npc_chat::request( d, talk_topic( "TALK_ALLY_SOCIAL" ), "", "CHECK_CAMP_PINS" );
+        CHECK( chat->result.get().text == "Personal channel." );
+        check_private( llm_prompt::conversation::in_person );
+    }
+    play( {
+        { "camp.tab", "7" }, { "camp.select", "map_positions" }, { "camp.confirm", "map_positions" },
+        { "menu.choose", "Position A" }, { "menu.choose", "Remove position" },
+        { "prompt.choose", "YES", mill_named }, { "menu.cancel" }, { "camp.close" }
+    }, false, mill );
+    REQUIRE( second->map_positions.empty() );
+    play( {
+        { "menu.choose", "Scan channels" }, { "radio_dial.tune", channel },
+        { "radio_chat.draft", "CHECK_CAMP_PINS" }, { "radio_chat.send" },
+        { "radio_chat.draft", "send two people to Position A", "Board empty." }, { "radio_chat.send" },
+        { "radio_chat.close", "", "Which position" }, { "radio_dial.close" }
+    }, true, mill );
+    REQUIRE_FALSE( second->radio_squad );
+    REQUIRE( test.camp().map_positions.at( "A" ) == a );
+    g->place_player_overmap( away, false );
+    get_avatar().setpos( project_to<coords::ms>( away ) + point( 12, 12 ), false );
+    reload_position_world();
+    REQUIRE( camp_board::at_center( mill ) );
+    CHECK( camp_board::at_center( mill )->map_positions.empty() );
+    REQUIRE( camp_board::at_center( test.pos ) );
+    REQUIRE( test.camp().installed_radio );
+    REQUIRE( test.camp().map_positions.at( "A" ) == a );
+    play( {
+        { "menu.choose", "Scan channels" },
+        { "radio_dial.tune", std::to_string( camp_radio::channel( *test.camp().installed_radio ) ) },
+        { "radio_chat.draft", "CHECK_CAMP_PINS", "Position A" }, { "radio_chat.send" },
+        { "radio_chat.draft", "positions", "Board A " + a.to_string() + "." }, { "radio_chat.send" },
+        { "radio_chat.draft", "send two to Position B", named }, { "radio_chat.send" },
+        { "radio_chat.draft", "send a squad to Position A", "Which position" }, { "radio_chat.send" },
+        { "radio_chat.draft", "2", "How many" }, { "radio_chat.send" },
+        { "radio_chat.review_offer", "", named }, { "prompt.choose", "NO", named },
+        { "radio_chat.map" }, { "overmap.close" },
+        { "radio_chat.draft", "send two people to Position A" }, { "radio_chat.send" },
+        { "radio_chat.review_offer", "", named }, { "prompt.choose", "YES", named },
+        { "radio_chat.close", "", named }, { "radio_dial.close" }
+    }, true, test.pos );
+    REQUIRE( test.camp().radio_squad );
+    REQUIRE( test.camp().radio_squad->members.size() == 2 );
+    CHECK( test.camp().radio_squad->destination == a );
+    for( const character_id id : test.staff ) {
+        const npc *person = g->find_npc( id );
+        REQUIRE( person );
+        const bool sent = test.camp().radio_squad->contains( id );
+        CHECK( ( confirmed.find( person->get_name() ) != std::string::npos ) == sent );
+        CHECK( person->is_travelling() == sent );
+    }
+    for( int i = 0; i < 12 && !test.camp().radio_squad->waiting; ++i ) {
+        calendar::turn += 5_minutes;
+        process_overmap_npc_move_for_test();
+        REQUIRE( test.camp().radio_squad );
+    }
+    REQUIRE( test.camp().radio_squad->waiting );
+    for( const character_id id : test.camp().radio_squad->members ) {
+        REQUIRE( g->find_npc( id ) );
+        CHECK( g->find_npc( id )->pos_abs_omt() == a );
+        CHECK( g->find_npc( id )->is_guarding() );
+    }
+}
+
 TEST_CASE( "install at the bulletin board then call the same station from the radio dial",
            "[.][camp_radio_ui][isolated_process]" )
 {
@@ -5151,6 +5893,7 @@ TEST_CASE( "camp_board_explicit_radio_navigation_rejects_local_and_stale_shortcu
     }
     const point_rel_omt east{ 1, 0 };
     camp.add_expansion( "faction_base_farm_0", test.pos + east, east );
+    camp.map_positions.emplace( "A", test.pos + point( 2, 0 ) );
     submap *home = MAPBUFFER.lookup_submap_cached( project_to<coords::sm>( you.pos_abs() ) );
     REQUIRE( home );
     restore_on_out_of_scope<time_point> home_stamp( home->last_touched );
@@ -5224,6 +5967,14 @@ TEST_CASE( "camp_board_explicit_radio_navigation_rejects_local_and_stale_shortcu
         CHECK( f.payload.at( "camp_id" ) == test.pos.to_string() );
         CHECK( f.payload.at( "radio" ) == "true" );
         CHECK( f.payload.at( "page" ) == camp_board::title( static_cast<tab>( page ) ) );
+        CHECK( std::none_of( f.valid_actions.begin(), f.valid_actions.end(),
+        []( const semantic_action_descriptor & a ) {
+            return a.stable_id == "map_positions";
+        } ) );
+        if( page == static_cast<int>( tab::administration ) ) {
+            REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id, "remote_positions",
+                                               "camp.confirm", "map_positions", {} } ) );
+        }
         const std::vector<std::string> withheld = {
             "camp.distribute_food", "camp.edit_locker_policy", "camp.open_job_assignment",
             "camp.give", "camp.bulk", "camp.zone"
@@ -5262,7 +6013,8 @@ TEST_CASE( "camp_board_explicit_radio_navigation_rejects_local_and_stale_shortcu
     CHECK( accepted == page + cancel_step - 1 );
     semantic_surface_scope world( manager, "world", "World" );
     CHECK( accepted == page + cancel_step );
-    CHECK( declined.size() == 8 );
+    CHECK( declined.count( "remote_positions" ) == 1 );
+    CHECK( declined.size() == 9 );
     CHECK_FALSE( camp.accessed_by_radio() );
     CHECK_FALSE( speaker.has_companion_mission() );
     CHECK( home->last_touched == then );

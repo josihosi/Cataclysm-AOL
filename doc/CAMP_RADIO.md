@@ -28,14 +28,40 @@ powered, tuned handset on your person, an audible speaker at camp, and a player
 who can hear. A single call can interrupt waiting or automatic travel. Ordinary
 radio transmissions can still attract the attention of a nearby Mi-go receiver.
 
+## Saved positions
+
+Examine the camp bulletin board (**e**), press **7** for **Administration** and open
+**Map positions**. Press **+** to add one. Move the overmap cursor to a known
+tile outside camp, on the same level and within 40 tiles of camp. Press
+**Enter**, then accept the suggested letter or type a name like `East Gate`.
+Select a saved row to move (**m**), rename (**r**) or remove (**d**) it.
+**Esc** backs out. Only the physical board can change this list, even before
+you install a radio. Older camps start with an empty list.
+
+Open the regular map (**m**) to see your camps' pins. **G** toggles note
+visibility. A cyan initial marks a pin. Several camps on one tile share a `*`.
+Move the cursor over it to see each camp, label and coordinates. A personal
+note or danger mark can share the tile. Look for a cyan background in text
+mode or a cyan stripe in tiles. **N** edits the personal note, **R** changes
+its danger radius and **D** deletes just that note.
+
+Activate your handset (**a**), choose **Scan channels** and tune to that camp.
+Send `positions` with **Enter** to see its names and coordinates.
+Try `send two people to Position A` or `go to Position East Gate` and give
+the number when asked. Use **F3** to review the names and tile, then **Yes**
+to send them. Each camp has its own list. Use the full label after “Position”
+or press **F2** for the usual map picker. The picker shows just that camp's
+pins alongside personal notes.
+
 Orders accept simple English requests, “here” or “to me”, digits and number
-words through ten. Use the map for other places. The regular dialogue runner
-can supply conversation with a local backend. The game checks every order, name and route
-at confirmation. One squad per camp can go out at a time. The operator keeps a
-guard home, leaves active jobs and missions alone, and checks routes both ways
-on the same level. The squad stands watch for two hours after assembling. If
-they haven't gathered in six hours, they turn back. They travel physically,
-so a newly blocked route can delay their return.
+words through ten. Local radio dialogue gets the called camp's current
+positions. The station keeps them out of personal and other radio chats.
+With a hosted backend, the game handles camp calls locally. It checks every
+order, name and route at confirmation. One squad per camp can go out at a time.
+The operator keeps a guard home, leaves active jobs and missions alone, and
+checks routes both ways on the same level. The squad stands watch for two
+hours after assembling. If they haven't gathered in six hours, they turn
+back. They travel physically, so a newly blocked route can delay their return.
 
 ## What happens while you are away
 
@@ -92,6 +118,9 @@ import tempfile
 filters = [
     "[camp_radio],[waiting_066]",
     "[camp_radio_ui]",
+    "[camp_positions_ui]",
+    "[camp_positions_map_ui]",
+    "[camp_board_radio_ui]",
     "[camp_radio_warning_ui]",
     "[camp_radio_travel]",
     "[camp_radio_approach]",
@@ -104,6 +133,7 @@ filters = [
 for selection in filters:
     with tempfile.TemporaryDirectory(prefix="camp-radio-") as profile:
         env = dict(os.environ, HOME=profile, PYTHONDONTWRITEBYTECODE="1",
+                   LLM_BG_SUMMARY_PYTHON="false", SDL_RENDER_DRIVER="software",
                    SDL_VIDEO_DRIVER="dummy", SDL_VIDEODRIVER="dummy",
                    SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy")
         subprocess.run(["build/local-ci/tests/cata_test-tiles", "--user-dir=" + profile,
@@ -130,8 +160,29 @@ How many people should I send to (5,2,0)?  I can spare up to 1.
 Harper Hill heading for (5,2,0).  Turn back by Year 1, Mar 21 6:00:00 AM if delayed.
 ```
 
+The position replay creates A on two boards and reloads. The scripted local
+transport echoes the pins it receives in lines beginning with `Board`.
+Decline Mill's dispatch and delete A at its board. Mill asks for clarification.
+After a second reload Orchard can still send two residents. The map replay
+checks the pin, personal note and danger radius together before and after a
+world reload, then edits and deletes the personal note.
+
+```text
+Board A (4,0,0).
+Send Eloy Weston and Francine Ritter from Mill to Position A (4,0,0)?
+Board empty.
+Which position?  Say "Position" and one exact name.
+Board A (4,2,0).
+Orchard has Position A (4,2,0).
+How many people should I send to Position A (4,2,0)?  I can spare up to 2.
+Send Bernie David and Rosario Woo from Orchard to Position A (4,2,0)?
+Bernie David and Rosario Woo heading for Position A (4,2,0).
+```
+
 The [board tests](../tests/camp_board_test.cpp) drive installation, tuning,
 conversation, map choice, both answers to the prompt, movement and return.
+`[camp_positions_ui]` edits positions on the board, reloads the world, then
+calls from away and follows two residents to the saved tile.
 The [human encounter tests](../tests/bandit_live_world_test.cpp) cover the
 final approach, interruption, fighting, local handoff and a saved robbery.
 The [Mi-go tests](../tests/migo_tower_test.cpp) cover local handoff, an empty

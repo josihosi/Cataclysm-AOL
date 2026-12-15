@@ -33,7 +33,6 @@
 #include "npc.h"
 #include "npc_chat_actions.h"
 #include "output.h"
-#include "overmap_ui.h"
 #include "point.h"
 #include "radio_contacts.h"
 #include "radio_dialogue.h"
@@ -865,7 +864,11 @@ class radio_chat : public cataimgui::window
                 if( check_contact ) {
                     if( npc *who = check_contact() ) {
                         human_speaker = who->getID();
-                        check_key = radio_memory::two_way_key( get_avatar().getID(), human_speaker, local_scope );
+                        // Personal check-ins are recalled face to face. Keep station
+                        // speech in this call so old positions cannot follow the operator.
+                        if( !camp_call ) {
+                            check_key = radio_memory::two_way_key( get_avatar().getID(), human_speaker, local_scope );
+                        }
                         requested_report = npc_chat::actions::radio_camp_answer( *who, draft );
                         requested_camp = who->assigned_camp;
                         std::optional<std::string> native;
@@ -879,7 +882,7 @@ class radio_chat : public cataimgui::window
                         }
                         if( !native ) {
                             human_reply = radio_dialogue::request_check_in( *who, check_key, draft,
-                                          requested_report.has_value() );
+                                          requested_report.has_value(), camp_call ? &*camp_call : nullptr );
                         }
                         transcript.push_back( { draft, true } );
                         if( native ) {
@@ -1212,7 +1215,7 @@ class radio_chat : public cataimgui::window
                 if( button == footer_button::map ) {
                     restore_on_out_of_scope<bool> restore_visibility( hide_ui );
                     hide_ui = true;
-                    const tripoint_abs_omt destination = ui::omap::choose_point( _( "Where should the squad go?" ) );
+                    const tripoint_abs_omt destination = camp_call->choose_destination();
                     if( !destination.is_invalid() ) {
                         transmit_on_channel();
                         transcript.push_back( { destination.to_string(), true } );

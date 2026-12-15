@@ -24,6 +24,7 @@
 #include "avatar.h"
 #include "basecamp.h"
 #include "calendar.h"
+#include "camp_radio.h"
 #include "cata_assert.h"
 #include "cata_imgui.h"
 #include "cata_utility.h"
@@ -2251,20 +2252,7 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
         corner_text.emplace_back( c_yellow, _( "WEATHER MODE" ) );
     }
 
-    if( uistate.overmap_show_map_notes ) {
-        const std::string &note_text = data.markers.note_at( cursor_pos );
-        if( !note_text.empty() ) {
-            const std::tuple<char, nc_color, size_t> note_info = get_note_display_info(
-                        note_text );
-            const size_t pos = std::get<2>( note_info );
-            if( pos != std::string::npos ) {
-                corner_text.emplace_back( std::get<1>( note_info ), note_text.substr( pos ) );
-            }
-            if( overmap_buffer.is_marked_dangerous( cursor_pos ) ) {
-                corner_text.emplace_back( c_red, _( "DANGEROUS AREA!" ) );
-            }
-        }
-    }
+    data.markers.append_note_text( cursor_pos, corner_text );
 
     const bool sees_cursor = has_debug_vision ||
                              overmap_buffer.seen_more_than( cursor_pos, om_vision_level::details );
@@ -3665,6 +3653,10 @@ static tripoint_abs_omt display( bool browse_only = false )
         };
         if( !browse_only ) {
             actions.push_back( { "overmap.add_note", cursor_stable_id(), "Add note", true } );
+            if( overmap_buffer.has_note( curs ) ) {
+                actions.push_back( { "overmap.mark_danger", cursor_stable_id(), "Mark note danger", true } );
+                actions.push_back( { "overmap.delete_note", cursor_stable_id(), "Delete note", true } );
+            }
         }
         actions.push_back( { "overmap.close", "", "Close overmap", true } );
         if( browse_only ) {
@@ -3695,7 +3687,7 @@ static tripoint_abs_omt display( bool browse_only = false )
     if( semantic_manager != nullptr ) {
         semantic_scope.emplace( *semantic_manager, "overmap", "Overmap", semantic_payload(),
                                 semantic_actions(), [&semantic_native_action,
-        &cursor_stable_id, &data, browse_only]( const semantic_action_request & request ) {
+        &cursor_stable_id, &data, &curs, browse_only]( const semantic_action_request & request ) {
             const std::string stable_id = request.stable_id.value_or( "" );
             if( request.action_id == "overmap.move_cursor" ) {
                 if( stable_id == "north" ) {
@@ -3757,6 +3749,10 @@ static tripoint_abs_omt display( bool browse_only = false )
                     return semantic_action_dispatch_result{ true, "", "", false, false };
                 } else if( request.action_id == "overmap.add_note" ) {
                     semantic_native_action = "CREATE_NOTE";
+                } else if( request.action_id == "overmap.mark_danger" && overmap_buffer.has_note( curs ) ) {
+                    semantic_native_action = "MARK_DANGER";
+                } else if( request.action_id == "overmap.delete_note" && overmap_buffer.has_note( curs ) ) {
+                    semantic_native_action = "DELETE_NOTE";
                 } else {
                     return semantic_action_dispatch_result{ false, "unadvertised_action", "" };
                 }
@@ -3867,10 +3863,14 @@ static tripoint_abs_omt display( bool browse_only = false )
             ret = tripoint_abs_omt::invalid;
         } else if( action == "CREATE_NOTE" ) {
             create_note( curs );
+            // Prompt teardown restores the parent before the edited note has
+            // been applied. Publish the completed edit even if the cursor stays put.
+            ++completed_editor_actions;
         } else if( action == "DELETE_NOTE" ) {
             if( overmap_buffer.has_note( curs ) && query_yn( _( "Really delete note?" ) ) ) {
                 overmap_buffer.delete_note( curs );
             }
+            ++completed_editor_actions;
         } else if( action == "MARK_DANGER" ) {
             const int danger_radius = overmap_buffer.note_danger_radius( curs );
             if( danger_radius >= 0 &&
@@ -3891,6 +3891,7 @@ static tripoint_abs_omt display( bool browse_only = false )
                     }
                 }
             }
+            ++completed_editor_actions;
         } else if( action == "LIST_NOTES" ) {
             const point_abs_omt p = draw_notes( curs );
             if( !p.is_invalid() ) {
@@ -4234,6 +4235,8 @@ std::pair<std::string, nc_color> oter_symbol_and_color( const tripoint_abs_omt &
     avatar &player_character = get_avatar();
     std::vector<point_abs_omt> plist;
     const bool blink = opts.blink || g->overmap_data.overmap_only_auto_travel;
+    const ui::omap::point_markers::camp_pin *pin = blink && uistate.overmap_show_map_notes ?
+            g->overmap_data.markers.camp_pin_at( omp ) : nullptr;
 
     if( blink && !opts.mission_inbounds && opts.mission_target ) {
         plist = line_to( opts.center.xy(), opts.mission_target->xy() );
@@ -4269,7 +4272,7 @@ std::pair<std::string, nc_color> oter_symbol_and_color( const tripoint_abs_omt &
         ret.second = c_light_red;
         ret.first = "X";
     } else if( blink && overmap_buffer.is_marked_dangerous( omp ) ) {
-        ret.second = c_red;
+        ret.second = pin ? cyan_background( c_red ) : c_red;
         ret.first = "X";
     } else if( blink && opts.mission_inbounds && opts.mission_target && !opts.hilite_mission &&
                omp.xy() == opts.mission_target->xy() ) {
@@ -4291,6 +4294,14 @@ std::pair<std::string, nc_color> oter_symbol_and_color( const tripoint_abs_omt &
         // Display notes in all situations, even when not seen
         std::tie( ret.first, ret.second,
                   std::ignore ) = overmap_ui::get_note_display_info( g->overmap_data.markers.note_at( omp ) );
+        if( pin ) {
+            // A cyan personal glyph still needs contrast on this background.
+            ret.second = ret.second == c_cyan || ret.second == c_light_cyan ?
+                         c_black_cyan : cyan_background( ret.second );
+        }
+    } else if( pin ) {
+        ret.first = pin->symbol;
+        ret.second = c_cyan;
     } else if( blink && opts.npc_color.count( omp ) != 0 ) {
         // The cache includes Super Clairvoyance travelers on unseen terrain.
         ret.second = opts.npc_color.at( omp ).color;
@@ -4397,6 +4408,7 @@ std::pair<std::string, nc_color> oter_symbol_and_color( const tripoint_abs_omt &
 void ui::omap::display()
 {
     g->overmap_data = overmap_ui::overmap_draw_data_t(); //reset data
+    camp_radio::add_map_pins( g->overmap_data.markers );
     g->overmap_data.ecology_observer_controls = true;
     g->overmap_data.origin_pos = get_player_character().pos_abs_omt();
     g->overmap_data.debug_editor = debug_mode; // always display debug editor if game is in debug mode
@@ -4600,6 +4612,43 @@ void ui::omap::point_markers::add_path( const std::vector<tripoint_abs_omt> &poi
     }
 }
 
+void ui::omap::point_markers::add_camp_pin( const tripoint_abs_omt &where, char symbol,
+        const std::string &caption )
+{
+    camp_pin &pin = camp_pins[where];
+    pin.symbol = pin.captions.empty() ? symbol : '*';
+    pin.captions.push_back( caption );
+}
+
+const ui::omap::point_markers::camp_pin *ui::omap::point_markers::camp_pin_at(
+    const tripoint_abs_omt &where ) const
+{
+    const auto found = camp_pins.find( where );
+    return found == camp_pins.end() ? nullptr : &found->second;
+}
+
+void ui::omap::point_markers::append_note_text( const tripoint_abs_omt &where,
+        std::vector<std::pair<nc_color, std::string>> &lines ) const
+{
+    if( !uistate.overmap_show_map_notes ) {
+        return;
+    }
+    const std::string &note = note_at( where );
+    if( !note.empty() ) {
+        const auto info = overmap_ui::get_note_display_info( note );
+        lines.emplace_back( std::get<1>( info ), note.substr( std::get<2>( info ) ) );
+    }
+    const camp_pin *pin = camp_pin_at( where );
+    if( ( pin || !note.empty() ) && overmap_buffer.is_marked_dangerous( where ) ) {
+        lines.emplace_back( c_red, _( "DANGEROUS AREA!" ) );
+    }
+    if( pin ) {
+        for( const std::string &caption : pin->captions ) {
+            lines.emplace_back( c_cyan, caption );
+        }
+    }
+}
+
 const std::string &ui::omap::point_markers::note_at( const tripoint_abs_omt &where ) const
 {
     const std::string &note = overmap_buffer.note( where );
@@ -4613,6 +4662,7 @@ const std::string &ui::omap::point_markers::note_at( const tripoint_abs_omt &whe
 void ui::omap::force_quit()
 {
     overmap_ui::generated_omts.clear();
+    g->overmap_data.markers = {};
     g->overmap_data.ui = nullptr;
     g->overmap_data.overmap_only_auto_travel = false;
 }

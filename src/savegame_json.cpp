@@ -5098,6 +5098,9 @@ void basecamp::serialize( JsonOut &json ) const
         if( installed_radio ) {
             json.member( "installed_radio", *installed_radio );
         }
+        if( !map_positions.empty() ) {
+            json.member( "map_positions", map_positions );
+        }
         if( radio_squad ) {
             json.member( "radio_squad", *radio_squad );
         }
@@ -5207,11 +5210,13 @@ void basecamp::deserialize( const JsonObject &data )
     data.read( "liquid_dumping_spots", liquid_dumping_spots );
     data.read( "camp_requests", camp_requests );
     installed_radio.reset();
+    map_positions.clear();
     radio_squad.reset();
     watch_log.clear();
     watch_started = -1;
     data.read( "watch_started", watch_started );
     data.read( "installed_radio", installed_radio );
+    data.read( "map_positions", map_positions );
     data.read( "radio_squad", radio_squad );
     data.read( "watch_log", watch_log );
     data.read( "locker_policy", locker_policy );

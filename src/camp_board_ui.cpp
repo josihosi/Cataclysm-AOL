@@ -315,6 +315,9 @@ static void dispatch( const access &entry, basecamp &camp, const content &live, 
         case command::install_radio:
             camp_radio::offer_installation( entry );
             break;
+        case command::map_positions:
+            camp_radio::manage_positions( entry );
+            break;
         case command::zone:
             edit_zones( r.zone );
             break;

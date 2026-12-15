@@ -645,6 +645,7 @@ class basecamp
 
         std::string board_name() const;
         cata::value_ptr<item> installed_radio;
+        std::map<std::string, tripoint_abs_omt> map_positions;
         std::optional<camp_radio::squad> radio_squad;
         std::vector<std::string> watch_log;
         int watch_started = -1;
