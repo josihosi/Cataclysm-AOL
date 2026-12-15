@@ -19,6 +19,7 @@
 #include "filesystem.h"
 #include "game.h"
 #include "game_constants.h"
+#include "llm_prompt_sections.h"
 #include "llm_runner_status.h"
 #include "generic_factory.h"
 #include "input_context.h"
@@ -3068,9 +3069,18 @@ void options_manager::add_options_debug()
        );
 }
 
+bool llm_prompt::section::enabled( conversation kind ) const
+{
+    const cell mode = policy( kind );
+    return mode == cell::fixed || ( mode == cell::optional && get_option<bool>( option( kind ) ) );
+}
+
 namespace
 {
 bool show_llm_page_on_open = false;
+const std::string llm_prompt_group = "llm_prompt_contents";
+const std::string prompt_preview = "preview";
+const std::string prompt_reset = "reset";
 const std::string llm_test_runner_row = "llm_test_runner";
 const std::string chatgpt_sign_in_row = "llm_chatgpt_sign_in";
 const std::string chatgpt_model_row = "llm_chatgpt_model";
@@ -3181,6 +3191,27 @@ void options_manager::add_options_llm()
         add( "LLM_INTENT_RANDOM_CALL", page, to_translation( "Random calls (turns)" ),
              to_translation( "When greater than zero, allied NPCs can initiate dialogue after roughly this many turns." ),
              0, 500, 0 );
+    } );
+    const Group contents( llm_prompt_group, to_translation( "Prompt contents" ),
+                          to_translation( "Choose which context each conversation can use.  On includes a section when available.  Fixed sections are required.  A dash means unavailable.\nItem and inventory selection, meeting proposals and memory summaries are separate calls." ) );
+    add_option_group( "llm", contents,
+    [&]( const std::string & page ) {
+        // Keep ordinary boolean options in the page for save, reload and cancel.
+        // The menu displays these cells together, one row per prompt section.
+        for( const llm_prompt::section *part : llm_prompt::sections ) {
+            for( const llm_prompt::column &col : llm_prompt::columns ) {
+                if( part->policy( col.kind ) == llm_prompt::cell::optional ) {
+                    add( part->option( col.kind ), page, to_translation( part->label ),
+                         to_translation( part->description ), true );
+                }
+            }
+        }
+        auto &items = find_page( page ).items_;
+        items.emplace_back( ItemType::PromptRow, prompt_preview, llm_prompt_group );
+        for( const llm_prompt::section *part : llm_prompt::sections ) {
+            items.emplace_back( ItemType::PromptRow, part->id, llm_prompt_group );
+        }
+        items.emplace_back( ItemType::PromptRow, prompt_reset, llm_prompt_group );
     } );
     add( "LLM_INTENT_REPETITION_PENALTY", "llm", translation(), translation(),
          0.5f, 2.0f, 1.0f, 0.05f, COPT_ALWAYS_HIDE );
@@ -3709,6 +3740,136 @@ struct string_col {
     string_col() : col( c_black ) { }
     string_col( const std::string &s, nc_color col ) : s( s ), col( col ) { }
 };
+
+const llm_prompt::section &prompt_section( const std::string &id )
+{
+    for( const llm_prompt::section *part : llm_prompt::sections ) {
+        if( part->id == id ) {
+            return *part;
+        }
+    }
+    cata_fatal( "Unknown prompt section" );
+}
+
+// The options menu owns vertical navigation, scrolling, saving and cancellation.
+// Only the column cursor and the full-width rows are specific to this group.
+struct prompt_table {
+    static constexpr int count = llm_prompt::columns.size();
+    int selected = 0;
+
+    static int cell_width( const catacurses::window &w ) {
+        return std::max( 1, ( getmaxx( w ) - 32 ) / count );
+    }
+
+    static int left( const catacurses::window &w ) {
+        return getmaxx( w ) - count * cell_width( w );
+    }
+
+    bool select_column( const catacurses::window &w, int x ) {
+        if( x < left( w ) || x >= getmaxx( w ) ) {
+            return false;
+        }
+        selected = ( x - left( w ) ) / cell_width( w );
+        return true;
+    }
+
+    void draw( const catacurses::window &w, int y, const std::string &id, bool focus ) const {
+        mvwhline( w, point( 0, y ), ' ', getmaxx( w ) );
+        if( focus ) {
+            mvwprintz( w, point( 1, y ), c_yellow, ">>" );
+        }
+        if( id == prompt_reset ) {
+            mvwprintz( w, point( 5, y ), focus ? hilite( c_white ) : c_white,
+                       _( "Reset prompt defaults" ) );
+            return;
+        }
+        const llm_prompt::section *part = id == prompt_preview || id == llm_prompt_group ?
+                                          nullptr : &prompt_section( id );
+        trim_and_print( w, point( 5, y ), left( w ) - 6, focus ? c_yellow : c_white,
+                        part ? _( part->label ) : id == prompt_preview ? _( "Preview last prompt" ) :
+                        _( "Prompt contents" ) );
+        const int width = cell_width( w );
+        for( int i = 0; i < count; ++i ) {
+            const auto &col = llm_prompt::columns[i];
+            std::string value;
+            nc_color color = c_light_blue;
+            if( !part ) {
+                value = _( col.label );
+            } else if( part->policy( col.kind ) == llm_prompt::cell::unavailable ) {
+                value = "—";
+                color = c_dark_gray;
+            } else if( part->policy( col.kind ) == llm_prompt::cell::fixed ) {
+                value = _( "Fixed" );
+                color = c_light_gray;
+            } else {
+                const bool on = part->enabled( col.kind );
+                value = on ? _( "On" ) : _( "Off" );
+                color = on ? c_light_green : c_light_red;
+            }
+            const int x = left( w ) + i * width + std::max( 0, ( width - utf8_width( value ) ) / 2 );
+            trim_and_print( w, point( x, y ), width - 1, focus && selected == i ? hilite( color ) :
+                            color, value );
+        }
+    }
+
+    std::string tooltip( const std::string &id ) const {
+        if( id == prompt_reset ) {
+            return _( "Press Enter to turn on all optional prompt sections for every conversation.  This leaves your models, templates and other settings alone." );
+        }
+        const auto &col = llm_prompt::columns[selected];
+        std::string text = string_format( _( "%1$s — %2$s" ), _( col.label ), _( col.description ) );
+        if( id == prompt_preview ) {
+            return text + "\n" +
+                   _( "Left/right selects a conversation.  Enter shows the last prompt rendered in this game.  It may contain private dialogue.  Viewing it stays local and sends nothing." );
+        }
+        const llm_prompt::section &part = prompt_section( id );
+        text += "\n" + std::string( _( part.description ) ) + "\n";
+        switch( part.policy( col.kind ) ) {
+            case llm_prompt::cell::unavailable:
+                text += _( "Unavailable for this conversation." );
+                break;
+            case llm_prompt::cell::fixed:
+                text += _( "Fixed for this conversation." );
+                break;
+            case llm_prompt::cell::optional:
+                text += _( "Enter toggles this section.  On includes it when available." );
+                break;
+        }
+        return text + "\n" + _( "Up/down selects a section.  Left/right selects a conversation." );
+    }
+
+    void handle( const std::string &id, const std::string &action ) {
+        if( id == prompt_reset ) {
+            if( action == "CONFIRM" && query_yn( _( "Reset all prompt sections to their defaults?" ) ) ) {
+                for( const llm_prompt::section *part : llm_prompt::sections ) {
+                    for( const auto &col : llm_prompt::columns ) {
+                        if( part->policy( col.kind ) == llm_prompt::cell::optional ) {
+                            get_options().get_option( part->option( col.kind ) ).setValue( "true" );
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if( action == "LEFT" || action == "RIGHT" ) {
+            selected = ( selected + count + ( action == "LEFT" ? -1 : 1 ) ) % count;
+            return;
+        }
+        const auto &col = llm_prompt::columns[selected];
+        if( id == prompt_preview ) {
+            const std::string prompt = llm_prompt::last_rendered( col.kind );
+            scrollable_text( []() {
+                return catacurses::newwin( TERMY, TERMX, point::zero );
+            }, string_format( _( "%s — last rendered prompt" ), _( col.label ) ),
+            prompt.empty() ? _( "No prompt rendered for this conversation in this game yet." ) : prompt );
+        } else {
+            const llm_prompt::section &part = prompt_section( id );
+            if( part.policy( col.kind ) == llm_prompt::cell::optional ) {
+                get_options().get_option( part.option( col.kind ) ).setNext();
+            }
+        }
+    }
+};
 } // namespace
 
 std::string options_manager::show( bool ingame, const bool world_options_only, bool with_tabs )
@@ -3745,6 +3906,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
     int iCurrentPage = world_options_only ? iWorldOptPage : open_llm ? llm_page : 0;
     int iCurrentLine = 0;
     int iStartPos = 0;
+    prompt_table prompts;
 
     std::unordered_map<std::string, bool> groups_state;
     groups_state.emplace( "", true ); // Non-existent group
@@ -3757,7 +3919,8 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                OPTIONS.at( "LLM_INTENT_BACKEND" ).getValue() == "chatgpt";
     };
     const auto option_visible = [&]( const PageItem &it ) {
-        return groups_state[it.group] && !get_options().get_option( it.data ).is_hidden() &&
+        return it.group != llm_prompt_group && groups_state[it.group] &&
+               !get_options().get_option( it.data ).is_hidden() &&
                ( iCurrentPage != llm_page || llm_option_visible( it.data,
                        OPTIONS.at( "LLM_INTENT_BACKEND" ).getValue() ) );
     };
@@ -3881,6 +4044,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
             {
                 case ItemType::GroupHeader:
                     return group_visible( it );
+                case ItemType::PromptRow:
                 case ItemType::BlankLine:
                     return groups_state[it.group];
                 case ItemType::Option:
@@ -3997,6 +4161,7 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
         // 2 for the space between name and value column, 3 for the ">> "
         const size_t name_width = value_col - name_col - 2 - 3;
         const size_t value_width = getmaxx( w_options ) - value_col;
+        bool prompt_headings_visible = false;
         //Draw options
         for( int i = iStartPos;
              i < iStartPos + ( iContentHeight > static_cast<int>( visible_items.size() ) ?
@@ -4004,14 +4169,21 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
 
             int line_pos = i - iStartPos; // Current line position in window.
 
+            const PageItem &curr_item = page_items[visible_items[i]];
+            bool is_selected = visible_items[i] == iCurrentLine;
+            if( curr_item.type == ItemType::PromptRow ) {
+                prompts.draw( w_options, line_pos, curr_item.data, is_selected );
+                prompt_headings_visible |= curr_item.data == prompt_preview;
+                opt_line_map.emplace( visible_items[i], inclusive_rectangle<point>( point( 1, line_pos ),
+                                      point( getmaxx( w_options ) - 1, line_pos ) ) );
+                continue;
+            }
             mvwprintz( w_options, point( 1, line_pos ), c_white, "%d", visible_items[i] + 1 );
 
-            bool is_selected = visible_items[i] == iCurrentLine;
             if( is_selected ) {
                 mvwprintz( w_options, point( name_col, line_pos ), c_yellow, ">>" );
             }
 
-            const PageItem &curr_item = page_items[visible_items[i]];
             auto name_value = fmt_name_value( curr_item, is_selected );
 
             const std::string name = utf8_truncate( name_value.first.s, name_width );
@@ -4060,7 +4232,8 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
         wnoutrefresh( w_options_header );
 
         const PageItem &curr_item = page_items[iCurrentLine];
-        std::string tooltip = curr_item.fmt_tooltip( curr_item.group, cOPTIONS );
+        std::string tooltip = curr_item.type == ItemType::PromptRow ? prompts.tooltip( curr_item.data ) :
+                              curr_item.fmt_tooltip( curr_item.group, cOPTIONS );
         if( curr_item.data == llm_test_runner_row ) {
             if( runner_save_failed ) {
                 tooltip += "\n" + std::string( _( "Could not save the options. Check the game config folder." ) );
@@ -4072,6 +4245,9 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
             tooltip += "\n" + chatgpt_detail;
         }
         fold_and_print( w_options_tooltip, point::zero, iMinScreenWidth - 2, c_white, tooltip );
+        if( curr_item.type == ItemType::PromptRow && !prompt_headings_visible ) {
+            prompts.draw( w_options_tooltip, iTooltipHeight - 1, llm_prompt_group, false );
+        }
 
         if( ingame && iCurrentPage == iWorldOptPage ) {
             mvwprintz( w_options_tooltip, point( 3, 5 ), c_light_red, "%s", _( "Note: " ) );
@@ -4208,6 +4384,8 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                     return false;
                 case ItemType::GroupHeader:
                     return group_visible( curr_item );
+                case ItemType::PromptRow:
+                    return groups_state[curr_item.group];
                 case ItemType::Option:
                     return option_visible( curr_item );
                 default:
@@ -4256,6 +4434,12 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                 [&iCurrentLine, &psize]( const std::pair<int, inclusive_rectangle<point>> &p ) {
                     iCurrentLine = clamp<int>( p.first, 0, psize - 1 );
                 } ) > 0;
+                if( found_opt && page_items[iCurrentLine].type == ItemType::PromptRow &&
+                    page_items[iCurrentLine].data != prompt_reset &&
+                    !prompts.select_column( w_options, coord->x ) ) {
+                    // Hovering a row label selects it without changing a cell.
+                    found_opt = false;
+                }
                 if( found_opt && action == "SELECT" ) {
                     action = "CONFIRM";
                 }
@@ -4280,6 +4464,26 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
                     iCurrentLine = page_items.size() - 1;
                 }
             } while( !is_selectable( iCurrentLine ) );
+            recalc_startpos = true;
+        } else if( iCurrentPage == llm_page && ( action == "PAGE_DOWN" || action == "PAGE_UP" ) ) {
+            // Count only visible rows. Each table row can own several saved options.
+            const int step = action == "PAGE_DOWN" ? 1 : -1;
+            int remaining = scroll_rate;
+            for( int i = iCurrentLine + step; i >= 0 && i < recmax; i += step ) {
+                if( is_selectable( i ) ) {
+                    iCurrentLine = i;
+                    if( --remaining == 0 ) {
+                        break;
+                    }
+                }
+            }
+            if( remaining == scroll_rate ) {
+                // Wrap at the first and last selectable rows, as on the other tabs.
+                iCurrentLine = step > 0 ? 0 : recmax - 1;
+                while( !is_selectable( iCurrentLine ) ) {
+                    iCurrentLine += step;
+                }
+            }
             recalc_startpos = true;
         } else if( action == "PAGE_DOWN" ) {
             if( iCurrentLine == recmax - 1 ) {
@@ -4332,6 +4536,9 @@ std::string options_manager::show( bool ingame, const bool world_options_only, b
         } else if( action == "RIGHT" || action == "LEFT" || action == "CONFIRM" ) {
             const PageItem &curr_item = page_items[iCurrentLine];
             switch( curr_item.type ) {
+                case ItemType::PromptRow:
+                    prompts.handle( curr_item.data, action );
+                    break;
                 case ItemType::Option: {
                     on_select_option();
                     break;

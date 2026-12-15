@@ -302,7 +302,7 @@ void zone_manager_ui::zones_manager_draw_borders( const catacurses::window &w_bo
     wnoutrefresh( w_info_border );
 }
 
-void zone_manager_ui::display_zone_manager()
+void zone_manager_ui::display_zone_manager( const zone_type_id &focus )
 {
     map &here = get_map();
     avatar &u = get_avatar();
@@ -426,6 +426,20 @@ void zone_manager_ui::display_zone_manager()
     };
 
     auto zones = get_zones();
+    bool offer_add = false;
+    if( !focus.is_empty() ) {
+        const auto match = std::find_if( zones.begin(), zones.end(),
+        [&focus]( const zone_manager::ref_zone_data & entry ) {
+            return entry.get().get_type() == focus;
+        } );
+        if( match != zones.end() ) {
+            active_index = std::distance( zones.begin(), match );
+        } else {
+            // Offer the normal type picker with this row selected. Nothing is
+            // created until the player accepts the type, options and bounds.
+            offer_add = mgr.has_type( focus );
+        }
+    }
 
     auto zones_manager_options = [&]() {
         werase( w_zones_options );
@@ -785,7 +799,12 @@ void zone_manager_ui::display_zone_manager()
 
         // The actual Zone Manager owner alone consumes a semantic request;
         // accepted actions still traverse its ordinary native branches below.
-        if( semantic_scope && semantic_scope->consume_request() && !semantic_native_action.empty() ) {
+        const bool initial_add = offer_add;
+        if( offer_add ) {
+            offer_add = false;
+            action = "ADD_ZONE";
+        } else if( semantic_scope && semantic_scope->consume_request() &&
+                   !semantic_native_action.empty() ) {
             action = semantic_native_action;
         } else {
             action = ctxt.handle_input();
@@ -806,7 +825,7 @@ void zone_manager_ui::display_zone_manager()
 
         if( action == "ADD_ZONE" ) {
             do { // not a loop, just for quick bailing out if canceled
-                const auto maybe_id = mgr.query_type();
+                const auto maybe_id = mgr.query_type( false, focus );
                 if( !maybe_id.has_value() ) {
                     break;
                 }
@@ -869,6 +888,9 @@ void zone_manager_ui::display_zone_manager()
                 stuff_changed = true;
             } while( false );
 
+            if( initial_add && !stuff_changed ) {
+                quit = true;
+            }
             blink = false;
         } else if( action == "ADD_PERSONAL_ZONE" ) {
             do { // not a loop, just for quick bailing out if canceled

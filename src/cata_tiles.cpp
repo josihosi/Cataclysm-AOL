@@ -50,6 +50,7 @@
 #include "sdl_gamepad.h"
 #include "item.h"
 #include "item_factory.h"
+#include "item_uid.h"
 #include "itype.h"
 #include "json.h"
 #include "json_loader.h"
@@ -75,6 +76,7 @@
 #include "overlay_ordering.h"
 #include "overmap.h"
 #include "pixel_minimap.h"
+#include "rng.h"
 #include "scent_map.h"
 #include "sdl_renderer_recovery.h"
 #include "sdl_utils.h"
@@ -2963,6 +2965,10 @@ bool cata_tiles::draw_from_id_string_internal( const std::string &id, TILE_CATEG
                 col = t.color;
             }
         } else if( category == TILE_CATEGORY::ITEM ) {
+            // Restoring the map after a menu must not allocate world IDs
+            // or reroll outcomes to get a missing sprite's symbol and color.
+            const scoped_item_preview preview;
+            restore_on_out_of_scope<cata_default_random_engine> restore_rng( rng_get_engine() );
             item tmp;
             if( string_starts_with( found_id, "corpse_" ) ) {
                 tmp = item( itype_corpse, calendar::turn_zero );

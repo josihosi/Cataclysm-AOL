@@ -8538,7 +8538,7 @@ std::list<item> vehicle::use_charges( map &here, const vpart_position &vp, const
 
     if( const std::optional<vpart_reference> cargo_vp = vp.cargo() ) {
         const vehicle_cursor cur( cargo_vp->vehicle(), cargo_vp->part_index() );
-        std::list<item> tmp = cargo_vp->items().use_charges( type, quantity, vp.pos_bub( here ),
+        std::list<item> tmp = cargo_vp->items().use_charges( here, type, quantity, vp.pos_bub( here ),
                               cur, filter, in_tools );
         ret.splice( ret.end(), tmp );
         if( quantity <= 0 ) {

@@ -1,10 +1,14 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "active_item_cache.h"
@@ -28,20 +32,28 @@
 #include "path_info.h"
 #include "coordinates.h"
 #include "creature.h"
+#include "dialogue.h"
 #include "faction.h"
+#include "filesystem.h"
 #include "game.h"
 #include "llm_intent.h"
+#include "llm_prompt_sections.h"
 #include "map.h"
 #include "map_helpers.h"
 #include "map_helpers_tests.h"
 #include "messages.h"
 #include "monster.h"
 #include "npc.h"
+#include "npc_chat.h"
 #include "npctalk.h"
+#include "options.h"
 #include "options_helpers.h"
 #include "player_helpers.h"
 #include "player_activity.h"
 #include "point.h"
+#include "radio_dialogue.h"
+#include "radio_memory.h"
+#include "talker.h"
 #include "type_id.h"
 
 static const faction_id faction_your_followers( "your_followers" );
@@ -49,6 +61,7 @@ static const furn_str_id furn_f_parkour_bars( "f_parkour_bars" );
 static const mtype_id mon_zombie( "mon_zombie" );
 static const string_id<npc_template> npc_template_test_talker( "test_talker" );
 static const ter_str_id ter_t_rock_wall( "t_rock_wall" );
+static const trait_id trait_BGSS_Prepper_2( "BGSS_Prepper_2" );
 
 namespace
 {
@@ -102,6 +115,19 @@ TEST_CASE( "llm_intent_snapshot_includes_attitude_and_lettered_targets", "[llm_i
 
     const std::string snapshot = llm_intent::build_snapshot_for_test( listener, "Hold there.",
                                  "req-snapshot" );
+
+    const size_t character = snapshot.find( "Your character\n" );
+    const size_t state = snapshot.find( "Current state\n" );
+    const size_t map_pos = snapshot.find( "Local map\n" );
+    const size_t legend = snapshot.find( "\nlegend:\n" );
+    const size_t history = snapshot.find( "Recent conversation newest first:" );
+    const size_t utterance = snapshot.find( "player utterance: Hold there." );
+    REQUIRE( utterance != std::string::npos );
+    CHECK( character < state );
+    CHECK( state < map_pos );
+    CHECK( map_pos < legend );
+    CHECK( legend < history );
+    CHECK( history < utterance );
 
     CHECK( snapshot.find( "creature legend with attitude and threat level:" ) != std::string::npos );
     CHECK( snapshot.find( "map axes: +x east/right, -x west/left, +y north/up, -y south/down" ) !=
@@ -158,6 +184,324 @@ TEST_CASE( "llm_intent_request_has_no_output_generation_limit", "[llm_intent][re
     CHECK_FALSE( request.has_member( "max_new_tokens" ) );
     CHECK_FALSE( request.has_member( "max_length" ) );
 }
+
+TEST_CASE( "section settings preserve custom follower and radio templates",
+           "[llm_prompt][llm_intent]" )
+{
+    setup_snapshot_test_scene();
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 50, 0 ) );
+    npc &who = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Test ally" );
+    who.set_fac( faction_your_followers );
+    who.add_llm_intent_memory( "OLD_EXCHANGE", "Yes.", { "idle" } );
+    who.add_llm_overheard_memory( "Other", "OVERHEARD_LINE", {} );
+    const std::string line = "Keep {{snapshot}} literal.";
+    const auto render = [&]() {
+        return llm_intent::build_snapshot_for_test( who, line, "req-custom" );
+    };
+    const std::string original = render();
+    REQUIRE( original.find( "OLD_EXCHANGE" ) != std::string::npos );
+    REQUIRE( original.find( "OVERHEARD_LINE" ) != std::string::npos );
+    REQUIRE( original.find( "your_state[0-10]" ) != std::string::npos );
+
+    namespace fs = std::filesystem;
+    const std::string config = PATH_INFO::config_dir();
+    const fs::path scratch = fs::u8path( config ) / fs::u8path( "prompt-override-test" );
+    REQUIRE( fs::create_directory( scratch ) );
+    on_out_of_scope cleanup( [&]() {
+        PATH_INFO::set_config_dir( config );
+        fs::remove_all( scratch );
+    } );
+    PATH_INFO::set_config_dir( scratch.u8string() + "/" );
+    const fs::path prompts = scratch / fs::u8path( "llm_prompts" );
+    REQUIRE( fs::create_directory( prompts ) );
+    const fs::path file = prompts / fs::u8path( "npc_action_prompt.txt" );
+    const std::string custom = "My rules {{action_list_with_target}}\n{{snapshot}}\nMy closing line";
+    std::ofstream( file ) << custom;
+    {
+        const override_option history( "LLM_PROMPT_FOLLOWER_HISTORY", "false" );
+        const override_option condition( "LLM_PROMPT_FOLLOWER_CONDITION", "false" );
+        const override_option equipment( "LLM_PROMPT_FOLLOWER_EQUIPMENT", "false" );
+        const std::string snapshot = render();
+        const std::string prompt = llm_intent::build_action_prompt_for_test( who.get_name(), line,
+                                   snapshot );
+        CHECK( prompt.find( "My rules " ) == 0 );
+        CHECK( prompt.find( snapshot + "\nMy closing line" ) != std::string::npos );
+        CHECK( prompt.find( "Recent conversation" ) == std::string::npos );
+        CHECK( prompt.find( "OLD_EXCHANGE" ) == std::string::npos );
+        CHECK( prompt.find( "OVERHEARD_LINE" ) == std::string::npos );
+        CHECK( prompt.find( "your_state[0-10]" ) == std::string::npos );
+        CHECK( prompt.find( "bandage_possible" ) == std::string::npos );
+        CHECK( prompt.find( "your_emotions[0-10]" ) != std::string::npos );
+        CHECK( prompt.find( "move=<dx>,<dy> <state>" ) != std::string::npos );
+        CHECK( prompt.find( "attack=<target>" ) != std::string::npos );
+        CHECK( prompt.find( "player friendly threat=" ) != std::string::npos );
+        CHECK( prompt.find( "player utterance: " + line ) != std::string::npos );
+    }
+    CHECK( render() == original );
+    CHECK( read_entire_file( file ) == custom );
+
+    // A hand-edited sentence can mix disabled fields with required ones.
+    const override_option enabled( "LLM_INTENT_ENABLE", "true" );
+    const override_option debug( "DEBUG_LLM_INTENT_LOG", "false" );
+    const override_option backend( "LLM_INTENT_BACKEND", "openvino" );
+    const override_option model_dir( "LLM_INTENT_MODEL_DIR", "" );
+    const fs::path radio_file = prompts / fs::u8path( "radio/conversation.txt" );
+    REQUIRE( fs::create_directory( radio_file.parent_path() ) );
+    const cata_path bundled = PATH_INFO::datadir_path() / "llm_prompts/radio/conversation.txt";
+    const std::string edited = "Custom {{npc_name}} [{{inventory}}] {{state}}\n" +
+                               read_entire_file( bundled.get_unrelative_path() );
+    std::ofstream( radio_file ) << edited;
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, who.getID(), {} };
+    const auto air = [&]() {
+        radio_dialogue::request_reply( who, contact, 7, "Anybody there?", "" ).get();
+        return llm_prompt::last_rendered( llm_prompt::conversation::radio );
+    };
+    {
+        const override_option pack( "LLM_PROMPT_RADIO_INVENTORY", "false" );
+        const std::string filtered = air();
+        CHECK( filtered.find( "Custom Test ally [] morale=" ) != std::string::npos );
+        CHECK( filtered.find( "your carried inventory:" ) == std::string::npos );
+        CHECK( filtered.find( "{{inventory}}" ) == std::string::npos );
+    }
+    {
+        const override_option pack( "LLM_PROMPT_RADIO_INVENTORY", "true" );
+        CHECK( air().find( "your carried inventory:" ) != std::string::npos );
+    }
+    CHECK( read_entire_file( radio_file ) == edited );
+    llm_prompt::clear_previews();
+}
+
+TEST_CASE( "each optional prompt cell controls its own part of the rendered turn",
+           "[llm_prompt][llm_intent]" )
+{
+    using llm_prompt::conversation;
+    const override_option enabled( "LLM_INTENT_ENABLE", "true" );
+    const override_option debug( "DEBUG_LLM_INTENT_LOG", "false" );
+    const override_option status( "DEBUG_LLM_INTENT_UI", "false" );
+    // This configuration fails before launching a subprocess, after assembly.
+    const override_option backend( "LLM_INTENT_BACKEND", "openvino" );
+    const override_option model_dir( "LLM_INTENT_MODEL_DIR", "" );
+    setup_snapshot_test_scene();
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 50, 0 ) );
+    npc &who = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Test ally" );
+    who.set_fac( faction_your_followers );
+    who.set_mutation( trait_BGSS_Prepper_2 );
+    who.add_llm_intent_memory( "OLD_WORDS", "Yes.", { "idle" } );
+    dialogue d( get_talker_for( get_avatar() ), get_talker_for( who ) );
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, who.getID(), {} };
+    const std::string key = radio_memory::key_for( contact, get_avatar().getID() );
+    const std::string current = "CURRENT_WORDS";
+    const radio_memory::air_identity caller{ "player", key, "Casey", "Test ally" };
+    const radio_memory::turn latest{ 0, true, current, false, caller };
+    const radio_dialogue::shared_context shared{ latest, "Casey" };
+    radio_memory::append( key, true, "OLD_WORDS" );
+    radio_memory::append_heard( key, caller, current, 7 );
+    radio_memory::append( npc_chat::memory_key( who ), true, "OLD_WORDS" );
+    radio_memory::append_meeting_event( npc_chat::memory_key( who ), "OLD_EVENT" );
+    on_out_of_scope cleanup( []() {
+        llm_prompt::clear_previews();
+        radio_memory::clear();
+    } );
+    const auto turn = [&]() {
+        llm_prompt::clear_previews();
+        llm_intent::enqueue_request( who, current );
+        llm_intent::enqueue_ambient_request( who, current );
+        auto air = radio_dialogue::request_reply( who, contact, 7, {}, "LAST_CALL", shared );
+        auto face = npc_chat::request( d, talk_topic( "TALK_ALLY_SOCIAL" ), "OPENING", current );
+        REQUIRE( air.wait_for( std::chrono::seconds( 5 ) ) == std::future_status::ready );
+        REQUIRE( face->result.wait_for( std::chrono::seconds( 5 ) ) == std::future_status::ready );
+        llm_intent::process_responses();
+        for( const llm_prompt::column &col : llm_prompt::columns ) {
+            CAPTURE( col.id );
+            const conversation kind = col.kind;
+            const std::string text = llm_prompt::last_rendered( kind );
+            const bool chat = kind == conversation::in_person;
+            const auto check = [&]( const llm_prompt::section & part, const std::string & marker ) {
+                CAPTURE( marker );
+                CHECK( ( text.find( marker ) != std::string::npos ) == part.enabled( kind ) );
+            };
+            check( llm_prompt::latest, current );
+            check( llm_prompt::voice, "your_tone:" );
+            check( llm_prompt::voice, "your_example_expression:" );
+            check( llm_prompt::actor_card, "\nActor card\n" );
+            check( llm_prompt::follow_mode, "your_follow_mode:" );
+            check( llm_prompt::condition, chat ? "State [0-10]:" : "your_state[0-10]:" );
+            check( llm_prompt::emotions, chat ? "Emotions [0-10]:" : "your_emotions[0-10]:" );
+            check( llm_prompt::personality, chat ? "Personality [0-10]:" : "your_personality[0-10]:" );
+            check( llm_prompt::opinion, chat ? "Your opinion of " : "your_opinion_of_player[0-10]:" );
+            check( llm_prompt::nearby, "threats:" );
+            check( llm_prompt::nearby, "friendlies:" );
+            check( llm_prompt::equipment, chat ? "Wielded:" : "wielded:" );
+            check( llm_prompt::equipment, chat ? "Has bandaging supplies:" : "bandage_possible:" );
+            check( llm_prompt::inventory, "your carried inventory:" );
+            check( llm_prompt::weather, chat ? "Outdoor weather:" : "outdoor weather at your location:" );
+            check( llm_prompt::weather, chat ? "Time:" : "season:" );
+            check( llm_prompt::local_map, chat ? "Positive dx is east" : "map axes:" );
+            check( llm_prompt::local_map, "unlettered creature (not a target handle)" );
+            check( llm_prompt::overmap, chat ? "Familiar overmap" : "Your familiar overmap" );
+            check( llm_prompt::overmap, "Offsets are overmap tiles from @" );
+            check( llm_prompt::history, "OLD_WORDS" );
+            if( chat ) {
+                CHECK( text.find( "The caller's position is unknown." ) == std::string::npos );
+                check( llm_prompt::history, "OLD_EVENT" );
+                check( llm_prompt::history, "OPENING" );
+                check( llm_prompt::history, "Recent dialogue" );
+                check( llm_prompt::commitments, "Quest recollections" );
+                check( llm_prompt::actions, "Allowed intents this turn:" );
+            } else if( kind == conversation::radio ) {
+                CHECK( text.find( "The caller's position is unknown." ) != std::string::npos );
+                check( llm_prompt::history, "LAST_CALL" );
+                check( llm_prompt::commitments, "There is no active radio meeting." );
+                check( llm_prompt::actions, "propose_meeting" );
+                CHECK( text.find( "Latest speaker: Casey (addressed you)" ) != std::string::npos );
+                CHECK( text.find( current ) == text.rfind( current ) );
+            }
+        }
+    };
+    // Exercise the profile as loaded, then flip each cell in isolation.
+    turn();
+    for( const auto *part : llm_prompt::sections ) {
+        for( const auto &col : llm_prompt::columns ) {
+            if( part->policy( col.kind ) == llm_prompt::cell::optional ) {
+                const std::string name = part->option( col.kind );
+                CAPTURE( name );
+                const override_option flip( name, part->enabled( col.kind ) ? "false" : "true" );
+                turn();
+            }
+        }
+    }
+    std::deque<override_option> disabled;
+    for( const auto *part : llm_prompt::sections ) {
+        for( const auto &col : llm_prompt::columns ) {
+            if( part->policy( col.kind ) == llm_prompt::cell::optional ) {
+                disabled.emplace_back( part->option( col.kind ), "false" );
+            }
+        }
+    }
+    turn();
+    const std::string minimal = llm_prompt::last_rendered( conversation::in_person );
+    CHECK( minimal.find( "North up" ) == std::string::npos );
+    CHECK( minimal.find( "Legend" ) == std::string::npos );
+    CHECK( minimal.find( "Current condition and relationships" ) == std::string::npos );
+    CHECK( minimal.find( "Possessions" ) == std::string::npos );
+    CHECK( radio_memory::prepare( key ).recent.size() == 2 );
+}
+
+#if !defined(_WIN32)
+TEST_CASE( "the four conversation prompts reach every runner with the same optional sections off",
+           "[.][llm_prompt_providers][isolated_process]" )
+{
+    using llm_prompt::conversation;
+    using llm_prompt::last_rendered;
+    const override_option enabled( "LLM_INTENT_ENABLE", "true" );
+    const override_option debug( "DEBUG_LLM_INTENT_LOG", "false" );
+    const override_option python( "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" );
+    const override_option model( "LLM_INTENT_OLLAMA_MODEL", "synthetic" );
+    const override_option url( "LLM_INTENT_OLLAMA_URL", "http://127.0.0.1:11434" );
+    const override_option profile_model( "LLM_INTENT_CHATGPT_MODEL", "synthetic" );
+    const override_option api_env( "LLM_INTENT_API_KEY_ENV", "CAOL_NO_FIXTURE_KEY" );
+    const override_option api_model( "LLM_INTENT_API_MODEL", "synthetic" );
+    const override_option directory( "LLM_INTENT_MODEL_DIR", PATH_INFO::user_dir() );
+    const override_option cpu( "LLM_INTENT_DEVICE", "CPU" );
+    const override_option state( "LLM_PROMPT_FOLLOWER_CONDITION", "false" );
+    const override_option follower_history( "LLM_PROMPT_FOLLOWER_HISTORY", "false" );
+    const override_option ambient_history( "LLM_PROMPT_AMBIENT_HISTORY", "false" );
+    const override_option ambient_map( "LLM_PROMPT_AMBIENT_LOCAL_MAP", "false" );
+    const override_option radio_history( "LLM_PROMPT_RADIO_HISTORY", "false" );
+    const override_option inventory( "LLM_PROMPT_RADIO_INVENTORY", "false" );
+    const override_option chat_history( "LLM_PROMPT_IN_PERSON_HISTORY", "false" );
+    const override_option region( "LLM_PROMPT_IN_PERSON_OVERMAP", "false" );
+
+    setup_snapshot_test_scene();
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 50, 0 ) );
+    npc &who = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Test ally" );
+    who.set_fac( faction_your_followers );
+    who.set_attitude( NPCATT_FOLLOW );
+    npc &other = spawn_test_npc_at( point_bub_ms( 51, 51 ), "Bystander" );
+    dialogue d( get_talker_for( get_avatar() ), get_talker_for( who ) );
+    const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, who.getID(), {} };
+    const std::string line = "PROMPT_PROBE";
+    std::map<conversation, std::string> digests;
+    for( const std::string provider : {
+             "ollama", "api", "openvino", "chatgpt"
+         } ) {
+        CAPTURE( provider );
+        const override_option backend( "LLM_INTENT_BACKEND", provider );
+        llm_prompt::clear_previews();
+        const auto check = [&]( conversation kind, std::string_view reply ) {
+            CAPTURE( llm_prompt::columns[static_cast<size_t>( kind )].id );
+            REQUIRE( reply.find( provider + " " ) == 0 );
+            const std::string digest( reply.substr( provider.size() + 1 ) );
+            REQUIRE( digest.size() == 64 );
+            CHECK( digests.emplace( kind, digest ).first->second == digest );
+            CHECK( last_rendered( kind ).find( line ) != std::string::npos );
+        };
+        const auto spoken = [&]( npc & listener ) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds( 10 );
+            while( std::chrono::steady_clock::now() < deadline ) {
+                llm_intent::process_responses();
+                const auto &memory = listener.get_llm_intent_memory();
+                if( !memory.empty() && memory.back().npc_response.find( provider + " " ) == 0 ) {
+                    return memory.back().npc_response;
+                }
+                std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+            }
+            return std::string();
+        };
+        llm_intent::enqueue_requests( { &who }, line );
+        check( conversation::follower, spoken( who ) );
+        const std::string follower = last_rendered( conversation::follower );
+        CHECK( follower.find( "your_state[0-10]" ) == std::string::npos );
+        CHECK( follower.find( "move=<dx>,<dy> <state>" ) != std::string::npos );
+        CHECK( follower.find( "map axes:" ) != std::string::npos );
+        CHECK( follower.find( "creature legend" ) != std::string::npos );
+
+        llm_intent::enqueue_ambient_request( other, line );
+        check( conversation::ambient, spoken( other ) );
+        const std::string ambient = last_rendered( conversation::ambient );
+        CHECK( ambient.find( "your_state[0-10]" ) != std::string::npos );
+        CHECK( ambient.find( "map axes:" ) == std::string::npos );
+        CHECK( ambient.find( "creature legend" ) == std::string::npos );
+        CHECK( ambient.find( "attack=<target>" ) == std::string::npos );
+
+        auto air = radio_dialogue::request_reply( who, contact, 7, line, "LAST_CALL" );
+        REQUIRE( air.wait_for( std::chrono::seconds( 10 ) ) == std::future_status::ready );
+        const radio_dialogue::reply reply = air.get();
+        check( conversation::radio, reply.checked.speech );
+        const std::string radio = last_rendered( conversation::radio );
+        CHECK( radio.find( "your carried inventory:" ) == std::string::npos );
+        CHECK( radio.find( "LAST_CALL" ) == std::string::npos );
+        CHECK( radio.find( "Your familiar overmap" ) != std::string::npos );
+        CHECK( radio.find( "propose_meeting" ) != std::string::npos );
+        REQUIRE( reply.meeting );
+        REQUIRE_FALSE( reply.meeting->sketch.text.empty() );
+        CHECK( radio.find( reply.meeting->sketch.text ) != std::string::npos );
+        CHECK( reply.meeting->caller_message == line );
+        const radio_dialogue::reply offer = radio_dialogue::request_meeting( who, *reply.meeting,
+                                            "" ).get();
+        REQUIRE( offer.focused );
+        CHECK( offer.focused->proposal == "NO_OFFER" );
+        CHECK( last_rendered( conversation::radio ) == radio );
+
+        auto chat = npc_chat::request( d, talk_topic( "TALK_ALLY_SOCIAL" ), "OPENING", line );
+        REQUIRE( chat->result.wait_for( std::chrono::seconds( 10 ) ) == std::future_status::ready );
+        check( conversation::in_person, chat->result.get().text );
+        const std::string face = last_rendered( conversation::in_person );
+        CHECK( face.find( "OPENING" ) == std::string::npos );
+        CHECK( face.find( "Recent dialogue" ) == std::string::npos );
+        CHECK( face.find( "Local surroundings" ) != std::string::npos );
+        CHECK( face.find( "Familiar overmap" ) == std::string::npos );
+        CHECK( face.find( "Allowed intents this turn:" ) != std::string::npos );
+        CHECK( last_rendered( conversation::follower ) == follower );
+        CHECK( last_rendered( conversation::ambient ) == ambient );
+        CHECK( last_rendered( conversation::radio ) == radio );
+    }
+    llm_prompt::clear_previews();
+    for( const auto &col : llm_prompt::columns ) {
+        CHECK( last_rendered( col.kind ).empty() );
+    }
+}
+#endif
 
 TEST_CASE( "llm_intent_can_parse_delta_move_fields", "[llm_intent]" )
 {
@@ -637,11 +981,15 @@ TEST_CASE( "llm_intent_snapshot_does_not_reuse_target_handles_after_z", "[llm_in
 
     const size_t creature_legend_start = snapshot.find(
             "creature legend with attitude and threat level:\n" );
-    const size_t map_axes_start = snapshot.find( "map axes:", creature_legend_start );
+    const size_t map_axes_start = snapshot.find( "map axes:" );
+    const size_t legend_end = snapshot.find( "\n\n", creature_legend_start );
     REQUIRE( creature_legend_start != std::string::npos );
-    REQUIRE( map_axes_start != std::string::npos );
+    REQUIRE( map_axes_start < map_start );
+    REQUIRE( map_start < creature_legend_start );
+    REQUIRE( legend_end != std::string::npos );
     const std::string creature_legend = snapshot.substr(
-                                            creature_legend_start, map_axes_start - creature_legend_start );
+                                            creature_legend_start, legend_end - creature_legend_start );
+    CHECK( std::count( creature_legend.begin(), creature_legend.end(), '\n' ) == 26 );
     CHECK( creature_legend.find( "? ... zombie" ) == std::string::npos );
 
     clear_creatures();

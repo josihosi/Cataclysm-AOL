@@ -38,6 +38,7 @@ class Character;
 class JsonObject;
 class JsonOut;
 class basecamp;
+class basecamp_action_components;
 class character_id;
 class faction;
 class inventory_filter_preset;
@@ -166,7 +167,11 @@ struct camp_llm_request {
     std::string chosen_recipe_name;
     std::string status = "heard";
     std::string approval_state = "not_needed";
+    // Independent of the live job, which is cleared on receipt or recall.
+    std::optional<mission_id> requested_mission;
     mission_id active_mission_id;
+    character_id preferred_worker_npc_id;
+    std::string preferred_worker_name;
     character_id heard_by_npc_id;
     character_id assigned_worker_npc_id;
     std::string assigned_worker_name;
@@ -626,6 +631,15 @@ class basecamp
             bb_pos = new_abs_pos;
         }
         void set_by_radio( bool access_by_radio );
+        bool accessed_by_radio() const {
+            return by_radio;
+        }
+        const std::map<point_rel_omt, expansion_data> &facilities() const {
+            return expansions;
+        }
+        const std::vector<camp_llm_request> &requests() const {
+            return camp_requests;
+        }
 
         std::string board_name() const;
         std::vector<point_rel_omt> directions; // NOLINT(cata-serialize)
@@ -677,7 +691,7 @@ class basecamp
                                 int &sbonus ) const;
         // confirm there is at least 1 loot destination and 1 unsorted loot zone in
         // the camp
-        bool validate_sort_points();
+        bool validate_sort_points( bool offer_setup = true );
         // Validates the expansion data
         expansion_data parse_expansion( std::string_view terrain,
                                         const tripoint_abs_omt &new_pos );
@@ -708,7 +722,8 @@ class basecamp
         item make_fake_food( const nutrients &to_use ) const;
         /// Takes all the food from the camp_food zone and increases the faction
         /// food_supply
-        bool distribute_food( bool player_command = true );
+        bool distribute_food( bool player_command = true,
+                              std::optional<bool> include_vitamins = std::nullopt );
         std::string name_display_of( const mission_id &miss_id );
         void handle_hide_mission( const point_rel_omt &dir );
         void handle_reveal_mission( const point_rel_omt &dir );
@@ -832,19 +847,11 @@ class basecamp
                                const std::map<skill_id, int> &required_skills = {},
                                float exertion_level = 1.0f,
                                const time_duration &travel_time = 0_hours,
-                               const npc_ptr &preselected_choice = nullptr );
-        comp_list
-        start_multi_mission( const mission_id &miss_id, bool must_feed,
-                             const std::string &desc,
-                             // const std::vector<item*>& equipment, //  No support for
-                             // extracting equipment from recipes currently..
-                             const skill_id &skill_tested, int skill_level );
-        comp_list
-        start_multi_mission( const mission_id &miss_id, bool must_feed,
-                             const std::string &desc,
-                             //  const std::vector<item*>& equipment, //  No support
-                             //  for extracting equipment from recipes currently..
-                             const std::map<skill_id, int> &required_skills = {} );
+                               const npc_ptr &preselected_choice = nullptr,
+                               const std::function<bool()> &before_departure = {} );
+        comp_list start_multi_mission( const mission_id &miss_id, bool must_feed,
+                                       const std::string &desc, const std::map<skill_id, int> &required_skills,
+                                       basecamp_action_components &components );
         void start_upgrade( const mission_id &miss_id );
         std::string om_upgrade_description( const std::string &bldg,
                                             const mapgen_arguments &,
@@ -853,7 +860,11 @@ class basecamp
         void worker_assignment_ui();
         void job_assignment_ui();
         void locker_policy_ui();
-        void camp_request_ui();
+        void camp_request_ui( int selected_request = 0 );
+        std::string request_preview( int request_id );
+        int repin_crafting_request( int request_id );
+        bool receive_crafting_request( int request_id );
+        bool can_settle_craft( const npc &worker, int request_id = 0 ) const;
         // Assembles a dummy NPC with all available recipes and uses player input on
         // the regular crafting GUI to determine what to make, batch size, who to
         // assign to making it, etc.
@@ -867,7 +878,8 @@ class basecamp
             const recipe &making, int batch_size, const npc &worker,
             const std::string &source_utterance = "",
             const std::string &requested_item_query = "",
-            const character_id &heard_by_npc_id = character_id() );
+            const character_id &heard_by_npc_id = character_id(),
+            const std::optional<mission_id> &provider = std::nullopt );
         bool handle_heard_camp_request( npc &listener, const std::string &utterance );
         bool approve_crafting_request( int request_id );
         bool complete_crafting_request( const mission_id &miss_id, const npc &worker,
@@ -1008,6 +1020,9 @@ class basecamp
         }
         void form_storage_zones( map &here, const tripoint_abs_ms &abspos );
         map &get_camp_map();
+        // True when this inspection opened a temporary map. Its caller owns
+        // unloading it before any action can write through the camp.
+        bool begin_camp_inspection();
         void unload_camp_map();
         void set_owner( faction_id new_owner );
         faction_id get_owner();
@@ -1019,6 +1034,8 @@ class basecamp
         camp_llm_request *find_camp_request( int request_id );
         camp_llm_request *find_active_crafting_request( const mission_id &miss_id,
                 const character_id &worker_id );
+        bool settle_craft( npc &worker, const std::string &message,
+                           const std::string &skill, int difficulty );
         void add_camp_request_note( camp_llm_request &request, const std::string &kind,
                                     const std::string &text );
         bool can_assign_crafting_worker( const npc &worker, const recipe &making,
@@ -1035,9 +1052,7 @@ class basecamp
             const std::string &preferred_worker_name = "",
             std::string *resolution_note = nullptr,
             std::vector<std::string> *blockers = nullptr );
-        std::vector<std::string> release_crafting_tools( const recipe &making,
-                const mapgen_arguments &args,
-                int batch_size );
+        std::vector<std::string> release_crafting_tools( const recipe &making, int batch_size );
         tripoint_abs_ms patrol_origin() const;
         bool refresh_patrol_shift_cache();
         void clear_patrol_shift_cache();
@@ -1047,7 +1062,10 @@ class basecamp
         // Returns the actual faction object which owns this camp
         faction *fac() const;
         // lazy re-evaluation of available camp resources
+        void restore_legacy_provides( expansion_data &facility );
         void reset_camp_resources( map &here );
+        // Returns true if an inspection was replaced by the live map.
+        bool activate_camp_map();
         void add_resource( const itype_id &camp_resource );
         // Translated name w/ parse_tags evaluated
         std::string name;
@@ -1096,8 +1114,11 @@ class basecamp_action_components
         basecamp_action_components( const recipe &making, const mapgen_arguments &,
                                     int batch_size, basecamp & );
 
-        // Returns true iff all necessary components were successfully chosen
-        bool choose_components();
+        enum class selection { chosen, unavailable, cancelled };
+        // Only a craft launch can request tool handoff. A cancelled
+        // alternative is never a shortage or a reason to retry.
+        selection choose_components( std::vector<std::string> *released_tools = nullptr );
+        bool prepare_to_consume() const;
         void consume_components();
         item_components &consumed_components() {
             return consumed_components_;
@@ -1110,6 +1131,7 @@ class basecamp_action_components
         basecamp &base_;
         std::vector<comp_selection<item_comp>> item_selections_;
         std::vector<comp_selection<tool_comp>> tool_selections_;
+        const requirement_data *chosen_requirements_ = nullptr;
         item_components consumed_components_;
 };
 

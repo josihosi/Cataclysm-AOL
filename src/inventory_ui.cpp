@@ -176,6 +176,26 @@ static item_locator_hint inventory_selector_hint_from_location( const item_locat
     return hint;
 }
 
+static item_location resolve_selector_item( const item_location &location )
+{
+    const item_locator_hint hint = inventory_selector_hint_from_location( location );
+    const item_location found = find_item_by_uid( location->uid().get_value(), hint );
+    if( found || !location->is_book() || !location.is_efile() ) {
+        return found;
+    }
+
+    // Character and map item searches intentionally skip digital files.
+    // Re-resolve the physical reader and require this exact book on it.
+    const item_location reader = location.parent_item();
+    const item_location live = find_item_by_uid( reader->uid().get_value(), hint );
+    if( !live || live != reader ) {
+        return item_location::nowhere;
+    }
+    const std::vector<const item *> files = live->efiles();
+    return std::find( files.begin(), files.end(), location.get_item() ) != files.end() ?
+           location : item_location::nowhere;
+}
+
 static void openclaw_harness_trace_inventory_entry( const std::string &event,
         const std::string &title, const std::string &filter, const std::string &action,
         const std::string &selection_method, const inventory_entry *entry )
@@ -2446,15 +2466,16 @@ void inventory_selector::add_character_ebooks( Character &character )
     } );
 }
 
-void inventory_selector::add_map_items( const tripoint_bub_ms &target, bool add_efiles )
+void inventory_selector::add_map_items( const tripoint_bub_ms &target, bool add_efiles,
+                                        map *source )
 {
-    map &here = get_map();
+    map &here = source ? *source : get_map();
     if( here.accessible_items( target ) ) {
         map_stack items = here.i_at( target );
         const std::string name = to_upper_case( here.name( target ) );
         const item_category map_cat( name, no_translation( name ), translation(), 100 );
-        _add_map_items( target, map_cat, items, [target]( item & it ) {
-            return item_location( map_cursor( tripoint_bub_ms( target ) ), &it );
+        _add_map_items( target, map_cat, items, [&here, target]( item & it ) {
+            return item_location( map_cursor( &here, target ), &it );
         }, add_efiles );
     }
 }
@@ -2473,9 +2494,11 @@ void inventory_selector::add_inaccessible_map_items( const tripoint_bub_ms &targ
     }
 }
 
-void inventory_selector::add_vehicle_items( const tripoint_bub_ms &target, bool add_efiles )
+void inventory_selector::add_vehicle_items( const tripoint_bub_ms &target, bool add_efiles,
+        map *source )
 {
-    const std::optional<vpart_reference> ovp = get_map().veh_at( target ).cargo();
+    map &here = source ? *source : get_map();
+    const std::optional<vpart_reference> ovp = here.veh_at( target ).cargo();
     if( !ovp ) {
         return;
     }
@@ -2610,10 +2633,11 @@ void inventory_selector::add_remote_map_items( tinymap *remote_map, const tripoi
     } );
 }
 
-void inventory_selector::add_basecamp_items( const basecamp &camp, const int nearby_radius_to_skip )
+void inventory_selector::add_basecamp_items( const basecamp &camp, const int nearby_radius_to_skip,
+        map *source )
 {
-    const std::unordered_set<tripoint_abs_ms> tiles = camp.get_storage_tiles();
-    map &here = get_map();
+    const std::unordered_set<tripoint_abs_ms> &tiles = camp.get_storage_tiles();
+    map &here = source ? *source : get_map();
     for( const tripoint_abs_ms &tile : tiles ) {
         const tripoint_bub_ms local_tile = here.get_bub( tile );
         if( nearby_radius_to_skip >= 0 && here.inbounds( local_tile ) &&
@@ -2622,8 +2646,10 @@ void inventory_selector::add_basecamp_items( const basecamp &camp, const int nea
                     rl_dist( u.pos_bub(), local_tile ), 1, 100 ) ) ) {
             continue;
         }
-        add_map_items( local_tile );
-        add_vehicle_items( local_tile );
+        if( here.inbounds( local_tile ) ) {
+            add_map_items( local_tile, false, &here );
+            add_vehicle_items( local_tile, false, &here );
+        }
     }
 }
 
@@ -4065,9 +4091,7 @@ semantic_action_dispatch_result inventory_selector::handle_semantic_request(
         if( !location || std::to_string( location->uid().get_value() ) != *request.stable_id ) {
             continue;
         }
-        const int64_t uid = location->uid().get_value();
-        const item_location resolved = find_item_by_uid( uid,
-                                       inventory_selector_hint_from_location( location ) );
+        const item_location resolved = resolve_selector_item( location );
         if( !resolved || resolved != location ) {
             return { false, "stale_stable_id", "" };
         }

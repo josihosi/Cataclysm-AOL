@@ -2252,7 +2252,7 @@ static void draw_ascii( const catacurses::window &w, overmap_draw_data_t &data )
     }
 
     if( uistate.overmap_show_map_notes ) {
-        const std::string &note_text = overmap_buffer.note( cursor_pos );
+        const std::string &note_text = data.markers.note_at( cursor_pos );
         if( !note_text.empty() ) {
             const std::tuple<char, nc_color, size_t> note_info = get_note_display_info(
                         note_text );
@@ -4286,10 +4286,11 @@ std::pair<std::string, nc_color> oter_symbol_and_color( const tripoint_abs_omt &
         ret.first = "*";
         ret.second = c_red;
         opts.drawn_mission = true;
-    } else if( blink && uistate.overmap_show_map_notes && overmap_buffer.has_note( omp ) ) {
+    } else if( blink && uistate.overmap_show_map_notes &&
+               !g->overmap_data.markers.note_at( omp ).empty() ) {
         // Display notes in all situations, even when not seen
         std::tie( ret.first, ret.second,
-                  std::ignore ) = overmap_ui::get_note_display_info( overmap_buffer.note( omp ) );
+                  std::ignore ) = overmap_ui::get_note_display_info( g->overmap_data.markers.note_at( omp ) );
     } else if( blink && opts.npc_color.count( omp ) != 0 ) {
         // The cache includes Super Clairvoyance travelers on unseen terrain.
         ret.second = opts.npc_color.at( omp ).color;
@@ -4491,14 +4492,17 @@ tripoint_abs_omt ui::omap::choose_point( const std::string &message, bool show_d
 }
 
 tripoint_abs_omt ui::omap::choose_point( const std::string &message, const tripoint_abs_omt &origin,
-        bool show_debug_info, const int distance )
+        bool show_debug_info, const int distance, point_markers markers )
 {
     g->overmap_data = overmap_ui::overmap_draw_data_t();
     g->overmap_data.message = message;
     g->overmap_data.origin_pos = origin;
     g->overmap_data.debug_info = show_debug_info;
     g->overmap_data.distance = distance;
-    return overmap_ui::display();
+    g->overmap_data.markers = std::move( markers );
+    const tripoint_abs_omt result = overmap_ui::display();
+    g->overmap_data.markers = {};
+    return result;
 }
 
 tripoint_abs_omt ui::omap::choose_point( const std::string &message, int z, bool show_debug_info,
@@ -4554,8 +4558,8 @@ std::optional<city> ui::omap::select_city( uilist &cities_menu,
     return ret_val;
 }
 
-void ui::omap::range_mark( const tripoint_abs_omt &origin, int range, bool add_notes,
-                           const std::string &message )
+void ui::omap::point_markers::add_range( const tripoint_abs_omt &origin, int range,
+        const std::string &message )
 {
     std::vector<tripoint_abs_omt> note_pts;
 
@@ -4584,53 +4588,26 @@ void ui::omap::range_mark( const tripoint_abs_omt &origin, int range, bool add_n
         }
     }
 
-    for( tripoint_abs_omt &pt : note_pts ) {
-        if( add_notes ) {
-            if( !overmap_buffer.has_note( pt ) ) {
-                overmap_buffer.add_note( pt, message );
-            }
-        } else {
-            if( overmap_buffer.has_note( pt ) && overmap_buffer.note( pt ) == message ) {
-                overmap_buffer.delete_note( pt );
-            }
-        }
+    for( const tripoint_abs_omt &pt : note_pts ) {
+        marks.emplace( pt, message );
     }
 }
 
-void ui::omap::line_mark( const tripoint_abs_omt &origin, const tripoint_abs_omt &dest,
-                          bool add_notes,
-                          const std::string &message )
+void ui::omap::point_markers::add_path( const std::vector<tripoint_abs_omt> &points )
 {
-    std::vector<tripoint_abs_omt> note_pts = line_to( origin, dest );
-
-    for( const tripoint_abs_omt &pt : note_pts ) {
-        if( add_notes ) {
-            if( !overmap_buffer.has_note( pt ) ) {
-                overmap_buffer.add_note( pt, message );
-            }
-        } else {
-            if( overmap_buffer.has_note( pt ) && overmap_buffer.note( pt ) == message ) {
-                overmap_buffer.delete_note( pt );
-            }
-        }
+    for( const tripoint_abs_omt &pt : points ) {
+        marks.emplace( pt, "R;X: PATH" );
     }
 }
 
-void ui::omap::path_mark(
-    const std::vector<tripoint_abs_omt> &note_pts, bool add_notes,
-    const std::string &message )
+const std::string &ui::omap::point_markers::note_at( const tripoint_abs_omt &where ) const
 {
-    for( const tripoint_abs_omt &pt : note_pts ) {
-        if( add_notes ) {
-            if( !overmap_buffer.has_note( pt ) ) {
-                overmap_buffer.add_note( pt, message );
-            }
-        } else {
-            if( overmap_buffer.has_note( pt ) && overmap_buffer.note( pt ) == message ) {
-                overmap_buffer.delete_note( pt );
-            }
-        }
+    const std::string &note = overmap_buffer.note( where );
+    if( !note.empty() ) {
+        return note;
     }
+    const auto it = marks.find( where );
+    return it == marks.end() ? note : it->second;
 }
 
 void ui::omap::force_quit()

@@ -111,6 +111,7 @@ struct attention_plan;
 struct bionic;
 struct construction;
 struct crafting_cost_context;
+struct crafting_source_exclusions;
 struct dealt_projectile_attack;
 /// @brief Item slot used to apply modifications from food and meds
 struct islot_comestible;
@@ -3916,7 +3917,8 @@ class Character : public Creature, public visitable
         std::list<item> consume_items( map &m, const comp_selection<item_comp> &is, int batch,
                                        const std::function<bool( const item & )> &filter = return_true<item>,
                                        const std::vector<tripoint_bub_ms> &reachable_pts = {}, bool select_ind = false,
-                                       bool disable_preference = false );
+                                       bool disable_preference = false,
+                                       const crafting_source_exclusions *excluded = nullptr );
         // Selects one entry in components using select_item_component and consumes those items.
         std::list<item> consume_items( const std::vector<item_comp> &components, int batch = 1,
                                        const std::function<bool( const item & )> &filter = return_true<item>,

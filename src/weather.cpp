@@ -912,10 +912,9 @@ static units::temperature highest_temp_on_day( time_point &base_date, const trip
     return highest_temp;
 }
 
-static bool has_sunlight_access( const tripoint_bub_ms &pos )
+static bool has_sunlight_access( const map &here, const tripoint_bub_ms &pos )
 {
     tripoint_bub_ms checked_pnt = pos;
-    const map &here = get_map();
     while( checked_pnt.z() < OVERMAP_HEIGHT ) {
         const tripoint_bub_ms pnt_above = {checked_pnt.xy(), checked_pnt.z() + 1 };
         const bool should_check_above = pnt_above.z() < OVERMAP_HEIGHT;
@@ -935,7 +934,7 @@ bool can_creature_see_sky( const Creature &target )
 {
     map &here = get_map();
     const tripoint_bub_ms pos = target.pos_bub( here );
-    if( has_sunlight_access( pos ) ) {
+    if( has_sunlight_access( here, pos ) ) {
         return true;
     }
 
@@ -958,18 +957,24 @@ bool can_creature_see_sky( const Creature &target )
 
 ret_val<void> warm_enough_to_plant( const tripoint_bub_ms &pos, const itype_id &it )
 {
+    return warm_enough_to_plant( get_map(), pos, it );
+}
+
+ret_val<void> warm_enough_to_plant( const map &here, const tripoint_bub_ms &pos,
+                                    const itype_id &it )
+{
     std::map<time_point, units::temperature> planting_times;
 
-    if( !has_sunlight_access( pos ) ) {
+    if( !has_sunlight_access( here, pos ) ) {
         return ret_val<void>::make_failure( _( "Plants need sunlight to grow!  You can't plant there." ) );
     }
 
-    if( get_map().ter( pos ).id() == ter_t_greenhouse_tilled ) {
+    if( here.ter( pos ).id() == ter_t_greenhouse_tilled ) {
         return ret_val<void>::make_success();
     }
 
 
-    const tripoint_abs_ms abs = get_map().get_abs( pos );
+    const tripoint_abs_ms abs = here.get_abs( pos );
     const tripoint_abs_omt checked_omt = project_to<coords::omt>( abs );
 
     const std::vector<std::pair<flag_id, time_duration>> &growth_stages = it->seed->get_growth_stages();

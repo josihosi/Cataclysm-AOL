@@ -14,6 +14,7 @@
 #include "memory_fast.h"
 #include "type_id.h"
 
+class basecamp;
 class JsonOut;
 class JsonValue;
 class item;
@@ -167,9 +168,8 @@ namespace talk_function
 //Identifies which mission set the NPC draws from
 void companion_mission( npc &p );
 
-// Display the available missions and let the player choose one
-bool display_and_choose_opts( mission_data &mission_key, const tripoint_abs_omt &omt_pos,
-                              const std::string &role_id, const std::string &title );
+// Only outposts use the shared mission chooser. Camps have their own board.
+bool display_and_choose_opts( mission_data &mission_key, const std::string &title );
 
 /**
  * Send a companion on an individual mission or attaches them to a group to depart later
@@ -235,7 +235,7 @@ std::vector<comp_rank> companion_rank( const comp_list &available, bool adj = tr
 // silent_failure is used when an additional companion is requested to modify the query and just return
 // without a popup when no companion is found/selected.
 npc_ptr companion_choose( const std::map<skill_id, int> &required_skills = {}, bool silent_failure =
-                              false );
+                              false, const basecamp *camp = nullptr );
 npc_ptr companion_choose_return( const npc &p, const mission_id &miss_id,
                                  const time_point &deadline, bool ignore_parameters = false );
 npc_ptr companion_choose_return( const tripoint_abs_omt &omt_pos, const std::string &role_id,

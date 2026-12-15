@@ -10,6 +10,7 @@
 #include "auto_pickup.h"
 #include "avatar.h"
 #include "calendar.h"
+#include "camp_work.h"
 #include "character.h"
 #include "character_id.h"
 #include "coordinates.h"
@@ -432,15 +433,27 @@ static consumption_result try_consume( npc &p, item_location &it, std::string &r
 
 std::string talker_npc::give_item_to( const bool to_use )
 {
+    bool cancelled = false;
+    return offer_item( to_use, cancelled );
+}
+
+std::string talker_npc::offer_item( const bool to_use, bool &cancelled,
+                                    const std::function<bool()> &can_offer )
+{
+    cancelled = true;
     avatar &player_character = get_avatar();
     if( me_npc->is_hallucination() ) {
         return me_npc->chat_snippets().snip_give_to_hallucination.translated();
     }
     item_location loc = game_menus::inv::titled_menu( player_character, _( "Offer what?" ),
                         _( "You have no items to offer." ) );
-    if( !loc ) {
+    const auto valid_offer = [&]() {
+        return loc && ( !can_offer || ( loc.carrier() == &player_character && can_offer() ) );
+    };
+    if( !valid_offer() ) {
         return me_npc->chat_snippets().snip_give_cancel.translated();
     }
+    cancelled = false;
     item &given = *loc;
 
     if( ( loc == player_character.get_wielded_item() &&
@@ -490,9 +503,13 @@ std::string talker_npc::give_item_to( const bool to_use )
             } else {
                 //if we can wear it with equip changes prompt first
                 can_wear = me_npc->can_wear( given );
-                if( ( can_wear.success() ||
-                      query_yn( can_wear.str() + _( " Should I take something off?" ) ) )
-                    && me_npc->wear_if_wanted( given, reason ) ) {
+                const bool agreed = can_wear.success() ||
+                                    query_yn( can_wear.str() + _( " Should I take something off?" ) );
+                if( !valid_offer() ) {
+                    cancelled = true;
+                    return me_npc->chat_snippets().snip_give_cancel.translated();
+                }
+                if( agreed && me_npc->wear_if_wanted( given, reason ) ) {
                     taken = true;
                 } else {
                     reason = can_wear.str();
@@ -531,6 +548,7 @@ std::string talker_npc::give_item_to( const bool to_use )
         player_character.i_rem( &given );
         player_character.mod_moves( -to_moves<int>( 1_seconds ) );
         me_npc->has_new_items = true;
+        camp_work::supplies_changed( *me_npc );
     }
 
     return reason;

@@ -26,6 +26,7 @@
 #include "input_context.h"
 #include "json.h"
 #include "line.h"
+#include "llm_prompt_sections.h"
 #include "mission.h"
 #include "npc.h"
 #include "npctrade.h"
@@ -538,7 +539,11 @@ messages prompt_for( npc &who, const talk_topic &topic, const std::string &openi
     const bool tense = select_route( who, topic.id ) == route::tense;
     // Both paths use a full card. A private card is never a source for the
     // public persona, even if a caller already has it in memory.
-    const std::string voice = local && !card.empty() ? card : original_card( who.getID() );
+    constexpr llm_prompt::conversation kind = llm_prompt::conversation::in_person;
+    std::string voice;
+    if( llm_prompt::actor_card.enabled( kind ) ) {
+        voice = local && !card.empty() ? card : original_card( who.getID() );
+    }
     std::ostringstream scene;
     if( tense ) {
         scene << "You are on guard in a tense confrontation.";
@@ -548,7 +553,8 @@ messages prompt_for( npc &who, const talk_topic &topic, const std::string &openi
         scene << "You travel independently of them.";
     }
     scene << "\nCurrent encounter: " << topic.id;
-    if( local && !opening.empty() ) {
+    const bool include_history = llm_prompt::history.enabled( kind );
+    if( include_history && local && !opening.empty() ) {
         scene << "\nYour opening words: " << opening;
     }
     std::ostringstream out;
@@ -606,15 +612,17 @@ messages prompt_for( npc &who, const talk_topic &topic, const std::string &openi
     out << "Otherwise just talk. Never claim an action has already succeeded.\n";
     messages result;
     bool event_heading = false;
-    for( const radio_memory::turn &turn : memory.recent ) {
-        if( turn.meeting_event ) {
-            if( !event_heading ) {
-                out << "\nConfirmed events\n";
-                event_heading = true;
+    if( include_history ) {
+        for( const radio_memory::turn &turn : memory.recent ) {
+            if( turn.meeting_event ) {
+                if( !event_heading ) {
+                    out << "\nConfirmed events\n";
+                    event_heading = true;
+                }
+                out << "- " << turn.text << "\n";
+            } else {
+                result.emplace_back( turn.from_player ? "user" : "assistant", turn.text );
             }
-            out << "- " << turn.text << "\n";
-        } else {
-            result.emplace_back( turn.from_player ? "user" : "assistant", turn.text );
         }
     }
     result.insert( result.begin(), { "system", out.str() } );

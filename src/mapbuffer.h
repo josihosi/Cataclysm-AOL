@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "coordinates.h"
+#include "item_uid.h"
 
 class JsonArray;
 class cata_path;
@@ -178,5 +179,21 @@ class mapbuffer
 };
 
 extern mapbuffer MAPBUFFER;
+
+// A temporary view of existing terrain. Borrow resident submaps, but keep
+// cold reads out of the world's next save. A picker that needs real item
+// locations may hand off its selections just before a normal map load.
+class inspection_submaps
+{
+    public:
+        submap *lookup( const tripoint_abs_sm &p );
+        bool activate();
+
+    private:
+        pending_item_uids ids;
+        mapbuffer storage;
+        mapbuffer::existing_submap_reader reader{ storage };
+        std::set<tripoint_abs_sm> pending;
+};
 
 #endif // CATA_SRC_MAPBUFFER_H

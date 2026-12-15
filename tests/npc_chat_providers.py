@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Run the real runner adapters against synthetic transports, with no network or credentials."""
+import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import runpy
 import sys
 import time
@@ -15,9 +17,36 @@ import chatgpt_backend
 
 
 def answer(provider, messages, model=None):
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
     player = messages[-1]["content"]
     system = messages[0]["content"]
     payload = json.dumps(messages)
+    if system.startswith("Use the recent radio exchange and the map"):
+        return "NO_OFFER"
+    if "PROMPT_PROBE" in player:
+        # Compare what the real adapters gave their transports. Only the request
+        # sequence and the Responses API's developer role differ by construction.
+        turns = [("system" if m["role"] == "developer" else m["role"],
+                  re.sub(r"(?m)^id: req_\d+$", "id: REQUEST", m["content"])) for m in messages]
+        digest = hashlib.sha256(json.dumps(turns).encode()).hexdigest()
+        if "attack=<target>" in player:
+            if "your_state[0-10]" in player or "creature legend" not in player:
+                raise ValueError("unfiltered command or missing targets")
+            suffix = "|idle"
+        elif "Your familiar overmap" in system:
+            if "your carried inventory:" in system or len(messages) != 2:
+                raise ValueError("unexpected inventory or radio history")
+            suffix = "|propose_meeting"
+        elif "Allowed intents this turn:" in system:
+            if "Familiar overmap" in system or "Recent dialogue" in system or len(messages) != 2:
+                raise ValueError("unexpected map or dialogue")
+            suffix = ""
+        else:
+            if "map axes:" in player or "creature legend" in player:
+                raise ValueError("unexpected ambient map")
+            suffix = ""
+        return provider + " " + digest + suffix
     if "QUIP_ONLY_180" in payload:
         raise ValueError("short summary reached full conversation")
     if "PRIVATE_STOCK_" in payload or "You carry:" in system:
@@ -90,6 +119,9 @@ def ollama(request, timeout):
     if request.full_url.endswith("/api/show"):
         return io.BytesIO(b'{"model_info":{"architecture":"synthetic"}}')
     data = json.loads(request.data)
+    if "prompt" in data:
+        reply = answer("ollama", data["prompt"], data["model"])
+        return io.BytesIO(json.dumps({"done": True, "response": reply}).encode())
     if "messages" not in data:
         return io.BytesIO(b'{}')
     provider = "remote" if request.host == "fixture.invalid" else "ollama"
@@ -126,7 +158,8 @@ class Pipeline:
         return Config()
 
     def generate(self, messages, config):
-        return SimpleNamespace(texts=[answer("openvino", messages)])
+        reply = answer("openvino", messages)
+        return reply if isinstance(messages, str) else SimpleNamespace(texts=[reply])
 
 
 urllib.request.build_opener = lambda *handlers: SimpleNamespace(open=ollama)

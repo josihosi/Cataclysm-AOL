@@ -46,6 +46,7 @@
 #include "help.h"
 #include "imgui_demo.h"
 #include "localized_comparator.h"
+#include "llm_prompt_sections.h"
 #include "llm_runner_status.h"
 #include "mapbuffer.h"
 #include "mapsharing.h"
@@ -665,6 +666,7 @@ void main_menu::load_char_templates()
 
 bool main_menu::opening_screen()
 {
+    llm_prompt::clear_previews();
     // Preserve the actual dead avatar/world before registry/player disposal.
     // Retry is explicit; no turn or automatic write retry occurs here.
     g->await_retirement_protection();

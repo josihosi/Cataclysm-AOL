@@ -14,6 +14,7 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -63,6 +64,7 @@
 #include "safe_reference.h"
 #include "string_formatter.h"
 #include "submap.h"
+#include "temp_crafting_inventory.h"
 #include "translations.h"
 #include "trap.h"
 #include "type_id.h"
@@ -463,17 +465,26 @@ item_location map::add_item_or_charges_ret_loc( const tripoint_bub_ms &pos, item
     return {};
 }
 
-item &map::add_item_or_charges( const tripoint_bub_ms &pos, item obj, bool overflow )
+tripoint_bub_ms map::plan_item_drop( const tripoint_bub_ms &pos, const item &obj, drop_plan &plan )
 {
     int copies = 1;
-    return *_add_item_or_charges( pos, std::move( obj ), copies, overflow ).first;
+    return _add_item_or_charges( pos, obj, copies, true, {}, &plan ).second;
 }
 
-// clang-tidy is confused and thinks obj can be made into a const reference, but it can't
-// on_drop is not a const function
-// NOLINTNEXTLINE(performance-unnecessary-value-param)
-std::pair<item *, tripoint_bub_ms> map::_add_item_or_charges( const tripoint_bub_ms &pos, item obj,
-        int &copies_remaining, bool overflow )
+item &map::add_item_or_charges( const tripoint_bub_ms &pos, item obj, bool overflow,
+                                const std::function<bool( const item & )> &can_merge )
+{
+    int copies = 1;
+    return *_add_item_or_charges( pos, std::move( obj ), copies, overflow, can_merge ).first;
+}
+
+// A plan borrows the original const item. Copying it would spend an item UID
+// just for looking at a pending delivery.
+template<typename Item>
+std::pair<item *, tripoint_bub_ms> map::_add_item_or_charges( const tripoint_bub_ms &pos,
+        Item &&obj,
+        int &copies_remaining, bool overflow, const std::function<bool( const item & )> &can_merge,
+        drop_plan *plan )
 {
     // Checks if item would not be destroyed if added to this tile
     auto valid_tile = [&]( const tripoint_bub_ms & e ) {
@@ -497,17 +508,32 @@ std::pair<item *, tripoint_bub_ms> map::_add_item_or_charges( const tripoint_bub
 
     // Get how many copies of the item can fit in a tile
     auto how_many_copies_fit = [&]( const tripoint_bub_ms & e ) {
+        planned_drop used;
+        if( plan ) {
+            const auto prior = plan->find( e );
+            if( prior != plan->end() ) {
+                used = prior->second;
+            }
+        }
+        const units::volume volume = obj.volume();
         return std::min( { copies_remaining,
-                           obj.volume() == 0_ml ? INT_MAX : free_volume( e ) / obj.volume(),
-                           static_cast<int>( MAX_ITEM_IN_SQUARE - i_at( e ).size() ) } );
+                           volume == units::volume() ? INT_MAX : ( free_volume( e ) - used.volume ) / volume,
+                           static_cast<int>( MAX_ITEM_IN_SQUARE - i_at( e ).size() ) - used.items } );
     };
 
     // Performs the actual insertion of the object onto the map
     auto place_item = [&]( const tripoint_bub_ms & tile, int &copies ) -> item& {
+        if( plan )
+        {
+            planned_drop &space = ( *plan )[tile];
+            space.volume += obj.volume();
+            ++space.items;
+            return null_item_reference();
+        }
         if( obj.count_by_charges() )
         {
             for( item &e : i_at( tile ) ) {
-                if( e.merge_charges( obj ) ) {
+                if( ( !can_merge || can_merge( e ) ) && e.merge_charges( obj ) ) {
                     return e;
                 }
             }
@@ -531,6 +557,14 @@ std::pair<item *, tripoint_bub_ms> map::_add_item_or_charges( const tripoint_bub
         return { &null_item_reference(), tripoint_bub_ms::invalid };
     }
 
+    const auto consumed_on_drop = [&]( const tripoint_bub_ms & tile ) {
+        if constexpr( std::is_const_v<std::remove_reference_t<Item>> ) {
+            return false;
+        } else {
+            return ( obj.made_of( phase_id::LIQUID ) || !obj.has_flag( flag_DROP_ACTION_ONLY_IF_LIQUID ) ) &&
+                   obj.on_drop( tile, *this );
+        }
+    };
     std::optional<std::pair<item *, tripoint_bub_ms>> first_added;
     int copies_to_add_here = how_many_copies_fit( pos );
 
@@ -538,10 +572,8 @@ std::pair<item *, tripoint_bub_ms> map::_add_item_or_charges( const tripoint_bub
           ( has_flag( ter_furn_flag::TFLAG_LIQUIDCONT, pos ) && obj.made_of( phase_id::LIQUID ) ) ) &&
         copies_to_add_here > 0 ) {
         // Pass map into on_drop, because this map may not be the global map object (in mapgen, for instance).
-        if( obj.made_of( phase_id::LIQUID ) || !obj.has_flag( flag_DROP_ACTION_ONLY_IF_LIQUID ) ) {
-            if( obj.on_drop( pos, *this ) ) {
-                return { &null_item_reference(), tripoint_bub_ms::invalid };
-            }
+        if( consumed_on_drop( pos ) ) {
+            return { &null_item_reference(), tripoint_bub_ms::invalid };
         }
         // If tile can contain items place here...
         copies_remaining -= copies_to_add_here;
@@ -566,11 +598,9 @@ std::pair<item *, tripoint_bub_ms> map::_add_item_or_charges( const tripoint_bub
             if( route( pos, pathfinding_target::point( e ), setting ).empty() ) {
                 continue;
             }
-            if( obj.made_of( phase_id::LIQUID ) || !obj.has_flag( flag_DROP_ACTION_ONLY_IF_LIQUID ) ) {
-                if( obj.on_drop( e, *this ) ) {
-                    return first_added ? first_added.value() : std::make_pair( &null_item_reference(),
-                            tripoint_bub_ms::invalid );
-                }
+            if( consumed_on_drop( e ) ) {
+                return first_added ? first_added.value() : std::make_pair( &null_item_reference(),
+                        tripoint_bub_ms::invalid );
             }
 
             copies_to_add_here = how_many_copies_fit( e );
@@ -1431,7 +1461,7 @@ std::list<item> map::use_amount_square( const tripoint_bub_ms &p, const itype_id
         std::list<item> tmp = use_amount_stack( cur, ovp->items(), type, quantity, filter );
         ret.splice( ret.end(), tmp );
     }
-    map_cursor cur( p );
+    map_cursor cur( this, p );
     std::list<item> tmp = use_amount_stack( cur, i_at( p ), type, quantity, filter );
     ret.splice( ret.end(), tmp );
     return ret;
@@ -1502,9 +1532,24 @@ std::list<item> map::use_amount( const tripoint_bub_ms &origin, const int range,
     return use_amount( reachable_pts, type, quantity, filter, select_ind );
 }
 
+map_stack::iterator map_stack::find_crafting_fuel( const itype_id &fuel, bool by_ammo_type,
+        const crafting_source_exclusions *excluded )
+{
+    return std::find_if( begin(), end(), [&]( const item & candidate ) {
+        if( excluded && excluded->fuel.count( &candidate ) ) {
+            return false;
+        }
+        if( by_ammo_type && candidate.type->ammo && fuel->ammo ) {
+            return candidate.type->ammo->type == fuel->ammo->type;
+        }
+        return candidate.typeId() == fuel;
+    } );
+}
+
 static void use_charges_from_furn( const furn_t &f, const itype_id &type, int &quantity,
                                    map *m, const tripoint_bub_ms &p, std::list<item> &ret,
-                                   const std::function<bool( const item & )> &filter, bool in_tools )
+                                   const std::function<bool( const item & )> &filter, bool in_tools,
+                                   const crafting_source_exclusions *excluded )
 {
     if( m->has_flag( ter_furn_flag::TFLAG_LIQUIDCONT, p ) ) {
         map_stack item_list = m->i_at( p );
@@ -1542,14 +1587,7 @@ static void use_charges_from_furn( const furn_t &f, const itype_id &type, int &q
         map_stack stack = m->i_at( p );
         for( const itype *ammo_itype : f.crafting_ammo_item_types() ) {
             itype_id ammo = ammo_itype->get_id();
-            auto iter = std::find_if( stack.begin(), stack.end(),
-            [ammo, using_ammotype]( const item & i ) {
-                if( using_ammotype && i.type->ammo && ammo->ammo ) {
-                    return i.type->ammo->type == ammo->ammo->type;
-                } else {
-                    return i.typeId() == ammo;
-                }
-            } );
+            const auto iter = stack.find_crafting_fuel( ammo, using_ammotype, excluded );
             if( iter != stack.end() ) {
                 // pseudo tools are per-call and have no uid, so an item filter can
                 // never reject them.  guard on the tile they come from instead.
@@ -1576,7 +1614,7 @@ static void use_charges_from_furn( const furn_t &f, const itype_id &type, int &q
 std::list<item> map::use_charges( const std::vector<tripoint_bub_ms> &reachable_pts,
                                   const itype_id &type, int &quantity,
                                   const std::function<bool( const item & )> &filter,
-                                  basecamp *bcp, bool in_tools )
+                                  basecamp *bcp, bool in_tools, const crafting_source_exclusions *excluded )
 {
     std::list<item> ret;
 
@@ -1603,7 +1641,7 @@ std::list<item> map::use_charges( const std::vector<tripoint_bub_ms> &reachable_
     for( const tripoint_bub_ms &p : reachable_pts ) {
         if( accessible_items( p ) ) {
             const map_cursor cur( this, p );
-            std::list<item> tmp = i_at( p ).use_charges( type, quantity, p, cur, filter,
+            std::list<item> tmp = i_at( p ).use_charges( *this, type, quantity, p, cur, filter,
                                   in_tools );
             ret.splice( ret.end(), tmp );
             if( quantity <= 0 ) {
@@ -1612,14 +1650,15 @@ std::list<item> map::use_charges( const std::vector<tripoint_bub_ms> &reachable_
         }
 
         if( has_furn( p ) ) {
-            use_charges_from_furn( furn( p ).obj(), type, quantity, this, p, ret, filter, in_tools );
+            use_charges_from_furn( furn( p ).obj(), type, quantity, this, p, ret, filter, in_tools,
+                                   excluded );
             if( quantity <= 0 ) {
                 return ret;
             }
         }
 
         const optional_vpart_position vp = veh_at( p );
-        if( vp ) {
+        if( vp && ( !excluded || !excluded->vehicles.count( &vp->vehicle() ) ) ) {
             std::list<item> tmp = vp->vehicle().use_charges( *this, *vp, type, quantity, filter, in_tools );
             ret.splice( ret.end(), tmp );
             if( quantity <= 0 ) {

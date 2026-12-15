@@ -81,14 +81,16 @@ class item_stack
 
         /**
         * Consumes specified charges (or fewer) from the stack
-        * @param what specific type of charge required, e.g. 'battery'
-        * @param qty maximum charges to consume. On return set to number of charges not found (or zero)
+        * @param here Map owning the stack, including remote liquid storage.
+        * @param type Specific type of charge required, e.g. 'battery'
+        * @param quantity Maximum charges to consume. On return, the number still needed.
         * @param pos position at which the charges are being consumed
         * @param filter Must return true for use to occur.
         * @return Duplicates of each item that provided consumed charges
         */
         template <typename veh_or_map_cursor>
-        std::list<item> use_charges( const itype_id &type, int &quantity, const tripoint_bub_ms &pos,
+        std::list<item> use_charges( const map &here, const itype_id &type, int &quantity,
+                                     const tripoint_bub_ms &pos,
                                      const veh_or_map_cursor &cur,
                                      const std::function<bool( const item & )> &filter, bool in_tools = false );
 };

@@ -44,6 +44,7 @@ class basecamp;
 class inventory_selector_preset;
 class item_stack;
 class string_input_popup;
+class map;
 class tinymap;
 class ui_adaptor;
 template <typename E> struct enum_traits;
@@ -677,13 +678,15 @@ class inventory_selector
         bool add_contained_efiles( item_location &container );
         void add_character_items( Character &character, bool add_efiles = false );
         void add_character_ebooks( Character &character );
-        void add_map_items( const tripoint_bub_ms &target, bool add_efiles = false );
+        void add_map_items( const tripoint_bub_ms &target, bool add_efiles = false, map *source = nullptr );
         void add_inaccessible_map_items( const tripoint_bub_ms &target, bool add_efiles = false );
-        void add_vehicle_items( const tripoint_bub_ms &target, bool add_efiles = false );
+        void add_vehicle_items( const tripoint_bub_ms &target, bool add_efiles = false,
+                                map *source = nullptr );
         void add_vehicle_tank_items();
         void add_nearby_items( int radius = 1, bool add_efiles = false );
         void add_remote_map_items( tinymap *remote_map, const tripoint_omt_ms &target );
-        void add_basecamp_items( const basecamp &camp, int nearby_radius_to_skip = -1 );
+        void add_basecamp_items( const basecamp &camp, int nearby_radius_to_skip = -1,
+                                 map *source = nullptr );
         /** Remove all items. */
         void clear_items();
         /** Assign a title. Shown on top of the menu. */

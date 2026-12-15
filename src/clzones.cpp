@@ -156,6 +156,7 @@ zone_manager::zone_manager()
 
 void zone_manager::clear()
 {
+    ++area_revision;
     zones.clear();
     added_vzones.clear();
     changed_vzones.clear();
@@ -759,7 +760,8 @@ std::optional<std::string> zone_manager::query_name( const std::string &default_
     }
 }
 
-std::optional<zone_type_id> zone_manager::query_type( bool personal ) const
+std::optional<zone_type_id> zone_manager::query_type( bool personal,
+        const zone_type_id &focus ) const
 {
     const auto &types = get_manager().get_types();
 
@@ -791,6 +793,9 @@ std::optional<zone_type_id> zone_manager::query_type( bool personal ) const
     for( const auto &pair : types_vec ) {
         const zone_type &type = pair.second;
 
+        if( pair.first == focus ) {
+            as_m.selected = i;
+        }
         as_m.addentry_desc( i++, true, MENU_AUTOASSIGN, type.name(), wrap60( type.desc() ) );
     }
 
@@ -1093,6 +1098,7 @@ bool zone_manager::has_defined( const zone_type_id &type, const faction_id &fac 
 
 void zone_manager::cache_data( bool update_avatar )
 {
+    const auto previous = std::move( area_cache );
     area_cache.clear();
     avatar &player_character = get_avatar();
     tripoint_abs_ms cached_shift = player_character.pos_abs();
@@ -1115,6 +1121,9 @@ void zone_manager::cache_data( bool update_avatar )
                  elem.get_start_point(), elem.get_end_point() ) ) {
             cache.insert( p );
         }
+    }
+    if( previous != area_cache ) {
+        ++area_revision;
     }
 }
 
@@ -1148,6 +1157,7 @@ void zone_manager::cache_avatar_location()
 
 void zone_manager::cache_vzones( map *pmap )
 {
+    const auto previous = std::move( vzone_cache );
     vzone_cache.clear();
     map &here = pmap == nullptr ? get_map() : *pmap;
     auto vzones = here.get_vehicle_zones( here.get_abs_sub().z() );
@@ -1166,6 +1176,9 @@ void zone_manager::cache_vzones( map *pmap )
                  elem->get_start_point(), elem->get_end_point() ) ) {
             cache.insert( p );
         }
+    }
+    if( previous != vzone_cache ) {
+        ++area_revision;
     }
 }
 
@@ -1284,7 +1297,7 @@ bool zone_manager::has_near( const zone_type_id &type, const tripoint_abs_ms &wh
 
 std::vector<zone_data const *> zone_manager::get_near_zones( const zone_type_id &type,
         const tripoint_abs_ms &where, int range,
-        const faction_id &fac ) const
+        const faction_id &fac, map *target ) const
 {
     std::vector<zone_data const *> ret;
     for( const zone_data &zone : zones ) {
@@ -1294,7 +1307,7 @@ std::vector<zone_data const *> zone_manager::get_near_zones( const zone_type_id 
         }
     }
 
-    map &here = get_map();
+    map &here = target ? *target : get_map();
     auto vzones = here.get_vehicle_zones( here.get_abs_sub().z() );
     for( const zone_data *zone : vzones ) {
         if( square_dist( zone->get_center_point(), where ) <= range && zone->get_type() == type &&
@@ -2096,6 +2109,7 @@ bool zone_manager::save_zones( std::string const &suffix )
 
 void zone_manager::load_zones( std::string const &suffix )
 {
+    ++area_revision;
     cata_path const savefile = _savefile( suffix, true );
 
     const auto reader = [this]( const JsonValue & jv ) {

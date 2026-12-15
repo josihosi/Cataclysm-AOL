@@ -1,11 +1,13 @@
 #include "craft_reservation.h"
 #include "llm_intent.h"
+#include "llm_prompt_sections.h"
 #include "llm_runner_status.h"
 #include "llm_prompt_templates.h"
 #include "radio_dialogue.h"
 #include "npc_chat.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -118,6 +120,7 @@ class monster;
 
 namespace
 {
+using llm_prompt::conversation;
 std::mutex llm_intent_log_mutex;
 constexpr const char *llm_intent_log_filename = "llm_intent.log";
 constexpr const char *llm_intent_event_log_filename = "llm_intent_events.log";
@@ -308,6 +311,9 @@ struct llm_intent_request {
     std::string npc_name;
     std::string prompt;
     std::vector<std::pair<std::string, std::string>> messages;
+    // A session-local destination, deliberately absent from request_to_json.
+    std::shared_ptr<std::string> preview;
+    bool include_chat_history = false;
     std::string snapshot;
     std::shared_ptr<npc_chat::stream> chat;
     std::string chat_player_name;
@@ -2409,10 +2415,7 @@ struct npc_dialogue_context {
     bool bandage_possible = false;
 };
 
-enum class dialogue_context_kind { in_person, radio_or_follower };
-
-npc_dialogue_context describe_npc_dialogue( npc &listener,
-        dialogue_context_kind kind = dialogue_context_kind::radio_or_follower )
+npc_dialogue_context describe_npc_dialogue( npc &listener, conversation kind )
 {
     static constexpr size_t max_effects = 6;
     static constexpr size_t max_items = 3;
@@ -2440,7 +2443,7 @@ npc_dialogue_context describe_npc_dialogue( npc &listener,
     if( result.profession.empty() ) {
         result.profession = "no_past";
     }
-    if( kind == dialogue_context_kind::radio_or_follower ) {
+    if( llm_prompt::voice.enabled( kind ) ) {
         result.voice = get_background_summary_for( listener );
     }
     const int morale_scaled = scale_bipolar( listener.get_morale_level(), -100.0, 100.0 );
@@ -2508,9 +2511,12 @@ npc_dialogue_context describe_npc_dialogue( npc &listener,
 
     result.opinion = out.str();
 
+    if( !llm_prompt::equipment.enabled( kind ) ) {
+        return result;
+    }
     const item_location wielded = listener.get_wielded_item();
     result.bandage_possible = listener.has_healing_options().bandage;
-    if( kind == dialogue_context_kind::in_person ) {
+    if( kind == conversation::in_person ) {
         // A container's display name can describe its contents. Use only its
         // base name and skip building the carried equipment list altogether.
         result.wielded = wielded ? sanitize_text( wielded->type->nname( 1 ) ) : "none";
@@ -2671,7 +2677,8 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
             common.erase( old_footer, end - old_footer + std::string_view( "{{utterance}}" ).size() );
         }
     }
-    const npc_dialogue_context context = describe_npc_dialogue( speaker );
+    constexpr conversation kind = conversation::radio;
+    const npc_dialogue_context context = describe_npc_dialogue( speaker, kind );
     const bool has_utterance = !trim_copy( utterance ).empty();
     std::string agreed_meeting = "There is no active radio meeting.";
     for( const mission *quest : get_avatar().get_active_missions() ) {
@@ -2682,6 +2689,42 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
             break;
         }
     }
+    // Drop a whole bundled field when disabled. In a hand-written sentence
+    // remove only the slot, never neighbouring prose or another field.
+    const auto filter = [&]( const llm_prompt::section & part,
+    std::initializer_list<std::string_view> fields ) {
+        if( part.enabled( kind ) ) {
+            return true;
+        }
+        for( const std::string_view field : fields ) {
+            const std::string_view slot = field.substr( field.find( "{{" ) );
+            size_t pos = 0;
+            while( ( pos = common.find( slot, pos ) ) != std::string::npos ) {
+                const size_t prev = common.rfind( '\n', pos );
+                const size_t start = prev == std::string::npos ? 0 : prev + 1;
+                const size_t end = common.find( '\n', pos );
+                if( trim_copy( common.substr( start, end - start ) ) == field ) {
+                    common.erase( start, end == std::string::npos ? end : end - start + 1 );
+                    pos = start;
+                } else {
+                    common.erase( pos, slot.size() );
+                }
+            }
+        }
+        return false;
+    };
+    filter( llm_prompt::voice, { "{{tone_line}}", "{{example_expression_line}}" } );
+    filter( llm_prompt::condition, { "your_state[0-10]: {{state}}" } );
+    filter( llm_prompt::emotions, { "your_emotions[0-10]: {{emotions}}" } );
+    filter( llm_prompt::personality, { "your_personality[0-10]: {{personality}}" } );
+    filter( llm_prompt::opinion, { "your_opinion_of_player[0-10]: {{opinion}}" } );
+    filter( llm_prompt::equipment, { "wielded: {{wielded}}", "weapons: {{weapons}}",
+                                     "bandage_possible: {{bandage_possible}}"
+                                   } );
+    const bool inventory = filter( llm_prompt::inventory, { "your carried inventory: {{inventory}}" } );
+    const bool weather = filter( llm_prompt::weather, { "season: {{season}}",
+                                 "outdoor weather at your location: {{weather}}"
+                                                      } );
     return llm_prompt_templates::render( common, {
         { "{{channel}}", std::to_string( channel ) },
         { "{{known_caller}}", known_caller.empty() ? "unknown caller" : sanitize_text( known_caller ) },
@@ -2703,9 +2746,9 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
         { "{{wielded}}", context.wielded },
         { "{{weapons}}", context.weapons },
         { "{{bandage_possible}}", context.bandage_possible ? "true" : "false" },
-        { "{{inventory}}", radio_inventory( speaker ) },
+        { "{{inventory}}", inventory ? radio_inventory( speaker ) : "" },
         { "{{season}}", calendar::name_season( season_of_year( calendar::turn ) ) },
-        { "{{weather}}", radio_weather( speaker ) },
+        { "{{weather}}", weather ? radio_weather( speaker ) : "" },
         { "{{agreed_mission_and_outcome}}", agreed_meeting },
         { "{{radio_overmap}}", sketch.text +
           "Compare the named places' offsets for directions. If several fit, ask which one. "
@@ -2715,27 +2758,18 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
     } );
 }
 
-std::string build_snapshot_json( npc &listener, const std::string &player_utterance,
-                                 const std::string &request_id )
+std::string recent_conversation( const npc &listener )
 {
-    static constexpr int visible_range = 12;
-    static constexpr size_t max_creatures = 5;
-    std::ostringstream out;
-    out << "id: " << request_id << "\n";
-    out << "player name: " << sanitize_text( get_player_character().get_name() ) << "\n";
-    const std::string utterance_line = sanitize_text( player_utterance );
-    const bool has_player_utterance = !trim_copy( utterance_line ).empty();
-    out << "player utterance present: " << ( has_player_utterance ? "true" : "false" ) << "\n";
-    out << "player utterance: " << utterance_line << "\n\n";
+    std::ostringstream dialogue;
     const std::vector<npc::llm_intent_memory_entry> memory = listener.get_llm_intent_memory();
     const std::vector<npc::llm_overheard_memory_entry> overheard = listener.get_llm_overheard_memory();
-    out << "Recent conversation newest first:\n";
+    dialogue << "Recent conversation newest first:\n";
     if( memory.empty() && overheard.empty() ) {
-        out << "(none)\n\n";
+        dialogue << "(none)\n\n";
     } else {
         const size_t line_count = std::max( memory.size(), overheard.size() );
         for( size_t i = 0; i < line_count; ++i ) {
-            out << "-";
+            dialogue << "-";
             bool has_hours = false;
             bool has_segment = false;
             if( i < memory.size() ) {
@@ -2744,18 +2778,18 @@ std::string build_snapshot_json( npc &listener, const std::string &player_uttera
                 const double hours_ago = to_hours<double>( age );
                 std::ostringstream hours_stream;
                 hours_stream << std::fixed << std::setprecision( 1 ) << hours_ago;
-                out << " hours_ago=" << hours_stream.str();
+                dialogue << " hours_ago=" << hours_stream.str();
                 has_hours = true;
                 if( !entry.player_utterance.empty() ) {
-                    out << " player:\"" << sanitize_text( entry.player_utterance ) << "\"";
+                    dialogue << " player:\"" << sanitize_text( entry.player_utterance ) << "\"";
                     has_segment = true;
                 }
                 if( !entry.npc_response.empty() ) {
-                    out << " You:\"" << sanitize_text( entry.npc_response ) << "\"";
+                    dialogue << " You:\"" << sanitize_text( entry.npc_response ) << "\"";
                     has_segment = true;
                 }
                 if( !entry.actions.empty() ) {
-                    out << " actions=[" << join_action_tokens( entry.actions ) << "]";
+                    dialogue << " actions=[" << join_action_tokens( entry.actions ) << "]";
                     has_segment = true;
                 }
             }
@@ -2766,40 +2800,32 @@ std::string build_snapshot_json( npc &listener, const std::string &player_uttera
                     const double hours_ago = to_hours<double>( age );
                     std::ostringstream hours_stream;
                     hours_stream << std::fixed << std::setprecision( 1 ) << hours_ago;
-                    out << " hours_ago=" << hours_stream.str();
+                    dialogue << " hours_ago=" << hours_stream.str();
                 }
                 if( has_segment ) {
-                    out << " |";
+                    dialogue << " |";
                 }
                 if( !entry.npc_name.empty() ) {
-                    out << " " << sanitize_text( entry.npc_name ) << ":\"";
-                    out << sanitize_text( entry.npc_response ) << "\"";
+                    dialogue << " " << sanitize_text( entry.npc_name ) << ":\"";
+                    dialogue << sanitize_text( entry.npc_response ) << "\"";
                 } else if( !entry.npc_response.empty() ) {
-                    out << " Ally:\"" << sanitize_text( entry.npc_response ) << "\"";
+                    dialogue << " Ally:\"" << sanitize_text( entry.npc_response ) << "\"";
                 }
                 if( !entry.actions.empty() ) {
-                    out << " actions=[" << join_action_tokens( entry.actions ) << "]";
+                    dialogue << " actions=[" << join_action_tokens( entry.actions ) << "]";
                 }
             }
-            out << "\n";
+            dialogue << "\n";
         }
-        out << "\n";
+        dialogue << "\n";
     }
-    const npc_dialogue_context character = describe_npc_dialogue( listener );
-    out << "your_name: " << character.name << "\n";
-    out << "your_profession: " << character.profession << "\n";
-    if( !character.voice.background.empty() ) {
-        out << "your_tone: " << character.voice.background << "\n";
-    }
-    if( !character.voice.expression.empty() ) {
-        out << "your_example_expression: " << character.voice.expression << "\n";
-    }
-    out << "your_follow_mode: " << follower_mode_snapshot_token( listener ) << "\n";
-    out << "your_state[0-10]: " << character.state << "\n";
-    out << "your_emotions[0-10]: " << character.emotions << "\n";
-    out << "your_personality[0-10]: " << character.personality << "\n";
-    out << "your_opinion_of_player[0-10]: " << character.opinion << "\n\n";
+    return dialogue.str();
+}
 
+void write_nearby_creatures( std::ostream &out, npc &listener )
+{
+    static constexpr int visible_range = 12;
+    static constexpr size_t max_creatures = 5;
     const std::vector<creature_snapshot> hostile = filter_visible( listener,
             Creature::Attitude::HOSTILE,
             visible_range );
@@ -2854,34 +2880,113 @@ std::string build_snapshot_json( npc &listener, const std::string &player_uttera
     }
 
     out << "\n";
-
-    out << "wielded: " << character.wielded << "\n";
-    out << "weapons: " << character.weapons << "\n";
-    out << "bandage_possible: " << ( character.bandage_possible ? "true" : "false" ) << "\n\n";
-
-const map_snapshot map_data = build_ascii_map_snapshot( listener, request_id );
-out << "legend:\n" << build_snapshot_legend();
-out << "creature legend with attitude and threat level:\n";
-if( map_data.legend.empty() )
-{
-    out << "(none)\n";
-} else
-{
-    out << map_data.legend << "\n";
 }
-out << "map axes: +x east/right, -x west/left, +y north/up, -y south/down\n";
-out << "map:\n" << map_data.map;
-return out.str();
+
+std::string build_snapshot_json( npc &listener, std::string_view player_utterance,
+                                 const std::string &request_id, conversation kind )
+{
+    const bool follower_layout = kind == conversation::follower;
+    std::ostringstream out;
+    out << "id: " << request_id << "\n";
+    out << "player name: " << sanitize_text( get_player_character().get_name() ) << "\n";
+    const std::string utterance_line = sanitize_text( player_utterance );
+    const bool has_player_utterance = !trim_copy( utterance_line ).empty();
+    std::ostringstream latest;
+    latest << "player utterance present: " << ( has_player_utterance ? "true" : "false" ) << "\n";
+    latest << "player utterance: " << utterance_line << "\n\n";
+    const std::string dialogue = llm_prompt::history.enabled( kind ) ?
+                                 recent_conversation( listener ) : std::string();
+    if( !follower_layout ) {
+        out << latest.str() << dialogue;
+    } else {
+        out << "\nYour character\n";
+    }
+
+    const npc_dialogue_context character = describe_npc_dialogue( listener, kind );
+    out << "your_name: " << character.name << "\n";
+    out << "your_profession: " << character.profession << "\n";
+    if( !character.voice.background.empty() ) {
+        out << "your_tone: " << character.voice.background << "\n";
+    }
+    if( !character.voice.expression.empty() ) {
+        out << "your_example_expression: " << character.voice.expression << "\n";
+    }
+    if( follower_layout ) {
+        out << "\nCurrent state\n";
+    }
+    if( llm_prompt::follow_mode.enabled( kind ) ) {
+        out << "your_follow_mode: " << follower_mode_snapshot_token( listener ) << "\n";
+    }
+    if( llm_prompt::condition.enabled( kind ) ) {
+        out << "your_state[0-10]: " << character.state << "\n";
+    }
+    if( llm_prompt::emotions.enabled( kind ) ) {
+        out << "your_emotions[0-10]: " << character.emotions << "\n";
+    }
+    if( llm_prompt::personality.enabled( kind ) ) {
+        out << "your_personality[0-10]: " << character.personality << "\n";
+    }
+    if( llm_prompt::opinion.enabled( kind ) ) {
+        out << "your_opinion_of_player[0-10]: " << character.opinion << "\n";
+    }
+    out << "\n";
+    if( llm_prompt::nearby.enabled( kind ) ) {
+        write_nearby_creatures( out, listener );
+    }
+    if( llm_prompt::equipment.enabled( kind ) ) {
+        out << "wielded: " << character.wielded << "\n";
+        out << "weapons: " << character.weapons << "\n";
+        out << "bandage_possible: " << ( character.bandage_possible ? "true" : "false" ) << "\n\n";
+    }
+    if( llm_prompt::local_map.enabled( kind ) ) {
+        const map_snapshot map_data = build_ascii_map_snapshot( listener, request_id );
+        const auto write_legend = [&]() {
+            out << "legend:\n" << build_snapshot_legend();
+            out << "creature legend with attitude and threat level:\n";
+            out << ( map_data.legend.empty() ? "(none)" : map_data.legend ) << "\n";
+        };
+        if( follower_layout ) {
+            out << "Local map\n";
+        } else {
+            write_legend();
+        }
+        out << "map axes: +x east/right, -x west/left, +y north/up, -y south/down\n";
+        out << "map:\n" << map_data.map;
+        if( follower_layout ) {
+            out << "\n";
+            write_legend();
+            out << "\n";
+        }
+    }
+    if( follower_layout ) {
+        out << dialogue << latest.str();
+    }
+    return out.str();
 }
 
 std::string default_npc_action_prompt_template()
 {
-    return R"(Situation:
+    return R"(Situation
 {{snapshot}}
-<System>You are controlling a human survivor NPC in a cataclysmic world, exhausted, armed, and trying not to die.Return a single line only, with correct syntax, to be parsed by the game.This line has two to four fields separated by ‘|’ :
-<Field 1>The first field is an answer to player_utterance.If player_utterance_present is false, this is a spontaneous check-in with no direct player input.You have decided to team up with the player for now, and must answer as the NPC.Stick to your role, with your emotions and opinions.</Field 1>
-<Fields 2-4>Write 1-3 of the following allowed actions exactly:
+<System>
+Role and reply
+You are controlling a human survivor NPC in a cataclysmic world, exhausted, armed, and trying not to die.
+Return a single line only, with correct syntax, to be parsed by the game.
+
+This line has two to four fields separated by '|':
+
+<Field 1>
+The first field is an answer to player_utterance.
+If player_utterance_present is false, this is a spontaneous check-in with no direct player input.
+You have decided to team up with the player for now, and must answer as the NPC.
+Stick to your role, with your emotions and opinions.
+</Field 1>
+
+<Fields 2-4>
+Available actions
+Write 1-3 of the following allowed actions exactly:
 {{action_list_with_target}}
+
 <Explanation allowed actions>
 Snapshot field your_follow_mode can be follow-close, follow-afar, or guard/hold.
 If the player directly asks you to wait, stay, hold, guard, or stop, use 'wait_here' or 'hold_position' instead of follow actions.
@@ -2902,15 +3007,38 @@ Only use 'idle' when no action change is needed. Do not use 'idle' as a substitu
 'idle' if none of the above.
 </Explanation allowed actions>
 </Fields 2-4>
-Print only Fields 1-4, separated by | .If you break this format, you have failed.Output a single line with an answer and actions from the allowed list, in fields separated by ‘|’ and no additional text.
-<Example Output 1>Blow me.|idle</Example Output 1>
-<Example Output 2>Lets put those fucks in the ground.|equip_melee|attack=a</Example Output 2>
-<Example Output 3>Providing cover!|wait_here|equip_gun</Example Output 3>
-<Example Output 4>Lets get some dinner!|equip_gun|attack=b</Example Output 4>
-<Example Output 5>Don't worry, I'm ready to kick some teeth in.|equip_melee</Example Output 5>
-<Example Output 6>Locked and loaded.|equip_gun</Example Output 6>
-<Example Output 7>Nope, not doing that!|panic_on</Example Output 7>
-<Example Output 8>Moving down and holding there.|move=0,-5 hold_position|equip_gun</Example Output 8>
+
+Response format
+Print only Fields 1-4, separated by | .
+If you break this format, you have failed.
+Output a single line with an answer and actions from the allowed list, in fields separated by '|' and no additional text.
+
+Examples
+<Example Output 1>
+Blow me.|idle
+</Example Output 1>
+<Example Output 2>
+Lets put those fucks in the ground.|equip_melee|attack=a
+</Example Output 2>
+<Example Output 3>
+Providing cover!|wait_here|equip_gun
+</Example Output 3>
+<Example Output 4>
+Lets get some dinner!|equip_gun|attack=b
+</Example Output 4>
+<Example Output 5>
+Don't worry, I'm ready to kick some teeth in.|equip_melee
+</Example Output 5>
+<Example Output 6>
+Locked and loaded.|equip_gun
+</Example Output 6>
+<Example Output 7>
+Nope, not doing that!|panic_on
+</Example Output 7>
+<Example Output 8>
+Moving down and holding there.|move=0,-5 hold_position|equip_gun
+</Example Output 8>
+
 /no_think
 Answer directly. No reasoning.
 </System>
@@ -2952,6 +3080,7 @@ std::string build_prompt( const std::string &npc_name, const std::string &player
     return llm_prompt_templates::render( templ,
     {
         { "{{snapshot}}", snapshot },
+        { "{{action_list}}", action_list },
         { "{{action_list_with_target}}", action_list_with_target },
         { "{{npc_name}}", sanitize_text( npc_name ) },
         { "{{player_utterance}}", sanitize_text( player_utterance ) }
@@ -4119,11 +4248,53 @@ class llm_intent_manager
             uint64_t order_revision = 0;
         };
 
+        // A request already in flight keeps only its old slot after a world change.
+        std::array<std::shared_ptr<std::string>, llm_prompt::columns.size()> previews;
+
+        std::shared_ptr<std::string> preview_for( conversation kind ) {
+            std::scoped_lock lock( mutex );
+            auto &slot = previews[static_cast<size_t>( kind )];
+            if( !slot ) {
+                slot = std::make_shared<std::string>();
+            }
+            return slot;
+        }
+
+        llm_intent_request spoken_request( npc &listener, const std::string &utterance,
+                                           conversation kind ) {
+            llm_intent_request req;
+            req.request_id = next_request_id();
+            req.npc_id = listener.getID();
+            req.npc_name = listener.get_name();
+            req.snapshot = build_snapshot_json( listener, utterance, req.request_id, kind );
+            const bool ambient = kind == conversation::ambient;
+            req.prompt = ambient ? build_ambient_prompt( req.npc_name, utterance, req.snapshot ) :
+                         build_prompt( req.npc_name, utterance, req.snapshot );
+            req.preview = preview_for( kind );
+            req.repetition_penalty = get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
+            if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
+                append_llm_intent_log( string_format( "%sprompt %s (%s)\n%s\n\n",
+                                                      ambient ? "ambient " : "", req.npc_name, req.request_id, req.prompt ) );
+            }
+            return req;
+        }
+
     public:
         llm_intent_manager() = default;
 
         ~llm_intent_manager() {
             stop();
+        }
+
+        std::string last_rendered( conversation kind ) {
+            std::scoped_lock lock( mutex );
+            const auto &slot = previews[static_cast<size_t>( kind )];
+            return slot ? *slot : std::string();
+        }
+
+        void clear_previews() {
+            std::scoped_lock lock( mutex );
+            previews.fill( nullptr );
         }
 
         void enqueue_request( npc &listener, const std::string &player_utterance ) {
@@ -4144,6 +4315,8 @@ class llm_intent_manager
                 return *cfg == current_runner_config();
             };
             req.chat = progress;
+            req.preview = preview_for( conversation::in_person );
+            req.include_chat_history = llm_prompt::history.enabled( conversation::in_person );
             progress->result = req.chat_reply.emplace().get_future();
             req.request_id = next_request_id();
             req.npc_id = who.getID();
@@ -4182,6 +4355,9 @@ class llm_intent_manager
             req.radio_sketch = std::move( sketch );
             req.radio_caller_message = std::move( caller_message );
             req.radio_meeting = std::move( meeting );
+            if( !req.radio_meeting ) {
+                req.preview = preview_for( conversation::radio );
+            }
             req.radio_recap = std::move( memory.recap );
             req.radio_compaction = std::move( memory.compact );
             req.repetition_penalty = get_option<std::string>( "LLM_INTENT_BACKEND" ) == "api" ?
@@ -4231,17 +4407,8 @@ class llm_intent_manager
             }
             listener.cancel_llm_give( "intent.superseded" );
             listener.set_llm_intent_response_pending( true );
-            llm_intent_request req;
-            req.request_id = next_request_id();
-            req.npc_id = listener.getID();
-            req.npc_name = listener.get_name();
-            req.snapshot = build_snapshot_json( listener, player_utterance, req.request_id );
-            req.prompt = build_prompt( req.npc_name, player_utterance, req.snapshot );
-            req.repetition_penalty = get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
-            if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
-                append_llm_intent_log( string_format( "prompt %s (%s)\n%s\n\n",
-                                                      req.npc_name, req.request_id, req.prompt ) );
-            }
+            llm_intent_request req = spoken_request( listener, player_utterance,
+                                     conversation::follower );
             {
                 std::lock_guard<std::mutex> lock( mutex );
                 utterance_by_request[req.request_id] = player_utterance;
@@ -4264,17 +4431,8 @@ class llm_intent_manager
                 }
                 pending_ambient_npcs.insert( listener.getID() );
             }
-            llm_intent_request req;
-            req.request_id = next_request_id();
-            req.npc_id = listener.getID();
-            req.npc_name = listener.get_name();
-            req.snapshot = build_snapshot_json( listener, player_utterance, req.request_id );
-            req.prompt = build_ambient_prompt( req.npc_name, player_utterance, req.snapshot );
-            req.repetition_penalty = get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
-            if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
-                append_llm_intent_log( string_format( "ambient prompt %s (%s)\n%s\n\n",
-                                                      req.npc_name, req.request_id, req.prompt ) );
-            }
+            llm_intent_request req = spoken_request( listener, player_utterance,
+                                     conversation::ambient );
             {
                 std::lock_guard<std::mutex> lock( mutex );
                 utterance_by_request[req.request_id] = player_utterance;
@@ -4311,17 +4469,8 @@ class llm_intent_manager
                     }
                     return;
                 }
-                llm_intent_request req;
-                req.request_id = next_request_id();
-                req.npc_id = listener->getID();
-                req.npc_name = listener->get_name();
-                req.snapshot = build_snapshot_json( *listener, pending.player_utterance, req.request_id );
-                req.prompt = build_prompt( req.npc_name, pending.player_utterance, req.snapshot );
-                    req.repetition_penalty = get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
-                if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
-                    append_llm_intent_log( string_format( "prompt %s (%s)\n%s\n\n",
-                                                          req.npc_name, req.request_id, req.prompt ) );
-                }
+                llm_intent_request req = spoken_request( *listener, pending.player_utterance,
+                                         conversation::follower );
                 {
                     std::lock_guard<std::mutex> lock( mutex );
                     utterance_by_request[req.request_id] = pending.player_utterance;
@@ -5095,11 +5244,17 @@ void worker_loop()
                                                      "\n\nPrevious radio conversations (private recap)\n" ) + req.radio_recap;
                 }
                 if( req.chat_reply ) {
-                    req.messages.front().second += "\nRecent dialogue (oldest first)";
+                    if( req.include_chat_history ) {
+                        req.messages.front().second += "\nRecent dialogue (oldest first)";
+                    }
                     req.prompt = npc_chat::readable_prompt( req.messages, req.chat_player_name, req.npc_name );
                 } else {
                     assemble_radio_prompt( req );
                 }
+            }
+            if( req.preview ) {
+                std::scoped_lock lock( mutex );
+                *req.preview = req.prompt;
             }
             response = handle_request( req );
         } catch( const std::exception &error ) {
@@ -5284,6 +5439,16 @@ llm_intent_manager &get_manager()
 }
 } // namespace
 
+std::string llm_prompt::last_rendered( conversation kind )
+{
+    return get_manager().last_rendered( kind );
+}
+
+void llm_prompt::clear_previews()
+{
+    get_manager().clear_previews();
+}
+
 namespace npc_chat
 {
 bool available()
@@ -5300,8 +5465,11 @@ std::shared_ptr<stream> request( dialogue &d, const talk_topic &topic,
     runner_config cfg = current_runner_config();
     const bool local = cfg.private_dialogue();
     const std::string key = memory_key( who, local );
-    auto memory = radio_memory::prepare( key );
-    const std::string card = local ? local_actor_card( d ) : std::string();
+    constexpr conversation kind = conversation::in_person;
+    radio_memory::context memory = llm_prompt::history.enabled( kind ) ? radio_memory::prepare( key ) :
+                                   radio_memory::context{};
+    const std::string card = local && llm_prompt::actor_card.enabled( kind ) ?
+                             local_actor_card( d ) : std::string();
     const auto allowed = choices( d, topic, pending );
     auto prompt = prompt_for( who, topic, opening, allowed, card, memory, line, local, pending );
     auto work = get_manager().enqueue_chat( who, std::move( prompt ), std::move( memory ),
@@ -5312,41 +5480,66 @@ std::shared_ptr<stream> request( dialogue &d, const talk_topic &topic,
 
 std::string situation( npc &who, const std::string &card, const std::string &scene )
 {
-    const npc_dialogue_context facts = describe_npc_dialogue( who, dialogue_context_kind::in_person );
-    const map_snapshot local = build_ascii_map_snapshot( who, {}, 10 );
-    std::string region = radio_contacts::familiar_overmap( who.pos_abs_omt() ).text;
-    // Keep both shared maps intact. Only adapt the radio framing for people
-    // standing next to each other, and give both grids the same compass.
-    constexpr std::string_view compass = "North up, east right, south down, west left.";
-    constexpr std::string_view north = "North up.\n";
-    if( region.compare( 0, north.size(), north ) == 0 ) {
-        region.erase( 0, north.size() );
-    }
-    const std::string radio_only = "The caller's position is unknown. ";
-    const size_t at = region.find( radio_only );
-    if( at != std::string::npos ) {
-        region.erase( at, radio_only.size() );
-    }
+    constexpr conversation kind = conversation::in_person;
+    const npc_dialogue_context facts = describe_npc_dialogue( who, kind );
     std::ostringstream out;
     const std::string role = facts.profession != "no_past" ? facts.profession :
                              who.myclass.is_null() ? "survivor" : who.myclass->get_name();
     const std::string player = sanitize_text( get_avatar().get_name() );
     out << "You are " << facts.name << ". Role: " << role << ".\n"
-        << "You are speaking face to face with " << player << ". " << scene
-        << "\n\nActor card\n" << card
-        << "\n\nCurrent condition and relationships\n"
-        << "Time: " << to_string( calendar::turn ) << ", "
-        << calendar::name_season( season_of_year( calendar::turn ) )
-        << "\nOutdoor weather: " << radio_weather( who )
-        << "\nState [0-10]: " << facts.state << "\nEmotions [0-10]: " << facts.emotions
-        << "\nPersonality [0-10]: " << facts.personality
-        << "\nYour opinion of " << player << " [0-10]: " << facts.opinion
-        << "\n" << player << " is " << ( get_avatar().has_weapon() ? "armed." : "unarmed." )
-        << "\n\nPossessions\nWielded: " << facts.wielded
-        << "\nHas bandaging supplies: " << ( facts.bandage_possible ? "yes" : "no" )
-        << "\n\nLocal surroundings\n" << compass << " Positive dx is east, positive dy is north.\n"
-        << local.map << "\nLegend\n" << build_snapshot_legend() << local.legend
-        << "\n\nFamiliar overmap\n" << compass << "\n" << region;
+        << "You are speaking face to face with " << player << ". " << scene;
+    if( !card.empty() && llm_prompt::actor_card.enabled( kind ) ) {
+        out << "\n\nActor card\n" << card;
+    }
+    const bool equipment = llm_prompt::equipment.enabled( kind );
+    std::ostringstream status;
+    if( llm_prompt::weather.enabled( kind ) ) {
+        status << "\nTime: " << to_string( calendar::turn ) << ", "
+               << calendar::name_season( season_of_year( calendar::turn ) )
+               << "\nOutdoor weather: " << radio_weather( who );
+    }
+    if( llm_prompt::condition.enabled( kind ) ) {
+        status << "\nState [0-10]: " << facts.state;
+    }
+    if( llm_prompt::emotions.enabled( kind ) ) {
+        status << "\nEmotions [0-10]: " << facts.emotions;
+    }
+    if( llm_prompt::personality.enabled( kind ) ) {
+        status << "\nPersonality [0-10]: " << facts.personality;
+    }
+    if( llm_prompt::opinion.enabled( kind ) ) {
+        status << "\nYour opinion of " << player << " [0-10]: " << facts.opinion;
+    }
+    if( equipment ) {
+        status << "\n" << player << " is " << ( get_avatar().has_weapon() ? "armed." : "unarmed." );
+    }
+    if( status.tellp() > 0 ) {
+        out << "\n\nCurrent condition and relationships" << status.str();
+    }
+    if( equipment ) {
+        out << "\n\nPossessions\nWielded: " << facts.wielded
+            << "\nHas bandaging supplies: " << ( facts.bandage_possible ? "yes" : "no" );
+    }
+    constexpr std::string_view compass = "North up, east right, south down, west left.";
+    if( llm_prompt::local_map.enabled( kind ) ) {
+        const map_snapshot local = build_ascii_map_snapshot( who, {}, 10 );
+        out << "\n\nLocal surroundings\n" << compass << " Positive dx is east, positive dy is north.\n"
+            << local.map << "\nLegend\n" << build_snapshot_legend() << local.legend;
+    }
+    if( llm_prompt::overmap.enabled( kind ) ) {
+        std::string region = radio_contacts::familiar_overmap( who.pos_abs_omt() ).text;
+        // Adapt only the radio framing, keeping the grid and its own compass together.
+        constexpr std::string_view north = "North up.\n";
+        if( region.compare( 0, north.size(), north ) == 0 ) {
+            region.erase( 0, north.size() );
+        }
+        constexpr std::string_view radio_only = " The caller's position is unknown.";
+        const size_t at = region.find( radio_only );
+        if( at != std::string::npos ) {
+            region.erase( at, radio_only.size() );
+        }
+        out << "\n\nFamiliar overmap\n" << compass << "\n" << region;
+    }
     return out.str();
 }
 } // namespace npc_chat
@@ -5569,7 +5762,7 @@ bool should_retry_response_for_test( const std::string &error )
 std::string build_snapshot_for_test( npc &listener, const std::string &player_utterance,
                                      const std::string &request_id )
 {
-    return build_snapshot_json( listener, player_utterance, request_id );
+    return build_snapshot_json( listener, player_utterance, request_id, conversation::follower );
 }
 
 std::string build_action_prompt_for_test( const std::string &npc_name,
@@ -5695,7 +5888,15 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
         const radio_meeting::offer *pending_offer )
 {
     const std::string key = radio_memory::key_for( contact, get_avatar().getID() );
-    radio_memory::context memory = radio_memory::prepare( key );
+    const bool include_history = llm_prompt::history.enabled( conversation::radio );
+    radio_memory::context memory;
+    if( include_history ) {
+        memory = radio_memory::prepare( key );
+    } else if( shared && shared->latest ) {
+        // The shared floor records the current transmission before requesting
+        // a turn. Keep it even when omitting previous calls and compaction.
+        memory.recent.push_back( *shared->latest );
+    }
     if( !shared ) {
         radio_memory::append( key, true, utterance );
     }
@@ -5722,7 +5923,7 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
         prompt += "\nAnswer questions about this offer in ordinary speech. Use propose_meeting "
                   "only when you are changing the destination or terms.";
     }
-    if( !last_spoke.empty() ) {
+    if( include_history && !last_spoke.empty() ) {
         prompt += "\n\n" + last_spoke;
     }
     if( shared ) {

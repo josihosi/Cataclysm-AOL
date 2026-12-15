@@ -8755,7 +8755,7 @@ TEST_CASE( "camp_calorie_counting", "[camp]" )
         m.i_clear( zone_local );
         m.add_item_or_charges( zone_local, test_100_kcal );
         REQUIRE( m.has_items( zone_local ) );
-        test_camp->distribute_food();
+        REQUIRE( test_camp->distribute_food( true, false ) );
         CHECK( camp_faction->food_supply().kcal() == 100 );
     }
 
@@ -8772,7 +8772,7 @@ TEST_CASE( "camp_calorie_counting", "[camp]" )
         tripoint_bub_ms zone_local = m.get_bub( zone_loc );
         m.i_clear( zone_local );
         m.add_item_or_charges( zone_local, test_200_kcal );
-        test_camp->distribute_food();
+        REQUIRE( test_camp->distribute_food( true, false ) );
         CHECK( camp_faction->food_supply().kcal() == 200 );
     }
 
@@ -8782,7 +8782,7 @@ TEST_CASE( "camp_calorie_counting", "[camp]" )
         tripoint_bub_ms zone_local = m.get_bub( zone_loc );
         m.i_clear( zone_local );
         m.add_item_or_charges( zone_local, test_500_kcal );
-        test_camp->distribute_food();
+        REQUIRE( test_camp->distribute_food( true, false ) );
         REQUIRE( camp_faction->food_supply().kcal() == 500 );
         REQUIRE( camp_faction->food_supply().get_vitamin( vitamin_mutant_toxin ) ==
                  100 );
@@ -8851,7 +8851,7 @@ TEST_CASE( "camp_calorie_counting", "[camp]" )
         tripoint_bub_ms zone_local = m.get_bub( zone_loc );
         m.i_clear( zone_local );
         m.add_item_or_charges( zone_local, test_100_kcal );
-        test_camp->distribute_food();
+        REQUIRE( test_camp->distribute_food( true, false ) );
         REQUIRE( camp_faction->food_supply().kcal() == 100 );
         REQUIRE( test_100_kcal.type->comestible != nullptr );
         REQUIRE( test_100_kcal.type->comestible->spoils == 360_days );
@@ -11302,7 +11302,8 @@ TEST_CASE( "camp_upgrade_missions_show_blueprint_and_parameter_names", "[camp]" 
     }
 }
 
-TEST_CASE( "legacy_camp_upgrade_return_availability_depends_on_worker_order", "[camp][savegame]" )
+TEST_CASE( "legacy_camp_upgrade_return_availability_is_independent_of_worker_order",
+           "[camp][savegame]" )
 {
     clear_avatar();
     clear_map_without_vision();
@@ -11321,9 +11322,7 @@ TEST_CASE( "legacy_camp_upgrade_return_availability_depends_on_worker_order", "[
     overdue.set_fac( faction_your_followers );
     not_due.set_fac( faction_your_followers );
 
-    // Historical construction workers have no blueprint parameter. Preserve
-    // the original order-sensitive availability result as a baseline for the
-    // later selector comparison.
+    // A later unfinished worker must not mask a ready legacy crew.
     const mission_id historical_upgrade{ Camp_Upgrade, "", {}, base_camps::base_dir };
     overdue.set_companion_mission( camp_omt, "FACTION_CAMP", historical_upgrade );
     not_due.set_companion_mission( camp_omt, "FACTION_CAMP", historical_upgrade );
@@ -11355,7 +11354,7 @@ TEST_CASE( "legacy_camp_upgrade_return_availability_depends_on_worker_order", "[
         return false;
     };
 
-    CHECK_FALSE( legacy_return_available( true ) );
+    CHECK( legacy_return_available( true ) );
     CHECK( legacy_return_available( false ) );
 }
 

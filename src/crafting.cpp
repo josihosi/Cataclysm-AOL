@@ -24,6 +24,7 @@
 #include "avatar.h"
 #include "cached_options.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_assert.h"
 #include "cata_utility.h"
 #include "character.h"
@@ -4378,7 +4379,7 @@ std::list<item> Character::consume_items( const comp_selection<item_comp> &is, i
 std::list<item> Character::consume_items( map &m, const comp_selection<item_comp> &is, int batch,
         const std::function<bool( const item & )> &filter,
         const std::vector<tripoint_bub_ms> &reachable_pts,
-        bool select_ind, bool disable_preference )
+        bool select_ind, bool disable_preference, const crafting_source_exclusions *excluded )
 {
     // Selection stores itype_id, and consumption re-resolves it. So a free instance
     // could be cleared and a reserved one destroyed in its place.
@@ -4408,7 +4409,7 @@ std::list<item> Character::consume_items( map &m, const comp_selection<item_comp
     if( is.use_from & usage_from::map ) {
         if( by_charges ) {
             std::list<item> tmp = m.use_charges( reachable_pts, selected_comp.type, real_count,
-                                                 preferred_filter );
+                                                 preferred_filter, nullptr, false, excluded );
             ret.splice( ret.end(), tmp );
         } else {
             std::list<item> tmp = m.use_amount( reachable_pts, selected_comp.type, real_count, preferred_filter,
@@ -4436,7 +4437,8 @@ std::list<item> Character::consume_items( map &m, const comp_selection<item_comp
     if( real_count > 0 ) {
         if( is.use_from & usage_from::map ) {
             if( by_charges ) {
-                std::list<item> tmp = m.use_charges( reachable_pts, selected_comp.type, real_count, filter );
+                std::list<item> tmp = m.use_charges( reachable_pts, selected_comp.type, real_count, filter,
+                                                     nullptr, false, excluded );
                 ret.splice( ret.end(), tmp );
             } else {
                 std::list<item> tmp = m.use_amount( reachable_pts, selected_comp.type, real_count, filter,
@@ -5149,6 +5151,26 @@ void Character::consume_tools( map &m, const comp_selection<tool_comp> &tool, in
     // else, usage_from::none (or usage_from::cancel), so we don't use up any tools;
 }
 
+// Camp crafting counts UPS units inside eligible containers and cargo.
+// Keep the same source filter when paying the part a tool cannot supply.
+static void consume_camp_power( map &here, const std::vector<tripoint_bub_ms> &sources,
+                                units::energy needed, const std::function<bool( const item & )> &available )
+{
+    for( const tripoint_bub_ms &pt : sources ) {
+        for( const item_location &root : here.items_with( pt, available ) ) {
+            root.visit_items( [&]( item_location loc ) {
+                if( loc->has_flag( flag_IS_UPS ) && !loc->is_broken() && available( *loc ) ) {
+                    needed -= loc->energy_consume( needed, &here, pt, nullptr );
+                }
+                return needed > 0_J ? VisitResponse::NEXT : VisitResponse::ABORT;
+            } );
+            if( needed <= 0_J ) {
+                return;
+            }
+        }
+    }
+}
+
 void Character::consume_tools( map &m, const comp_selection<tool_comp> &tool, int batch,
                                const std::vector<tripoint_bub_ms> &reachable_pts, basecamp *bcp )
 {
@@ -5162,7 +5184,19 @@ void Character::consume_tools( map &m, const comp_selection<tool_comp> &tool, in
         use_charges( tool.comp.type, quantity, unreserved_filter );
     }
     if( tool.use_from == usage_from::map || tool.use_from == usage_from::both ) {
-        m.use_charges( reachable_pts, tool.comp.type, quantity, unreserved_filter, bcp );
+        if( bcp ) {
+            const crafting_source_exclusions excluded = camp_board::excluded_sources( *bcp, m );
+            const auto available = [&]( const item & it ) {
+                return !excluded.items.count( &it ) && unreserved_filter( it );
+            };
+            m.use_charges( reachable_pts, tool.comp.type, quantity, available, bcp, false, &excluded );
+            if( quantity > 0 ) {
+                consume_camp_power( m, reachable_pts,
+                                    units::from_kilojoule( static_cast<std::int64_t>( quantity ) ), available );
+            }
+            return;
+        }
+        m.use_charges( reachable_pts, tool.comp.type, quantity, unreserved_filter );
         // Map::use_charges() does not handle UPS charges.
         if( quantity > 0 ) {
             m.consume_ups( reachable_pts, units::from_kilojoule( static_cast<std::int64_t>( quantity ) ) );

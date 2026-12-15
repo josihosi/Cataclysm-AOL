@@ -23,6 +23,7 @@
 #include "item.h"
 #include "item_location.h"
 #include "item_pocket.h"
+#include "llm_prompt_sections.h"
 #include "map.h"
 #include "map_helpers.h"
 #include "map_helpers_tests.h"
@@ -931,6 +932,17 @@ TEST_CASE( "one dialogue survives provider switches and keeps private recaps loc
     REQUIRE( private_history.compact->old_dialogue.find( secret ) != std::string::npos );
     REQUIRE( private_history.recap.find( secret ) != std::string::npos );
     REQUIRE( private_history.recent.front().text.find( secret ) != std::string::npos );
+    {
+        const override_option history( "LLM_PROMPT_IN_PERSON_HISTORY", "false" );
+        const npc_chat::reply reply = npc_chat::request( d, topic, secret, "Good morning." )->result.get();
+        CHECK( reply.text == "ollama heard you." );
+        CHECK_FALSE( reply.recap );
+        const std::string preview = llm_prompt::last_rendered( llm_prompt::conversation::in_person );
+        CHECK( preview.find( secret ) == std::string::npos );
+        CHECK( preview.find( "Earlier recollections" ) == std::string::npos );
+        CHECK( preview.find( "PRIVATE_CARD_316" ) != std::string::npos );
+        CHECK( radio_memory::prepare( local ).compact );
+    }
 
     // Each synthetic transport rejects the marker on BOTH calls, and requires
     // the freshly compacted, safe promise in the second request.
@@ -948,6 +960,11 @@ TEST_CASE( "one dialogue survives provider switches and keeps private recaps loc
         REQUIRE( reply.recap );
         CHECK( reply.recap->recap == "The player promised rope after dark." );
         CHECK( reply.text == name + " remembers." );
+        const std::string preview = llm_prompt::last_rendered( llm_prompt::conversation::in_person );
+        CHECK( preview.find( reply.recap->recap ) != std::string::npos );
+        CHECK( preview.find( "Check the recap." ) != std::string::npos );
+        CHECK( preview.find( secret ) == std::string::npos );
+        CHECK( preview.find( "PRIVATE_CARD_316" ) == std::string::npos );
         radio_memory::apply( std::move( *reply.recap ) );
     }
     CHECK( radio_memory::prepare( local ).recap == private_history.recap );

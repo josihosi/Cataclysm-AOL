@@ -24,7 +24,16 @@
 class Character;
 class map;
 class map_cursor;
+class vehicle;
 class vehicle_cursor;
+
+// Built for a single storage scan or consumption. Furniture can use its own
+// sealed fuel, and a vehicle can supply a facility separately from its cargo.
+struct crafting_source_exclusions {
+    std::unordered_set<const item *> items;
+    std::unordered_set<const item *> fuel;
+    std::unordered_set<const vehicle *> vehicles;
+};
 
 /**
  * A transient add-only list of item references and temporary pseudo-items, that implements `read_only_visitable`
@@ -96,14 +105,16 @@ class temp_crafting_inventory : public visitable
         // these functions are identical to inventory
         int count_item( const itype_id &item_type ) const;
 
-        void form_from_zone( map &m, std::unordered_set<tripoint_abs_ms> &zone_pts,
-                             const Character *pl = nullptr );
+        void form_from_zone( map &m, const std::unordered_set<tripoint_abs_ms> &zone_pts,
+                             const Character *pl = nullptr,
+                             const crafting_source_exclusions &excluded = {} );
         void form_from_map( const tripoint_bub_ms &origin, int range, const Character *pl = nullptr,
                             bool clear_path = true );
         void form_from_map( map *here, const tripoint_bub_ms &origin, int range,
                             const Character *pl = nullptr,
                             bool clear_path = true );
-        void form_from_map( map &m, std::vector<tripoint_bub_ms> pts, const Character *pl );
+        void form_from_map( map &m, std::vector<tripoint_bub_ms> pts, const Character *pl,
+                            const crafting_source_exclusions *excluded = nullptr );
         // does not delete items that do not belong to the inventory
         std::list<item> remove_items_with( const std::function<bool( const item & )> &filter,
                                            int count = INT_MAX ) override;

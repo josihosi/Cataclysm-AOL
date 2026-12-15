@@ -83,6 +83,7 @@ constexpr float extreme = 906;
 
 class Character;
 class Creature;
+class map;
 class item;
 struct rl_vec2d;
 struct trap;
@@ -173,6 +174,8 @@ nc_color get_wind_color( double );
  * Also includes check for whether the tile is exposed to sunlight.
  */
 ret_val<void> warm_enough_to_plant( const tripoint_bub_ms &pos, const itype_id &it );
+ret_val<void> warm_enough_to_plant( const map &here, const tripoint_bub_ms &pos,
+                                    const itype_id &it );
 
 bool is_wind_blocker( const tripoint_bub_ms &location );
 

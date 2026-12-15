@@ -43,6 +43,9 @@ class follower_rules_ui_impl : public cataimgui::window
 
     private:
         npc *guy = nullptr;
+        bool transfer_open = false;
+        bool exporting = false;
+        bool rule_button( const char *label ) const;
         std::string get_parsed( std::string initial_string );
         void print_hotkey( input_event &hotkey );
         void rules_transfer_popup( bool &exporting_rules, bool &still_in_popup );

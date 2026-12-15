@@ -17,6 +17,7 @@
 #include "avatar.h"
 #include "basecamp.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_imgui.h"
 #include "character.h"
 #include "character_id.h"
@@ -77,7 +78,7 @@ static bool has_radio( const Character &guy )
 
 // is physically close enough to contact the beta without much hassle
 // mainly for followers
-static bool can_contact( const Character &alpha, const Character &beta )
+bool can_contact( const Character &alpha, const Character &beta )
 {
     const map &here = get_map();
 
@@ -157,6 +158,36 @@ radio_contact_result can_radio_contact( const Character &alpha, const Character 
     return radio_contact_result::BOTH_NO_RADIO;
 }
 
+namespace
+{
+enum class follower_contact : int {
+    unavailable, local, radio
+};
+
+follower_contact contact_route( const npc &person )
+{
+    avatar &you = get_avatar();
+    if( person.has_companion_mission() ) {
+        const basecamp *camp = camp_board::contact_camp( person );
+        if( !camp ) {
+            return follower_contact::unavailable;
+        }
+        // The three-OMT contact radius can extend beyond the loaded map.
+        // Direct mission review is local only when the camp is loaded too.
+        if( can_contact( you, person ) && camp_board::local_map_available( *camp ) ) {
+            return follower_contact::local;
+        }
+    }
+    if( can_radio_contact( you, person ) == radio_contact_result::YES ) {
+        return follower_contact::radio;
+    }
+    if( !person.has_companion_mission() && can_contact( you, person ) ) {
+        return follower_contact::local;
+    }
+    return follower_contact::unavailable;
+}
+} // namespace
+
 static std::vector<npc *> get_known_faction_radio_representative( const faction *fac )
 {
     const std::set<character_id> &known_fac_repres = get_avatar().faction_representatives;
@@ -201,7 +232,7 @@ bool faction_ui::execute()
     if( semantic_surface_manager *manager = active_semantic_surface_manager() ) {
         std::vector<npc *> followers;
         overmap_buffer.populate_followers_vec( followers );
-        std::set<std::string> advertised_followers;
+        std::map<std::string, follower_contact> advertised_followers;
         std::vector<semantic_action_descriptor> actions = {
             { "faction_manager.close", "", _( "Close" ), true }
         };
@@ -210,15 +241,15 @@ bool faction_ui::execute()
                 continue;
             }
             const std::string id = std::to_string( follower->getID().get_value() );
-            const bool local = can_contact( get_avatar(), *follower );
-            const bool radio = can_radio_contact( get_avatar(), *follower ) == radio_contact_result::YES;
-            if( local || radio ) {
-                advertised_followers.insert( id );
+            const follower_contact route = contact_route( *follower );
+            if( route != follower_contact::unavailable ) {
+                advertised_followers.emplace( id, route );
             }
+            const std::string mode = route == follower_contact::local ? _( "nearby" ) :
+                                     route == follower_contact::radio ? _( "radio" ) : _( "unavailable" );
             actions.push_back( { "faction_manager.contact", id,
-                                 string_format( _( "Contact %s (%s)" ), follower->get_name(),
-                                                local ? _( "nearby" ) : radio ? _( "radio" ) : _( "unavailable" ) ),
-                                 local || radio } );
+                                 string_format( _( "Contact %s (%s)" ), follower->get_name(), mode ),
+                                 route != follower_contact::unavailable } );
         }
         semantic_scope.emplace( *manager, "faction_manager", _( "Faction Manager" ),
         std::map<std::string, std::string> { { "native_owner", "FACTION_MANAGER" } }, actions,
@@ -235,8 +266,7 @@ bool faction_ui::execute()
                            std::to_string( candidate->getID().get_value() ) == *request.stable_id;
                 } );
                 if( found == current_followers.end() ||
-                    !( can_contact( get_avatar(), **found ) ||
-                       can_radio_contact( get_avatar(), **found ) == radio_contact_result::YES ) ) {
+                    contact_route( **found ) != advertised_followers.at( *request.stable_id ) ) {
                     return semantic_action_dispatch_result{ false, "stale_or_unavailable_follower", "" };
                 }
                 picked_follower = *found;
@@ -269,20 +299,17 @@ bool faction_ui::execute()
         if( last_action == "CONFIRM" ) {
 
             if( selected_tab == tab_mode::TAB_FOLLOWERS && picked_follower != nullptr ) {
-                const bool interactable = can_contact( get_avatar(), *picked_follower );
-                const bool radio_interactable =
-                    can_radio_contact( get_avatar(), *picked_follower ) == radio_contact_result::YES;
-                if( interactable || radio_interactable ) {
+                const follower_contact route = contact_route( *picked_follower );
+                if( route != follower_contact::unavailable ) {
                     hide_ui = true;
-
+                    const bool radio = route == follower_contact::radio;
                     if( picked_follower->has_companion_mission() ) {
-                        talk_function::basecamp_mission( *picked_follower );
-                        return true;
+                        talk_function::basecamp_mission( *picked_follower, radio );
                     } else {
-                        get_avatar().talk_to( get_talker_for( *picked_follower ), true, false, false,
-                                              picked_follower->chatbin.talk_radio );
-                        return true;
+                        get_avatar().talk_to( get_talker_for( *picked_follower ), radio,
+                                              false, false, picked_follower->chatbin.talk_radio );
                     }
+                    return true;
                 } else {
                     popup( string_format( _( "You cannot contact %s right now." ), picked_follower->get_name() ) );
                 }
@@ -339,12 +366,8 @@ void faction_ui::draw_your_factions_list()
     std::vector<basecamp *> camps;
     g->validate_camps();
     for( tripoint_abs_omt elem : player_character.camps ) {
-        std::optional<basecamp *> p = overmap_buffer.find_camp( elem.xy() );
-        if( !p ) {
-            continue;
-        }
-        basecamp *temp_camp = *p;
-        if( temp_camp->get_owner() != player_character.get_faction()->id ) {
+        basecamp *temp_camp = camp_board::at_center( elem );
+        if( !temp_camp || temp_camp->get_owner() != player_character.get_faction()->id ) {
             // Don't display NPC camps as ours
             continue;
         }
@@ -369,9 +392,7 @@ void faction_ui::draw_your_factions_list()
         selected_camp = 0;
     };
 
-    if( !camps.empty() ) {
-        picked_camp = camps[selected_camp];
-    }
+    picked_camp = camps.empty() ? nullptr : camps[selected_camp];
 
     if( ImGui::BeginListBox( "##LISTBOX", ImGui::GetContentRegionAvail() ) ) {
 
@@ -536,10 +557,7 @@ void faction_ui::your_follower_display()
         std::string dest_string;
         std::optional<tripoint_abs_omt> dest = picked_follower->get_mission_destination();
         if( dest ) {
-            basecamp *dest_camp;
-            std::optional<basecamp *> temp_camp = overmap_buffer.find_camp( dest->xy() );
-            if( temp_camp ) {
-                dest_camp = *temp_camp;
+            if( const basecamp *dest_camp = camp_board::at_site( *dest ) ) {
                 dest_string = _( "traveling to: " ) + dest_camp->camp_name();
             } else {
                 dest_string = string_format( _( "traveling to: %s" ), dest->to_string() );
@@ -565,14 +583,8 @@ void faction_ui::your_follower_display()
     }
 
     tripoint_abs_omt guy_abspos = picked_follower->pos_abs_omt();
-    basecamp *temp_camp = nullptr;
-    if( picked_follower->assigned_camp ) {
-        std::optional<basecamp *> bcp = overmap_buffer.find_camp( (
-                                            *picked_follower->assigned_camp ).xy() );
-        if( bcp ) {
-            temp_camp = *bcp;
-        }
-    }
+    const basecamp *temp_camp = picked_follower->assigned_camp ?
+                                camp_board::at_center( *picked_follower->assigned_camp ) : nullptr;
 
     // Direction
     const bool is_stationed = picked_follower->assigned_camp && temp_camp;
@@ -598,14 +610,17 @@ void faction_ui::your_follower_display()
     // Can be radio-ed
     std::string can_see;
     nc_color see_color;
-    if( can_contact( get_avatar(), *picked_follower ) ) {
-        if( picked_follower->has_companion_mission() ) {
-            can_see = _( "Press enter to recall from their mission." );
-            see_color = c_light_red;
-        } else {
-            can_see = _( "Within interaction range" );
-            see_color = c_light_green;
-        }
+    const follower_contact route = contact_route( *picked_follower );
+    if( route == follower_contact::local ) {
+        can_see = _( "Within interaction range" );
+        see_color = c_light_green;
+    } else if( route == follower_contact::radio ) {
+        can_see = _( "Within radio range" );
+        see_color = c_light_green;
+    } else if( picked_follower->has_companion_mission() &&
+               !camp_board::contact_camp( *picked_follower ) ) {
+        can_see = _( "No camp available for this mission." );
+        see_color = c_light_red;
     } else {
         const radio_contact_result rad = can_radio_contact( get_avatar(), *picked_follower );
 
@@ -635,8 +650,9 @@ void faction_ui::your_follower_display()
 
     cataimgui::draw_colored_text( colorize( can_see, see_color ), col_width );
     if( see_color == c_light_green ) {
-        const std::string hint_desc = string_format(
-                                          _( "Press [%s] to talk to this follower" ), ctxt.get_desc( "CONFIRM" ) );
+        const std::string hint_desc = string_format( picked_follower->has_companion_mission() ?
+                                      _( "Press [%s] to review camp missions" ) :
+                                      _( "Press [%s] to talk to this follower" ), ctxt.get_desc( "CONFIRM" ) );
         cataimgui::draw_colored_text( hint_desc, c_light_gray, col_width );
     }
 

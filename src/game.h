@@ -212,6 +212,7 @@ class game
         friend class main_menu;
         friend class exosuit_interact;
         friend class swap_map;
+        friend class pending_item_uids;
         friend achievements_tracker &get_achievements();
         friend event_bus &get_event_bus();
         friend map &get_map();

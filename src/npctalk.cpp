@@ -36,6 +36,7 @@
 #include "bodypart.h"
 #include "cached_options.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_path.h"
 #include "cata_utility.h"
 #include "character.h"
@@ -1929,8 +1930,8 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                             }
                             continue;
                         }
-                        std::optional<basecamp *> camp = overmap_buffer.find_camp( guy->assigned_camp->xy() );
-                        const bool camp_found = camp.has_value() && *camp != nullptr;
+                        basecamp *camp = camp_board::at_center( *guy->assigned_camp );
+                        const bool camp_found = camp && camp->allowed_access_by( u ) && camp->allowed_access_by( *guy );
                         if( !camp_found ) {
                             log_camp_routing_state( *guy, is_camp_craft_order ?
                                                     "camp_craft_without_live_basecamp_suppressed" :
@@ -1946,7 +1947,7 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                             return group.camp_omt == *guy->assigned_camp;
                         } );
                         if( it == camp_groups.end() ) {
-                            camp_groups.push_back( { *guy->assigned_camp, *camp, { guy } } );
+                            camp_groups.push_back( { *guy->assigned_camp, camp, { guy } } );
                         } else {
                             it->hearers.push_back( guy );
                         }
@@ -1961,8 +1962,8 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
                         llm_hearers.insert( llm_hearers.end(), group.hearers.begin(), group.hearers.end() );
                     }
 
-                    hearers = std::move( llm_hearers );
-                    llm_intent::enqueue_requests( hearers, utterance );
+                    // The speech diagnostic also shows listeners who handled the order locally.
+                    llm_intent::enqueue_requests( llm_hearers, utterance );
                     if( ambient_target != nullptr ) {
                         llm_intent::log_event( string_format( "ambient target %s (%d) for utterance\n%s",
                                                               ambient_target->get_name(), ambient_target->getID().get_value(), utterance ) );
@@ -4121,16 +4122,13 @@ talk_effect_fun_t::func f_query_omt( const JsonObject &jo, std::string_view memb
                 target_pos = project_to<coords::omt>( abs_ms );
             }
             int distance = distance_limit.evaluate( d );
-            bool is_distance_set = distance != INT_MAX;
-            if( is_distance_set ) {
-                ui::omap::range_mark( target_pos, distance );
+            ui::omap::point_markers markers;
+            if( distance != INT_MAX ) {
+                markers.add_range( target_pos, distance );
             }
             tripoint_abs_omt pick =
                 ui::omap::choose_point( message.evaluate( d ).translated(), target_pos, false,
-                                        distance );
-            if( is_distance_set ) {
-                ui::omap::range_mark( target_pos, distance, false );
-            }
+                                        distance, std::move( markers ) );
             if( pick != tripoint_abs_omt::invalid ) {
                 tripoint_abs_ms abs_pos_ms = project_to<coords::ms>( pick );
                 // aim at the center of OMT

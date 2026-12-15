@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "cata_path.h"
+#include "cata_scope_helpers.h"
 #include "calendar.h"
 #include "cata_utility.h"
 #include "debug.h"
@@ -30,6 +31,7 @@
 #include "flexbuffer_json.h"
 #include "game.h"
 #include "input.h"
+#include "item_uid.h"
 #include "json.h"
 #include "json_loader.h"
 #include "map.h"
@@ -38,6 +40,7 @@
 #include "path_info.h"
 #include "point.h"
 #include "popup.h"
+#include "rng.h"
 #include "std_hash_fs_path.h"
 #include "string_formatter.h"
 #include "submap.h"
@@ -327,6 +330,52 @@ std::unique_ptr<submap_sunlight_input> mapbuffer::existing_submap_reader::read_s
 }
 
 mapbuffer MAPBUFFER;
+
+submap *inspection_submaps::lookup( const tripoint_abs_sm &p )
+{
+    if( submap *live = MAPBUFFER.lookup_submap_cached( p ) ) {
+        return live;
+    }
+    // Restoring item defaults while decoding can consume random numbers.
+    // Reopening an estimate must not reroll the next trip.
+    restore_on_out_of_scope<cata_default_random_engine> restore_rng( rng_get_engine() );
+    const scoped_item_preview decoding( ids );
+    bool error = false;
+    auto uniform = reader.read_omitted_uniform( p, &error );
+    if( error ) {
+        return nullptr;
+    }
+    if( uniform ) {
+        storage.add_submap( p, uniform );
+    }
+    submap *result = reader.lookup( p );
+    if( result ) {
+        pending.insert( p );
+    }
+    return result;
+}
+
+bool inspection_submaps::activate()
+{
+    // Serializing an OMT groups four submaps. A cold read may also have
+    // decoded a sibling whose live, possibly modified copy we borrowed.
+    // Only the submaps actually used from this view may change hands.
+    for( const tripoint_abs_sm &p : pending ) {
+        if( MAPBUFFER.lookup_submap_cached( p ) ) {
+            return false;
+        }
+    }
+    if( !ids.activate() ) {
+        return false;
+    }
+    for( auto &[p, sm] : storage ) {
+        if( pending.count( p ) && !MAPBUFFER.add_submap( p, sm ) ) {
+            return false;
+        }
+    }
+    pending.clear();
+    return true;
+}
 
 mapbuffer::mapbuffer() = default;
 mapbuffer::~mapbuffer() = default;

@@ -98,6 +98,19 @@ tripoint_abs_omt choose_point( const std::string &message = "", bool show_debug_
 tripoint_abs_omt choose_point( const std::string &message, int z, bool show_debug_info = false,
                                const int distance = INT_MAX );
 
+// Routes and range rings belong to a single picker. Drawing them must not add
+// notes to the world, reveal new terrain, or erase an identical player note.
+class point_markers
+{
+    public:
+        void add_range( const tripoint_abs_omt &origin, int range,
+                        const std::string &message = "Y;X: MAX RANGE" );
+        void add_path( const std::vector<tripoint_abs_omt> &points );
+        const std::string &note_at( const tripoint_abs_omt &where ) const;
+    private:
+        std::map<tripoint_abs_omt, std::string> marks;
+};
+
 /**
  * Interactive point choosing; used as the map screen.
  * The map is initially centered on the @ref origin.
@@ -105,23 +118,13 @@ tripoint_abs_omt choose_point( const std::string &message, int z, bool show_debu
  * point::invalid if canceled with Escape (or similar key).
  */
 tripoint_abs_omt choose_point( const std::string &message, const tripoint_abs_omt &origin,
-                               bool show_debug_info = false, const int distance = INT_MAX );
+                               bool show_debug_info = false, const int distance = INT_MAX,
+                               point_markers markers = {} );
 
 void setup_cities_menu( uilist &cities_menu, std::vector<city> &cities_container );
 
 std::optional<city> select_city( uilist &cities_menu, std::vector<city> &cities_container,
                                  bool random = false );
-
-void range_mark( const tripoint_abs_omt &origin, int range, bool add_notes = true,
-                 const std::string &message = "Y;X: MAX RANGE" );
-
-void line_mark(
-    const tripoint_abs_omt &origin, const tripoint_abs_omt &dest, bool add_notes = true,
-    const std::string &message = "R;X: PATH" );
-
-void path_mark(
-    const std::vector<tripoint_abs_omt> &note_pts, bool add_notes = true,
-    const std::string &message = "R;X: PATH" );
 
 void force_quit();
 } // namespace omap
@@ -157,6 +160,7 @@ struct overmap_draw_data_t {
     bool overmap_only_auto_travel = false;
     // message to display while using the map
     std::string message;
+    ui::omap::point_markers markers;
     // if there is a distance limit to pick the OMT
     int distance = INT_MAX;
 

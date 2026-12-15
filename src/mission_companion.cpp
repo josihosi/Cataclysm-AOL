@@ -20,6 +20,7 @@
 #include "basecamp.h"
 #include "bodypart.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_assert.h"
 #include "catacharset.h"
 #include "character.h"
@@ -161,7 +162,6 @@ static const std::string var_SCAVENGER_HOSPITAL_RAID =
 static const std::string var_SCAVENGER_HOSPITAL_RAID_STARTED =
     "mission_tacoma_ranch_scavenger_hospital_raid_started";
 
-static const std::string role_id_faction_camp = "FACTION_CAMP";
 
 static const std::string omt_evac_center_18 = "evac_center_18";
 static const std::string omt_ranch_camp_63 = "ranch_camp_63";
@@ -478,8 +478,7 @@ static bool handle_outpost_mission( const mission_entry &cur_key, npc &p );
 
 void talk_function::companion_mission( npc &p )
 {
-    std::string role_id = p.companion_mission_role_id;
-    const tripoint_abs_omt omt_pos = p.pos_abs_omt();
+    const std::string &role_id = p.companion_mission_role_id;
     std::string title = _( "Outpost Missions" );
     if( role_id == "SCAVENGER" ) {
         title = _( "Junk Shop Missions" );
@@ -499,7 +498,7 @@ void talk_function::companion_mission( npc &p )
         return;
     }
     mission_data mission_key = build_outpost_mission_data( p );
-    if( display_and_choose_opts( mission_key, omt_pos, role_id, title ) ) {
+    if( display_and_choose_opts( mission_key, title ) ) {
         handle_outpost_mission( mission_key.cur_key, p );
     }
 }
@@ -795,21 +794,12 @@ void talk_function::commune_refuge_caravan( mission_data &mission_key, npc &p )
     }
 }
 
-bool talk_function::display_and_choose_opts(
-    mission_data &mission_key, const tripoint_abs_omt &omt_pos, const std::string &role_id,
-    const std::string &title )
+bool talk_function::display_and_choose_opts( mission_data &mission_key, const std::string &title )
 {
     if( mission_key.entries.empty() ) {
         popup( _( "There are no missions at this colony.  Press Spacebar…" ) );
         return false;
     }
-
-    int TITLE_TAB_HEIGHT = 0;
-    if( role_id == role_id_faction_camp ) {
-        TITLE_TAB_HEIGHT = 1;
-    }
-
-    base_camps::tab_mode tab_mode = base_camps::TAB_MAIN;
 
     size_t sel = 0;
 
@@ -864,7 +854,6 @@ bool talk_function::display_and_choose_opts(
     size_t info_width = 0;
 
     catacurses::window w_list;
-    catacurses::window w_tabs;
     catacurses::window w_info;
 
     ui_adaptor ui;
@@ -877,223 +866,19 @@ bool talk_function::display_and_choose_opts(
         info_width = maxx - 1 - MAX_FAC_NAME_SIZE;
 
         w_list = catacurses::newwin( maxy, maxx,
-                                     point( part_x, part_y + TITLE_TAB_HEIGHT ) );
+                                     point( part_x, part_y ) );
         w_info = catacurses::newwin( info_height, info_width,
-                                     point( part_x + MAX_FAC_NAME_SIZE, part_y + TITLE_TAB_HEIGHT + 1 ) );
+                                     point( part_x + MAX_FAC_NAME_SIZE, part_y + 1 ) );
 
-        if( role_id == role_id_faction_camp ) {
-            w_tabs = catacurses::newwin( TITLE_TAB_HEIGHT, maxx, point( part_x, part_y ) );
-            ui.position( point( part_x, part_y ), point( maxx, maxy + TITLE_TAB_HEIGHT ) );
-        } else {
-            ui.position( point( part_x, part_y + TITLE_TAB_HEIGHT ), point( maxx, maxy ) );
-        }
+        ui.position_from_window( w_list );
     } );
     ui.mark_resize();
-
-    // The camp board is its own native selector rather than a uilist.  Keep
-    // the semantic owner here so a request chooses the same mission_entry the
-    // visible CONFIRM branch below will dispatch through basecamp::handle_mission.
-    std::string semantic_native_action;
-    std::optional<semantic_surface_scope> semantic_scope;
-    if( role_id == role_id_faction_camp ) {
-        std::optional<basecamp *> camp = overmap_buffer.find_camp( omt_pos.xy() );
-        semantic_surface_manager *manager = active_semantic_surface_manager();
-        if( camp && manager != nullptr ) {
-            basecamp *const expected_camp = *camp;
-            const std::string expected_camp_id = expected_camp->camp_omt_pos().to_string();
-            const faction_id expected_faction = expected_camp->get_owner();
-            const auto find_mission = [ &mission_key ]( const mission_kind kind,
-            const bool is_return ) -> const mission_entry * {
-                for( const std::vector<mission_entry> &entries : mission_key.entries )
-                {
-                    const auto found = std::find_if( entries.begin(), entries.end(), [ kind,
-                    is_return ]( const mission_entry & entry ) {
-                        return entry.id.id.id == kind && entry.id.ret == is_return;
-                    } );
-                    if( found != entries.end() ) {
-                        return &*found;
-                    }
-                }
-                return nullptr;
-            };
-            const mission_entry *const food_mission = find_mission( Camp_Distribute_Food, false );
-            const mission_entry *const looting_mission = find_mission( Camp_Menial, false );
-            const mission_entry *const locker_policy_mission = find_mission( Camp_Locker_Policy, false );
-            const mission_entry *const job_assignment_mission = find_mission( Camp_Assign_Jobs, false );
-            // Keep the board's semantic surface intentionally narrow.  These
-            // two native companion routes each take three hours and have
-            // matching return entries with `ret` set.  Any child owner (such
-            // as Survey Expansion's genuine overmap choice) remains native.
-            const mission_entry *const survey_mission = find_mission( Camp_Survey_Expansion, false );
-            const mission_entry *const survey_return = find_mission( Camp_Survey_Expansion, true );
-            const mission_entry *const gathering_mission = find_mission( Camp_Gather_Materials, false );
-            const mission_entry *const gathering_return = find_mission( Camp_Gather_Materials, true );
-            // A completed craft is a real return mission, not a new recipe
-            // selection.  Keep the semantic owner able to dispatch that exact
-            // native return entry so a worker's results follow the same
-            // finish_return path as the visible board.
-            const mission_entry *const crafting_return = find_mission( Camp_Crafting, true );
-            const bool food_available = food_mission != nullptr && food_mission->possible;
-            const bool looting_available = looting_mission != nullptr && looting_mission->possible;
-            const bool locker_policy_available = locker_policy_mission != nullptr &&
-                                                 locker_policy_mission->possible;
-            const bool job_assignment_available = job_assignment_mission != nullptr &&
-                                                  job_assignment_mission->possible;
-            const bool survey_available = survey_mission != nullptr && survey_mission->possible;
-            const bool survey_return_available = survey_return != nullptr && survey_return->possible;
-            const bool gathering_available = gathering_mission != nullptr && gathering_mission->possible;
-            const bool gathering_return_available = gathering_return != nullptr && gathering_return->possible;
-            const bool crafting_return_available = crafting_return != nullptr && crafting_return->possible;
-            faction *const camp_faction = g->faction_manager_ptr->get( expected_faction );
-            const int food_kcal = camp_faction ? camp_faction->food_supply().kcal() : 0;
-            const std::map<std::string, std::string> payload = {
-                { "camp_id", expected_camp_id },
-                { "camp_name", expected_camp->camp_name() },
-                { "faction", expected_faction.str() },
-                { "food_kcal", std::to_string( food_kcal ) },
-                { "food_days_no_exercise", std::to_string( expected_camp->camp_food_supply_days( NO_EXERCISE ) ) },
-                { "distribute_food_available", food_available ? "true" : "false" },
-                {
-                    "distribute_food_unavailable_reason", food_available ? "" :
-                    _( "The visible camp board currently does not offer food distribution." )
-                },
-                { "looting_sorting_available", looting_available ? "true" : "false" },
-                {
-                    "looting_sorting_unavailable_reason", looting_available ? "" :
-                    _( "The visible camp board currently does not offer looting and sorting." )
-                },
-                { "locker_policy_available", locker_policy_available ? "true" : "false" },
-                { "locker_policy_enabled_slots", std::to_string( expected_camp->get_locker_policy().enabled_count() ) },
-                { "locker_zone_defined", expected_camp->has_locker_zone() ? "true" : "false" },
-                { "job_assignment_available", job_assignment_available ? "true" : "false" },
-                { "patrol_zone_defined", expected_camp->has_patrol_zone() ? "true" : "false" },
-                { "survey_expansion_available", survey_available ? "true" : "false" },
-                { "survey_expansion_return_available", survey_return_available ? "true" : "false" },
-                { "gather_materials_available", gathering_available ? "true" : "false" },
-                { "gather_materials_return_available", gathering_return_available ? "true" : "false" },
-                { "crafting_return_available", crafting_return_available ? "true" : "false" }
-            };
-            const std::vector<semantic_action_descriptor> actions = {
-                { "camp.distribute_food", expected_camp_id, _( "Distribute camp food" ), food_available },
-                { "camp.start_looting_sorting", expected_camp_id, _( "Start camp looting and sorting" ), looting_available },
-                {
-                    "camp.edit_locker_policy", expected_camp_id,
-                    _( "Edit camp locker policy" ), locker_policy_available
-                },
-                {
-                    "camp.open_job_assignment", expected_camp_id,
-                    _( "Assign camp worker job priorities" ), job_assignment_available
-                },
-                {
-                    "camp.start_survey_expansion", expected_camp_id,
-                    _( "Start three-hour expansion survey" ), survey_available
-                },
-                {
-                    "camp.return_survey_expansion", expected_camp_id,
-                    _( "Recover completed expansion surveyor" ), survey_return_available
-                },
-                {
-                    "camp.start_gather_materials", expected_camp_id,
-                    _( "Start three-hour materials gathering" ), gathering_available
-                },
-                {
-                    "camp.return_gather_materials", expected_camp_id,
-                    _( "Recover completed materials gatherer" ), gathering_return_available
-                },
-                {
-                    "camp.return_crafting", expected_camp_id,
-                    _( "Finish completed camp crafting" ), crafting_return_available
-                },
-                { "camp.close", "", _( "Close Base Missions" ), true }
-            };
-            semantic_scope.emplace( *manager, "basecamp_mission_selector", _( "Base Missions" ), payload,
-                                    actions,
-                                    [ &mission_key, &semantic_native_action, expected_camp, expected_camp_id, expected_faction,
-                                                    food_available, looting_available, locker_policy_available, job_assignment_available,
-                                                    survey_available, survey_return_available,
-                                                    gathering_available, gathering_return_available,
-                          crafting_return_available ]( const semantic_action_request & request ) {
-                if( request.action_id == "camp.close" ) {
-                    semantic_native_action = "QUIT";
-                    return semantic_action_dispatch_result{ true, "", "" };
-                }
-                if( request.stable_id.value_or( "" ) != expected_camp_id ) {
-                    return semantic_action_dispatch_result{ false, "wrong_camp", "" };
-                }
-                if( expected_camp->camp_omt_pos().to_string() != expected_camp_id ||
-                    expected_camp->get_owner() != expected_faction ) {
-                    return semantic_action_dispatch_result{ false, "stale_camp", "" };
-                }
-                mission_kind expected_kind = No_Mission;
-                bool expected_return = false;
-                bool expected_available = false;
-                if( request.action_id == "camp.distribute_food" ) {
-                    expected_kind = Camp_Distribute_Food;
-                    expected_available = food_available;
-                } else if( request.action_id == "camp.start_looting_sorting" ) {
-                    expected_kind = Camp_Menial;
-                    expected_available = looting_available;
-                } else if( request.action_id == "camp.edit_locker_policy" ) {
-                    expected_kind = Camp_Locker_Policy;
-                    expected_available = locker_policy_available;
-                } else if( request.action_id == "camp.open_job_assignment" ) {
-                    expected_kind = Camp_Assign_Jobs;
-                    expected_available = job_assignment_available;
-                } else if( request.action_id == "camp.start_survey_expansion" ) {
-                    expected_kind = Camp_Survey_Expansion;
-                    expected_available = survey_available;
-                } else if( request.action_id == "camp.return_survey_expansion" ) {
-                    expected_kind = Camp_Survey_Expansion;
-                    expected_return = true;
-                    expected_available = survey_return_available;
-                } else if( request.action_id == "camp.start_gather_materials" ) {
-                    expected_kind = Camp_Gather_Materials;
-                    expected_available = gathering_available;
-                } else if( request.action_id == "camp.return_gather_materials" ) {
-                    expected_kind = Camp_Gather_Materials;
-                    expected_return = true;
-                    expected_available = gathering_return_available;
-                } else if( request.action_id == "camp.return_crafting" ) {
-                    expected_kind = Camp_Crafting;
-                    expected_return = true;
-                    expected_available = crafting_return_available;
-                } else {
-                    return semantic_action_dispatch_result{ false, "unadvertised_action", "" };
-                }
-                if( !expected_available ) {
-                    return semantic_action_dispatch_result{ false, "unavailable", "" };
-                }
-                const auto mission = std::find_if( mission_key.entries.begin(), mission_key.entries.end(),
-                [ expected_kind, expected_return ]( const std::vector<mission_entry> &entries ) {
-                    return std::any_of( entries.begin(), entries.end(), [ expected_kind,
-                    expected_return ]( const mission_entry & entry ) {
-                        return entry.id.id.id == expected_kind && entry.id.ret == expected_return && entry.possible;
-                    } );
-                } );
-                if( mission == mission_key.entries.end() ) {
-                    return semantic_action_dispatch_result{ false, "stale_mission_availability", "" };
-                }
-                const auto entry = std::find_if( mission->begin(), mission->end(), [ expected_kind,
-                expected_return ]( const mission_entry & candidate ) {
-                    return candidate.id.id.id == expected_kind && candidate.id.ret == expected_return &&
-                           candidate.possible;
-                } );
-                if( entry == mission->end() ) {
-                    return semantic_action_dispatch_result{ false, "stale_mission_availability", "" };
-                }
-                mission_key.cur_key = *entry;
-                semantic_native_action = "CONFIRM";
-                return semantic_action_dispatch_result{ true, "", "" };
-            } );
-        }
-    }
 
     ui.on_redraw( [&]( const ui_adaptor & ) {
         werase( w_list );
         draw_border( w_list );
         // NOLINTNEXTLINE(cata-use-named-point-constants)
-        mvwprintz( w_list, point( 1, 1 ), c_white, name_mission_tabs( omt_pos, role_id, title,
-                   tab_mode ) );
+        mvwprintz( w_list, point( 1, 1 ), c_white, title );
 
         std::vector<std::vector<std::string>> folded_names;
         size_t folded_names_lines = 0;
@@ -1200,32 +985,12 @@ bool talk_function::display_and_choose_opts(
 
         wnoutrefresh( w_info );
 
-        if( role_id == role_id_faction_camp ) {
-            werase( w_tabs );
-            draw_camp_tabs( w_tabs, tab_mode, mission_key.entries );
-            wnoutrefresh( w_tabs );
-        }
     } );
 
     while( true ) {
-        if( semantic_native_action.empty() ) {
-            mission_key.cur_key = cur_key_list[sel];
-        }
+        mission_key.cur_key = cur_key_list[sel];
         ui_manager::redraw();
-        if( semantic_scope ) {
-            semantic_scope->consume_request();
-        }
-        std::string action;
-        if( semantic_native_action.empty() ) {
-            action = ctxt.handle_input();
-        }
-        // A request can arrive while handle_input blocks.  Its wake consumes
-        // the native request and returns ERROR; dispatch the selected action
-        // here so the actual successor can settle its deferred receipt.
-        if( !semantic_native_action.empty() ) {
-            action = std::move( semantic_native_action );
-            semantic_native_action.clear();
-        }
+        const std::string action = ctxt.handle_input();
         const int recmax = static_cast<int>( cur_key_list.size() );
         const int scroll_rate = recmax > 20 ? 10 : 3;
         if( action == "UP" || action == "SCROLL_UP" || action == "DOWN" || action == "SCROLL_DOWN" ) {
@@ -1241,36 +1006,6 @@ bool talk_function::display_and_choose_opts(
             sel = inc_clamp_wrap( sel, action == "PAGE_UP" ? -scroll_rate : scroll_rate, cur_key_list.size() );
             info_offset = 0;
 
-        } else if( action == "NEXT_TAB" && role_id == role_id_faction_camp ) {
-            sel = 0;
-            info_offset = 0;
-
-            do {
-                if( tab_mode == base_camps::TAB_NW ) {
-                    tab_mode = base_camps::TAB_MAIN;
-                    reset_cur_key_list();
-                } else {
-                    tab_mode = static_cast<base_camps::tab_mode>( tab_mode + 1 );
-                    cur_key_list = mission_key.entries[tab_mode + 1];
-                }
-            } while( cur_key_list.empty() );
-        } else if( action == "PREV_TAB" && role_id == role_id_faction_camp ) {
-            sel = 0;
-            info_offset = 0;
-
-            do {
-                if( tab_mode == base_camps::TAB_MAIN ) {
-                    tab_mode = base_camps::TAB_NW;
-                } else {
-                    tab_mode = static_cast<base_camps::tab_mode>( tab_mode - 1 );
-                }
-
-                if( tab_mode == base_camps::TAB_MAIN ) {
-                    reset_cur_key_list();
-                } else {
-                    cur_key_list = mission_key.entries[size_t( tab_mode ) + 1];
-                }
-            } while( cur_key_list.empty() );
         } else if( action == "QUIT" ) {
             mission_entry dud;
             dud.id = { {No_Mission, "", {}, std::nullopt}, false};
@@ -1417,8 +1152,19 @@ npc_ptr talk_function::individual_mission( const tripoint_abs_omt &omt_pos,
         const std::map<skill_id, int> &required_skills, bool silent_failure,
         const npc_ptr &preselected_choice )
 {
+    basecamp *camp = role_id == base_camps::id ? camp_board::at_center( omt_pos ) : nullptr;
+    if( role_id == base_camps::id && !camp ) {
+        return nullptr;
+    }
     npc_ptr comp = preselected_choice ? preselected_choice : companion_choose( required_skills,
-                   silent_failure );
+                   silent_failure, camp );
+    if( comp && camp ) {
+        if( !camp_board::may_commit( camp ) || camp_board::at_center( omt_pos ) != camp ||
+            overmap_buffer.find_npc( comp->getID() ) != comp ||
+            !camp_board::can_dispatch( *camp, *comp, preselected_choice != nullptr ) ) {
+            return nullptr;
+        }
+    }
     if( comp == nullptr ) {
         return comp;
     }
@@ -1439,7 +1185,9 @@ npc_ptr talk_function::individual_mission( const tripoint_abs_omt &omt_pos,
     if( comp->in_vehicle ) {
         get_map().unboard_vehicle( comp->pos_bub() );
     }
-    popup( "%s %s", comp->get_name(), desc );
+    const std::string name = camp ? camp_board::worker_name( *comp, camp_board::follower_roster() ) :
+                             comp->get_name();
+    popup( "%s %s", name, desc );
     comp->set_companion_mission( omt_pos, role_id, miss_id );
     if( group ) {
         comp->companion_mission_time = calendar::before_time_starts;
@@ -2730,21 +2478,28 @@ std::vector<comp_rank> talk_function::companion_rank( const std::vector<npc_ptr>
 }
 
 npc_ptr talk_function::companion_choose( const std::map<skill_id, int> &required_skills,
-        bool silent_failure )
+        bool silent_failure, const basecamp *camp )
 {
     const map &here = get_map();
 
     Character &player_character = get_player_character();
     std::vector<npc_ptr> available;
-    std::optional<basecamp *> bcp = overmap_buffer.find_camp(
-                                        player_character.pos_abs_omt().xy() );
+    std::optional<basecamp *> bcp;
+    if( !camp ) {
+        bcp = overmap_buffer.find_camp( player_character.pos_abs_omt().xy() );
+    }
 
     for( const character_id &elem : g->get_follower_list() ) {
         npc_ptr guy = overmap_buffer.find_npc( elem );
         if( !guy || guy->is_hallucination() ) {
             continue;
         }
-        npc_companion_mission c_mission = guy->get_companion_mission();
+        if( camp ) {
+            if( camp_board::can_dispatch( *camp, *guy ) ) {
+                available.push_back( guy );
+            }
+            continue;
+        }
         // get non-assigned visible followers
         if( player_character.posz() == guy->posz() && !guy->has_companion_mission() &&
             !guy->is_travelling() &&
@@ -2799,16 +2554,17 @@ npc_ptr talk_function::companion_choose( const std::map<skill_id, int> &required
         menu_header += _( "[ COMBAT : SURVIVAL : INDUSTRY ]" );
     }
     for( const npc_ptr &e : available ) {
+        const std::string name = camp ? camp_board::worker_name( *e, available ) : e->get_name();
         std::string npc_desc;
         bool can_do = true;
         if( e->mission == NPC_MISSION_CAMP_RESIDENT ) {
             //~ %1$s: npc name
-            npc_desc = string_format( pgettext( "companion", "%1$s (Camp resident)" ), e->get_name() );
+            npc_desc = string_format( pgettext( "companion", "%1$s (Camp resident)" ), name );
         } else if( e->mission == NPC_MISSION_GUARD_ALLY ) {
             //~ %1$s: npc name
-            npc_desc = string_format( pgettext( "companion", "%1$s (Guarding)" ), e->get_name() );
+            npc_desc = string_format( pgettext( "companion", "%1$s (Guarding)" ), name );
         } else {
-            npc_desc = e->get_name();
+            npc_desc = name;
         }
         if( required_skills.empty() ) {
             npc_desc = string_format( pgettext( "companion ranking", "%s [ %4d : %4d : %4d ]" ),
@@ -2852,7 +2608,19 @@ npc_ptr talk_function::companion_choose( const std::map<skill_id, int> &required
         return nullptr;
     }
 
-    return available[npc_choice];
+    const npc_ptr &selected = available[npc_choice];
+    if( camp ) {
+        const bool qualified = std::all_of( required_skills.begin(), required_skills.end(),
+        [&]( const auto & skill ) {
+            return selected->get_knowledge_level( skill.first ) >= skill.second;
+        } );
+        if( !qualified || !camp_board::may_commit( camp ) ||
+            overmap_buffer.find_npc( selected->getID() ) != selected ||
+            !camp_board::can_dispatch( *camp, *selected ) ) {
+            return nullptr;
+        }
+    }
+    return selected;
 }
 
 npc_ptr talk_function::companion_choose_return( const npc &p, const mission_id &miss_id,
@@ -2871,13 +2639,19 @@ npc_ptr talk_function::companion_choose_return( const tripoint_abs_omt &omt_pos,
 {
     std::vector<npc_ptr> available;
     Character &player_character = get_player_character();
-    for( npc_ptr &guy : overmap_buffer.get_companion_mission_npcs() ) {
+    const bool camp = role_id == base_camps::id;
+    for( npc_ptr &guy : camp ? camp_board::workers_at( omt_pos ) :
+         overmap_buffer.get_companion_mission_npcs() ) {
         npc_companion_mission c_mission = guy->get_companion_mission();
         if( c_mission.position != omt_pos ||
             c_mission.role_id != role_id ) {
             continue;
         }
 
+        if( camp && ( by_mission ? !is_equal( c_mission.miss_id, miss_id ) ||
+                      !camp_board::ready( *guy ) : !camp_board::recallable( *guy ) ) ) {
+            continue;
+        }
         if( by_mission ) {
             if( c_mission.miss_id.id != miss_id.id || c_mission.miss_id.dir != miss_id.dir ) {
                 continue;
@@ -2912,11 +2686,17 @@ npc_ptr talk_function::companion_choose_return( comp_list &npc_list )
     std::vector<std::string> npcs;
     npcs.reserve( npc_list.size() );
     for( auto &elem : npc_list ) {
-        npcs.push_back( elem->get_name() );
+        npcs.push_back( elem->get_companion_mission().role_id == base_camps::id ?
+                        camp_board::worker_name( *elem, npc_list ) : elem->get_name() );
     }
     const size_t npc_choice = uilist( _( "Who should return?" ), npcs );
     if( npc_choice < npc_list.size() ) {
-        return npc_list[npc_choice];
+        const npc_ptr &selected = npc_list[npc_choice];
+        if( !camp_board::may_commit() || ( selected->get_companion_mission().role_id == base_camps::id &&
+                                           overmap_buffer.find_npc( selected->getID() ) != selected ) ) {
+            return nullptr;
+        }
+        return selected;
     }
     popup( _( "No one returns to your party…" ) );
     return nullptr;
@@ -3023,13 +2803,6 @@ void mission_data::add( const ui_mission_id &id, const std::string &name_display
                         const std::string &text,
                         bool priority, bool possible )
 {
-    Character &player_character = get_player_character();
-    std::optional<basecamp *> bcp = overmap_buffer.find_camp(
-                                        player_character.pos_abs_omt().xy() );
-    if( bcp.has_value() && bcp.value()->is_hidden( id ) ) {
-        return;
-    }
-
     mission_entry miss;
     miss.id = id;
     if( name_display.empty() ) {  //  Poorly designed if this is the case. Do it properly...
@@ -3048,6 +2821,10 @@ void mission_data::add( const ui_mission_id &id, const std::string &name_display
         entries[10].push_back( miss );
     }
     const point_rel_omt direction = id.id.dir ? *id.id.dir : base_camps::base_dir;
-    const int tab_order = base_camps::all_directions.at( direction ).tab_order;
+    const auto dir = base_camps::all_directions.find( direction );
+    // An obsolete provider still gets a return listing. Keep its saved ID
+    // intact and use the main index solely for presentation.
+    const int tab_order = dir == base_camps::all_directions.end() ?
+                          base_camps::TAB_MAIN : dir->second.tab_order;
     entries[tab_order + 1].emplace_back( miss );
 }

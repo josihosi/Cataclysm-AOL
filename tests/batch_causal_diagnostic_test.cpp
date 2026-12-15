@@ -23,6 +23,7 @@
 #include "bandit_live_world_probe.h"
 #include "calendar.h"
 #include "cached_options.h"
+#include "camp_board.h"
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
 #include "cursesdef.h"
@@ -772,19 +773,47 @@ TEST_CASE( "batch worker assignment edits the advertised worker on first selecti
     clear_avatar();
     clear_map_without_vision();
     clear_npcs();
+    restore_on_out_of_scope<int> restore_width( TERMX );
+    restore_on_out_of_scope<int> restore_height( TERMY );
+    restore_on_out_of_scope<int> restore_full_width( FULL_SCREEN_WIDTH );
+    restore_on_out_of_scope<int> restore_full_height( FULL_SCREEN_HEIGHT );
+    TERMX = FULL_SCREEN_WIDTH = 80;
+    TERMY = FULL_SCREEN_HEIGHT = 24;
     diagnostic_terminal terminal;
     avatar &you = get_avatar();
     map &here = get_map();
     you.setpos( here, tripoint_bub_ms{ 60, 60, 0 }, false );
     const tripoint_abs_ms camp_abs = here.get_abs( tripoint_bub_ms{ 60, 60, 0 } );
-    basecamp camp( "Identity Diagnostic Camp", project_to<coords::omt>( camp_abs ) );
+    const tripoint_abs_omt site = project_to<coords::omt>( camp_abs );
+    here.add_camp( site, "faction_camp" );
+    on_out_of_scope remove_camp( [&]() {
+        overmap_buffer.clear_camps( site.xy() );
+    } );
+    REQUIRE( camp_board::at_center( site ) );
+    basecamp &camp = *camp_board::at_center( site );
+    const faction_id followers( "your_followers" );
+    camp.set_owner( followers );
+    camp.set_name( "Identity Diagnostic Camp" );
+    camp.set_bb_pos( camp_abs );
     npc &first = spawn_npc( tripoint_bub_ms{ 61, 60, 0 }.xy(), "test_talker" );
     npc &second = spawn_npc( tripoint_bub_ms{ 62, 60, 0 }.xy(), "test_talker" );
     npc &third = spawn_npc( tripoint_bub_ms{ 63, 60, 0 }.xy(), "test_talker" );
     static const activity_id ACT_CAMP_PATROL( "ACT_CAMP_PATROL" );
-    camp.add_assignee( first.getID() );
-    camp.add_assignee( second.getID() );
-    camp.add_assignee( third.getID() );
+    // The production roster consists of followers posted at this registered camp.
+    for( npc *person : {
+             &first, &second, &third
+         } ) {
+        person->set_fac( followers );
+        g->add_npc_follower( person->getID() );
+        camp.add_assignee( person->getID() );
+    }
+    on_out_of_scope remove_followers( [&]() {
+        for( npc *person : {
+                 &first, &second, &third
+             } ) {
+            g->remove_npc_follower( person->getID() );
+        }
+    } );
     const std::vector<npc_ptr> workers = camp.get_npcs_assigned();
     REQUIRE( workers.size() == 3 );
 
@@ -887,6 +916,19 @@ TEST_CASE( "batch worker assignment edits the advertised worker on first selecti
             return;
         }
         if( screen.kind == "menu" && stage == 3 ) {
+            const auto apply = std::find_if( screen.valid_actions.begin(), screen.valid_actions.end(),
+            []( const semantic_action_descriptor & candidate ) {
+                return candidate.id == "menu.choose" && candidate.enabled &&
+                       candidate.label.find( "Apply these changes" ) != std::string::npos;
+            } );
+            REQUIRE( apply != screen.valid_actions.end() );
+            CHECK( requested_worker->job.get_priority_of_job( ACT_CAMP_PATROL ) == requested_priority );
+            REQUIRE( manager.submit_request( { manager.run_id(), screen.surface_id, screen.frame_id,
+                                               "approve-priorities", apply->id, apply->stable_id, {} } ) );
+            stage = 7;
+            return;
+        }
+        if( screen.kind == "menu" && stage == 7 ) {
             const auto action = std::find_if( screen.valid_actions.begin(),
             screen.valid_actions.end(), []( const semantic_action_descriptor & candidate ) {
                 return candidate.id == "menu.cancel" && candidate.enabled;

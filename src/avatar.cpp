@@ -19,6 +19,7 @@
 #include "avatar_action.h"
 #include "bodypart.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_assert.h"
 #include "cata_utility.h"
 #include "catacharset.h"
@@ -213,7 +214,9 @@ void avatar::control_npc_menu( const bool debug )
     if( charmenu.ret < 0 || static_cast<size_t>( charmenu.ret ) >= followers.size() ) {
         return;
     }
-    get_avatar().control_npc( *followers[charmenu.ret], debug );
+    if( camp_board::may_select_leader( *followers[charmenu.ret] ) ) {
+        get_avatar().control_npc( *followers[charmenu.ret], debug );
+    }
 }
 
 void avatar::longpull( const std::string &name )

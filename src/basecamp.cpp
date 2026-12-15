@@ -14,6 +14,7 @@
 #include "bodypart.h"
 #include "build_reqs.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_assert.h"
 #include "cata_utility.h"
 #include "character.h"
@@ -40,6 +41,7 @@
 #include "map.h"
 #include "map_iterator.h"
 #include "map_scale_constants.h"
+#include "mapbuffer.h"
 #include "mapdata.h"
 #include "messages.h"
 #include "npc.h"
@@ -52,6 +54,7 @@
 #include "requirements.h"
 #include "stomach.h"
 #include "string_formatter.h"
+#include "submap.h"
 #include "temp_crafting_inventory.h"
 #include "translations.h"
 #include "type_id.h"
@@ -3428,6 +3431,7 @@ expansion_data basecamp::parse_expansion( std::string_view terrain,
         terrain.substr( base_camps::prefix_len, last_bar - base_camps::prefix_len );
     e.cur_level = std::stoi( str_cat( "0", terrain.substr( last_bar + 1 ) ) );
     e.pos = new_pos;
+    restore_legacy_provides( e );
     return e;
 }
 
@@ -3440,7 +3444,6 @@ void basecamp::add_expansion( const std::string &terrain,
 
     const point_rel_omt dir = talk_function::om_simple_dir( omt_pos, new_pos );
     expansions[ dir ] = parse_expansion( terrain, new_pos );
-    update_provides( terrain, expansions[ dir ] );
     directions.push_back( dir );
 }
 
@@ -3713,7 +3716,9 @@ basecamp::available_upgrades( const point_rel_omt &dir )
 std::unordered_set<recipe_id> basecamp::recipe_deck_all() const
 {
     std::unordered_set<recipe_id> known_recipes;
-    for( const npc_ptr &guy : assigned_npcs ) {
+    // The simulation's cached assignees can lag a transfer in either
+    // direction. Looking up a recipe must not interrupt a patrol.
+    for( const npc_ptr &guy : camp_board::posted_at( omt_pos ) ) {
         if( guy.get() ) {
             for( const recipe *rec : guy->get_learned_recipes() ) {
                 known_recipes.insert( rec->ident() );
@@ -3817,18 +3822,26 @@ void basecamp::update_in_progress( const std::string &bldg,
     }
 }
 
+// Level-only expansions predate saved capability counts. Migrate once
+// when we discover one on the map or load it from a save, never on a read.
+void basecamp::restore_legacy_provides( expansion_data &facility )
+{
+    for( int level = 0; level <= facility.cur_level; ++level ) {
+        const std::string bldg = base_camps::faction_encode_abs( facility, level );
+        if( !recipe_id( bldg ).is_valid() ) {
+            break;
+        }
+        update_provides( bldg, facility );
+    }
+}
+
 void basecamp::reset_camp_resources( map &here )
 {
     reset_camp_workers();
+    resources.clear();
+    fuel_types.clear();
     for( auto &e : expansions ) {
         expansion_data &e_data = e.second;
-        for( int level = 0; level <= e_data.cur_level; level++ ) {
-            const std::string &bldg = base_camps::faction_encode_abs( e_data, level );
-            if( bldg == "null" ) {
-                break;
-            }
-            update_provides( bldg, e_data );
-        }
         for( const auto &bp_provides : e_data.provides ) {
             update_resources( bp_provides.first );
         }
@@ -3843,13 +3856,7 @@ void basecamp::reset_camp_resources( map &here )
 // get all the companions currently performing missions at this camp
 void basecamp::reset_camp_workers()
 {
-    camp_workers.clear();
-    for( const auto &elem : overmap_buffer.get_companion_mission_npcs() ) {
-        npc_companion_mission c_mission = elem->get_companion_mission();
-        if( c_mission.position == omt_pos && c_mission.role_id == "FACTION_CAMP" ) {
-            camp_workers.push_back( elem );
-        }
-    }
+    camp_workers = camp_board::workers_at( omt_pos );
 }
 
 void basecamp::add_assignee( character_id id )
@@ -3858,6 +3865,9 @@ void basecamp::add_assignee( character_id id )
     if( !npc_to_add ) {
         debugmsg( "cant find npc to assign to basecamp, on the overmap_buffer" );
         return;
+    }
+    if( npc_to_add->assigned_camp != omt_pos ) {
+        npc_to_add->job.last_attempt.clear();
     }
     npc_to_add->assigned_camp = omt_pos;
     assigned_npcs.push_back( npc_to_add );
@@ -3879,6 +3889,7 @@ void basecamp::remove_assignee( character_id id )
     }
     interrupt_patrol_worker( id,
                              camp_patrol_interrupt_reason::explicit_reassignment );
+    npc_to_remove->job.last_attempt.clear();
     npc_to_remove->assigned_camp = std::nullopt;
     assigned_npcs.erase(
         std::remove( assigned_npcs.begin(), assigned_npcs.end(), npc_to_remove ),
@@ -3944,6 +3955,11 @@ std::vector<npc_ptr> basecamp::get_npcs_assigned()
 
 void basecamp::hide_mission( ui_mission_id id )
 {
+    if( id.ret || id.id.id == Camp_Reveal_Mission || !id.id.dir ||
+        !base_camps::all_directions.count( *id.id.dir ) ) {
+        return;
+    }
+    hidden_missions.resize( base_camps::TAB_NW + 1 );
     const base_camps::direction_data &base_data =
         base_camps::all_directions.at( id.id.dir.value() );
     for( ui_mission_id &miss_id : hidden_missions[size_t( base_data.tab_order )] ) {
@@ -3957,6 +3973,9 @@ void basecamp::hide_mission( ui_mission_id id )
 
 void basecamp::reveal_mission( ui_mission_id id )
 {
+    if( !is_hidden( id ) ) {
+        return;
+    }
     const base_camps::direction_data &base_data =
         base_camps::all_directions.at( id.id.dir.value() );
     for( auto it = hidden_missions[size_t( base_data.tab_order )].begin();
@@ -3971,16 +3990,14 @@ void basecamp::reveal_mission( ui_mission_id id )
 
 bool basecamp::is_hidden( ui_mission_id id )
 {
-    if( hidden_missions.empty() ) {
+    if( id.ret || id.id.id == Camp_Reveal_Mission || !id.id.dir ||
+        !base_camps::all_directions.count( *id.id.dir ) ) {
         return false;
     }
-
-    if( !id.id.dir ) {
+    const base_camps::direction_data &base_data = base_camps::all_directions.at( *id.id.dir );
+    if( hidden_missions.size() <= static_cast<size_t>( base_data.tab_order ) ) {
         return false;
     }
-
-    const base_camps::direction_data &base_data =
-        base_camps::all_directions.at( id.id.dir.value() );
     for( ui_mission_id &miss_id : hidden_missions[size_t( base_data.tab_order )] ) {
         if( is_equal( miss_id, id ) ) {
             return true;
@@ -4025,7 +4042,7 @@ void basecamp::query_new_name( bool force )
             done = true;
         }
     } while( !done && need_input );
-    if( done ) {
+    if( done && ( force || camp_board::may_commit( this ) ) ) {
         name = text;
     }
 }
@@ -4063,55 +4080,19 @@ std::list<item> basecamp::use_charges( const itype_id &fake_id, int &quantity )
 }
 void basecamp::form_storage_zones( map &here, const tripoint_abs_ms &abspos )
 {
-    zone_manager &mgr = zone_manager::get_manager();
-    if( here.check_vehicle_zones( here.get_abs_sub().z() ) ) {
-        mgr.cache_vzones();
-    }
-    // NPC camps may never have had bb_pos registered
-    validate_bb_pos( project_to<coords::ms>( omt_pos ) );
-    tripoint_bub_ms src_loc = here.get_bub( bb_pos ) + point::north;
-    std::vector<tripoint_abs_ms> possible_liquid_dumps;
-    if( mgr.has_near( zone_type_CAMP_STORAGE, abspos, MAX_VIEW_DISTANCE ) ) {
-        const std::vector<const zone_data *> zones = mgr.get_near_zones(
-                    zone_type_CAMP_STORAGE, abspos, MAX_VIEW_DISTANCE, get_owner() );
-        // Find the nearest unsorted zone to dump objects at
-        if( !zones.empty() ) {
-            std::unordered_set<tripoint_abs_ms> src_set;
-            for( const zone_data *zone : zones ) {
-                for( const tripoint_abs_ms &p : tripoint_range<tripoint_abs_ms>(
-                         zone->get_start_point(), zone->get_end_point() ) ) {
-                    src_set.emplace( p );
-                }
-            }
-            set_storage_tiles( src_set );
-            src_loc = here.get_bub( zones.front()->get_center_point() );
-        }
-        map &here = get_map();
-        for( const zone_data *zone : zones ) {
-            if( zone->get_type() == zone_type_CAMP_STORAGE ) {
-                for( const tripoint_abs_ms &p : tripoint_range<tripoint_abs_ms>(
-                         zone->get_start_point(), zone->get_end_point() ) ) {
-                    if( here.has_flag_ter_or_furn( ter_furn_flag::TFLAG_LIQUIDCONT,
-                                                   here.get_bub( p ) ) ) {
-                        possible_liquid_dumps.emplace_back( p );
-                    }
-                }
-            }
-        }
-    }
-    set_dumping_spot( here.get_abs( src_loc ) );
-    set_liquid_dumping_spot( possible_liquid_dumps );
+    validate_bb_pos( camp_board::origin( *this, here ) );
+    const camp_board::storage_layout layout = camp_board::refresh_sources( *this, here,
+            abspos == tripoint_abs_ms::zero ? bb_pos : abspos );
+    set_dumping_spot( layout.drop );
+    set_liquid_dumping_spot( layout.liquids );
 }
+
 void basecamp::form_crafting_inventory( map &target_map )
 {
     _inv.clear();
-    zone_manager &mgr = zone_manager::get_manager();
-    map &here = get_map();
-    if( here.check_vehicle_zones( here.get_abs_sub().z() ) ) {
-        mgr.cache_vzones();
-    }
+    const crafting_source_exclusions excluded = camp_board::excluded_sources( *this, target_map );
     if( !src_set.empty() ) {
-        _inv.form_from_zone( target_map, src_set, nullptr );
+        _inv.form_from_zone( target_map, src_set, nullptr, excluded );
     }
     /*
      * something of a hack: add the resources we know the camp has
@@ -4133,6 +4114,9 @@ void basecamp::form_crafting_inventory( map &target_map )
         const tripoint_bub_ms &pt = target_map.get_bub( abs_ms_pt );
         if( target_map.accessible_items( pt ) ) {
             for( const item &i : target_map.i_at( pt ) ) {
+                if( excluded.items.count( &i ) ) {
+                    continue;
+                }
                 for( basecamp_fuel &bcp_f : fuels ) {
                     if( bcp_f.ammo_id == i.typeId() ) {
                         bcp_f.available += i.charges;
@@ -4144,6 +4128,7 @@ void basecamp::form_crafting_inventory( map &target_map )
     }
     for( basecamp_resource &bcp_r : resources ) {
         bcp_r.consumed = 0;
+        bcp_r.available = 0;
         item camp_item( bcp_r.fake_id, calendar::turn_zero );
         camp_item.set_flag( json_flag_PSEUDO );
         if( !bcp_r.ammo_id.is_null() ) {
@@ -4183,12 +4168,99 @@ void basecamp::form_crafting_inventory( map &target_map )
     }
 }
 
+namespace
+{
+
+// Loading a remote map normally simulates spoilage and fields, advances
+// crops and can generate terrain. A radio listing borrows only existing
+// submaps. No missing square can supply items or facilities.
+class camp_inspection_map final : public map
+{
+    public:
+        explicit camp_inspection_map( const basecamp &camp ) : map( MAPSIZE, true ) {
+            const int half = getmapsize() / 2;
+            const tripoint_abs_omt center = camp.camp_omt_pos();
+            const tripoint_abs_sm start = project_to<coords::sm>( center ) - point( half, half );
+            set_abs_sub( start );
+
+            // The planting gate tests the NW square of each farm and the
+            // sky above it. The outside cache also checks adjacent squares,
+            // so that corner needs four submaps on each overhead level.
+            std::set<point_abs_sm> columns;
+            for( const auto &[dir, facility] : camp.facilities() ) {
+                if( camp.has_provides( "farming", facility ) ) {
+                    const point_abs_sm corner = project_to<coords::sm>( center + dir ).xy();
+                    columns.insert( corner );
+                    columns.insert( corner + point::west );
+                    columns.insert( corner + point::north );
+                    columns.insert( corner + point::north_west );
+                }
+            }
+
+            const int top = columns.empty() ? start.z() : OVERMAP_HEIGHT;
+            for( int z = start.z(); z <= top; ++z ) {
+                for( int x = 0; x < getmapsize(); ++x ) {
+                    for( int y = 0; y < getmapsize(); ++y ) {
+                        const tripoint_abs_sm p( start.xy() + point( x, y ), z );
+                        const tripoint_rel_sm local( x, y, z );
+                        if( z != start.z() && !columns.count( p.xy() ) ) {
+                            setsubmap( get_nonant( local ), &unavailable );
+                            continue;
+                        }
+                        submap *sm = terrain.lookup( p );
+                        setsubmap( get_nonant( local ), sm ? sm : &unavailable );
+                        if( sm && z == start.z() ) {
+                            cache_submap_fields( local );
+                            update_vehicle_list( sm, z );
+                        }
+                    }
+                }
+                if( !columns.empty() ) {
+                    set_outside_cache_dirty( z );
+                    build_outside_cache( z );
+                }
+            }
+            rebuild_vehicle_level_caches();
+        }
+
+    private:
+        submap unavailable;
+        inspection_submaps terrain;
+};
+
+} // namespace
+
+bool basecamp::begin_camp_inspection()
+{
+    if( !by_radio || camp_map.map_ ) {
+        return false;
+    }
+    camp_map.map_ = std::make_unique<camp_inspection_map>( *this );
+    return true;
+}
+
+bool basecamp::activate_camp_map()
+{
+    if( !by_radio || !dynamic_cast<camp_inspection_map *>( camp_map.map_.get() ) ) {
+        return false;
+    }
+    // Real work must use current submaps. Loading can change crops, rot,
+    // fields or available supplies since the player made their selection.
+    unload_camp_map();
+    map &here = get_camp_map();
+    camp_board::refresh_sources( *this, here, camp_board::origin( *this, here ) );
+    scan_pseudo_items();
+    reset_camp_resources( here );
+    return true;
+}
+
 map &basecamp::get_camp_map()
 {
     if( by_radio ) {
         if( !camp_map.map_ ) {
             camp_map.map_ = std::make_unique<map>();
-            camp_map.map_->load( project_to<coords::sm>( omt_pos ) - point( 5, 5 ), false );
+            const int half = camp_map.map_->getmapsize() / 2;
+            camp_map.map_->load( project_to<coords::sm>( omt_pos ) - point( half, half ), true );
         }
         return *camp_map.map_;
     }
@@ -4198,6 +4270,8 @@ map &basecamp::get_camp_map()
 void basecamp::unload_camp_map()
 {
     if( camp_map.map_ ) {
+        // The inventory holds item locations into this map.
+        _inv.clear();
         camp_map.map_.reset();
     }
 }
@@ -5162,11 +5236,10 @@ void basecamp::handle_takeover_by( faction_id new_owner, bool violent_takeover )
     // owner
     // TODO: Remove this when camps stop being stored on the player
     for( tripoint_abs_omt camp_loc : get_player_character().camps ) {
-        std::optional<basecamp *> bcp = overmap_buffer.find_camp( camp_loc.xy() );
-        if( !bcp ) {
+        basecamp *checked_camp = camp_board::at_center( camp_loc );
+        if( !checked_camp ) {
             continue;
         }
-        basecamp *checked_camp = *bcp;
         // Note: Will count current basecamp object as well
         if( checked_camp->get_owner() == get_owner() ) {
             add_msg_debug(
@@ -5268,14 +5341,15 @@ basecamp_action_components::basecamp_action_components(
     basecamp &base )
     : making_( making ), args_( args ), batch_size_( batch_size ), base_( base ) {}
 
-bool basecamp_action_components::choose_components()
+basecamp_action_components::selection basecamp_action_components::choose_components(
+    std::vector<std::string> *released_tools )
 {
     // Basecamp crafting selects and consumes tools whole-recipe; the per-step
     // tool model is not wired through this path, so step recipes are excluded
     // here rather than risk mis-metering their tools.
     if( making_.has_steps() ) {
         debugmsg( "step recipe %s cannot be crafted at a basecamp yet", making_.ident().str() );
-        return false;
+        return selection::unavailable;
     }
     const auto filter = is_crafting_component;
     avatar &player_character = get_avatar();
@@ -5286,25 +5360,46 @@ bool basecamp_action_components::choose_components()
         auto req_it = reqs_map.find( args_ );
         if( req_it == reqs_map.end() ) {
             debugmsg( "invalid argument selection for recipe" );
-            return false;
+            return selection::unavailable;
         }
         req = &req_it->second.consolidated_reqs;
     } else {
-        req = making_.deduped_requirements().select_alternative(
-                  player_character, base_._inv, filter, batch_size_ );
+        const auto available = [&]() {
+            return making_.deduped_requirements().feasible_alternatives(
+                       &player_character, base_._inv, filter, batch_size_ );
+        };
+        std::vector<const requirement_data *> choices = available();
+        if( choices.empty() && released_tools && !camp_board::may_commit( &base_ ) ) {
+            return selection::cancelled;
+        }
+        if( choices.empty() && released_tools && base_.activate_camp_map() ) {
+            // Handing off a tool is itself a real change. First retry on
+            // the live map in case a handoff is no longer necessary.
+            choices = available();
+        }
+        if( choices.empty() && released_tools ) {
+            *released_tools = base_.release_crafting_tools( making_, batch_size_ );
+            if( !released_tools->empty() ) {
+                choices = available();
+            }
+        }
+        if( choices.empty() ) {
+            return selection::unavailable;
+        }
+        req = player_character.select_requirements( choices, batch_size_, base_._inv, filter );
     }
     if( !req ) {
-        return false;
+        return selection::cancelled;
     }
     if( !item_selections_.empty() || !tool_selections_.empty() ) {
         debugmsg( "Reused basecamp_action_components" );
-        return false;
+        return selection::unavailable;
     }
     for( const auto &it : req->get_components() ) {
         comp_selection<item_comp> is = player_character.select_item_component(
                                            it, batch_size_, base_._inv, true, filter, !base_.by_radio );
         if( is.use_from == usage_from::cancel ) {
-            return false;
+            return selection::cancelled;
         }
         item_selections_.push_back( is );
     }
@@ -5313,11 +5408,68 @@ bool basecamp_action_components::choose_components()
         comp_selection<tool_comp> ts = player_character.select_tool_component(
                                            it, batch_size_, base_._inv, true, !base_.by_radio );
         if( ts.use_from == usage_from::cancel ) {
-            return false;
+            return selection::cancelled;
         }
         tool_selections_.push_back( ts );
     }
-    return true;
+    chosen_requirements_ = req;
+    return selection::chosen;
+}
+
+bool basecamp_action_components::prepare_to_consume() const
+{
+    if( !chosen_requirements_ || !camp_board::may_commit( &base_ ) ) {
+        return false;
+    }
+    if( !base_.activate_camp_map() ) {
+        // A local menu can also outlive a reservation, moved zone or tool.
+        map &here = base_.get_camp_map();
+        camp_board::refresh_sources( base_, here, camp_board::origin( base_, here ) );
+        base_.scan_pseudo_items();
+        base_.reset_camp_resources( here );
+    }
+
+    // Keep the actual alternatives and their sources. A full pack cannot
+    // cover a missing camp stack, nor can a different recipe alternative.
+    const auto enough = [&]( usage_from source, const temp_crafting_inventory & inventory ) {
+        requirement_data::alter_item_comp_vector items;
+        requirement_data::alter_tool_comp_vector tools;
+        for( const comp_selection<item_comp> &ingredient : item_selections_ ) {
+            if( source == usage_from::both || ingredient.use_from == source ) {
+                items.push_back( { ingredient.comp } );
+            }
+        }
+        for( const comp_selection<tool_comp> &tool : tool_selections_ ) {
+            if( source == usage_from::both || tool.use_from == source ) {
+                tools.push_back( { tool.comp } );
+            }
+        }
+        const requirement_data::alter_quali_req_vector no_qualities;
+        const requirement_data exact( tools, source == usage_from::player ? no_qualities :
+                                      chosen_requirements_->get_qualities(), items );
+        return exact.can_make_with_inventory( base_.by_radio ? nullptr : &get_avatar(), inventory,
+                                              is_crafting_component, batch_size_ );
+    };
+    const auto personal = []( const auto & selection ) {
+        return selection.use_from != usage_from::map;
+    };
+    if( !base_.by_radio &&
+        ( std::any_of( item_selections_.begin(), item_selections_.end(), personal ) ||
+          std::any_of( tool_selections_.begin(), tool_selections_.end(), personal ) ) ) {
+        avatar &you = get_avatar();
+        you.invalidate_crafting_inventory();
+        const temp_crafting_inventory &pack = you.crafting_inventory( you.pos_bub(), -1 );
+        temp_crafting_inventory combined( base_._inv );
+        combined.add_all_ref( pack );
+        if( enough( usage_from::map, base_._inv ) && enough( usage_from::player, pack ) &&
+            enough( usage_from::both, combined ) ) {
+            return true;
+        }
+    } else if( enough( usage_from::both, base_._inv ) ) {
+        return true;
+    }
+    popup( _( "The selected supplies are no longer available.  Choose them again." ) );
+    return false;
 }
 
 void basecamp_action_components::consume_components()
@@ -5329,9 +5481,15 @@ void basecamp_action_components::consume_components()
     for( const tripoint_abs_ms &p : base_.src_set ) {
         src.emplace_back( target_map.get_bub( p ) );
     }
+    const crafting_source_exclusions excluded = camp_board::excluded_sources( base_, target_map );
+    const auto available = [&]( const item & it ) {
+        return !excluded.items.count( &it );
+    };
     for( const comp_selection<item_comp> &sel : item_selections_ ) {
-        std::list<item> consumed = player_character.consume_items(
-                                       target_map, sel, batch_size_, is_crafting_component, src );
+        std::list<item> consumed = player_character.consume_items( target_map, sel, batch_size_,
+        [&]( const item & it ) {
+            return available( it ) && is_crafting_component( it );
+        }, src, false, false, &excluded );
         for( item &comp : consumed ) {
             consumed_components_.add( comp );
         }
@@ -5343,7 +5501,7 @@ void basecamp_action_components::consume_components()
     // go back and consume the actual resources
     for( basecamp_resource &bcp_r : base_.resources ) {
         if( bcp_r.consumed > 0 ) {
-            target_map.use_charges( src, bcp_r.ammo_id, bcp_r.consumed );
+            target_map.use_charges( src, bcp_r.ammo_id, bcp_r.consumed, available, nullptr, false, &excluded );
         }
     }
     target_map.save();

@@ -66,12 +66,14 @@ class character_id;
 class computer;
 class field;
 class field_entry;
+class inspection_submaps;
 class item_location;
 class mapgendata;
 class monster;
 class submap;
 class vehicle;
 class zone_data;
+struct crafting_source_exclusions;
 struct fragment_cloud;
 struct partial_con;
 struct spawn_data;
@@ -152,6 +154,8 @@ class map_stack : public item_stack
         void insert( map &, const item &newitem ) override;
         void insert( const item &newitem );
         iterator erase( const_iterator it ) override;
+        iterator find_crafting_fuel( const itype_id &fuel, bool by_ammo_type,
+                                     const crafting_source_exclusions *excluded );
         int count_limit() const override {
             return MAX_ITEM_IN_SQUARE;
         }
@@ -1533,7 +1537,18 @@ class map
          */
         item_location add_item_or_charges_ret_loc( const tripoint_bub_ms &pos, item obj,
                 bool overflow = true );
-        item &add_item_or_charges( const tripoint_bub_ms &pos, item obj, bool overflow = true );
+        // A caller can check a batch against the same tile, capacity and overflow
+        // rules as add_item_or_charges without dropping or processing any item.
+        struct planned_drop {
+            units::volume volume;
+            int items = 0;
+        };
+        using drop_plan = std::map<tripoint_bub_ms, planned_drop>;
+        tripoint_bub_ms plan_item_drop( const tripoint_bub_ms &pos, const item &obj, drop_plan &plan );
+        // An optional filter protects existing stacks from merging, including
+        // on overflow squares. It has no effect on placement or capacity.
+        item &add_item_or_charges( const tripoint_bub_ms &pos, item obj, bool overflow = true,
+                                   const std::function<bool( const item & )> &can_merge = {} );
         item &add_item_or_charges( const tripoint_bub_ms &pos, item obj, int &copies_remaining,
                                    bool overflow = true );
 
@@ -1597,7 +1612,8 @@ class map
                                      const itype_id &type,
                                      int &quantity,
                                      const std::function<bool( const item & )> &filter = return_true<item>,
-                                     basecamp *bcp = nullptr, bool in_tools = false );
+                                     basecamp *bcp = nullptr, bool in_tools = false,
+                                     const crafting_source_exclusions *excluded = nullptr );
 
         /** Find items located at point p (on map or in vehicles) that pass the filter */
         std::list<item_location> items_with( const tripoint_bub_ms &p,
@@ -1838,8 +1854,10 @@ class map
         static cata::copy_const<Map, field_entry> *get_field_helper(
             Map &m, const tripoint_bub_ms &p, const field_type_id &type );
 
-        std::pair<item *, tripoint_bub_ms> _add_item_or_charges( const tripoint_bub_ms &pos, item obj,
-                int &copies_remaining, bool overflow = true );
+        template<typename Item>
+        std::pair<item *, tripoint_bub_ms> _add_item_or_charges( const tripoint_bub_ms &pos, Item &&obj,
+                int &copies_remaining, bool overflow = true,
+                const std::function<bool( const item & )> &can_merge = {}, drop_plan *plan = nullptr );
     public:
 
         // Splatters of various kind
@@ -2750,6 +2768,12 @@ class tinymap : private map
                    bool pump_events = false ) {
             map::load( project_to<coords::sm>( w ), update_vehicles, pump_events );
         };
+
+        // A fresh tinymap can borrow an existing OMT without generating,
+        // actualizing or reconciling its contents. A smallmap also reads the
+        // level immediately above. Keep the source alive for the lifetime
+        // of the view. Never save an inspection map.
+        bool load_for_inspection( const tripoint_abs_omt &where, inspection_submaps &source );
 
         using map::is_main_cleanup_queued;
         using map::main_cleanup_override;

@@ -20,7 +20,7 @@ The prompt includes the follower’s condition and disposition, recent conversat
 <details>
 <summary>See a complete follower-command prompt</summary>
 
-This example uses the game’s default action template and a captured NPC snapshot, with a bundled evacuee background summary and a follower wait command. The full map and system instructions are included.
+This earlier capture shows a follower wait command with a bundled evacuee background summary, the full map and system instructions. For the current layout and your own template edits, use **Preview last prompt** in the game.
 
 ```text
 Situation:
@@ -166,6 +166,14 @@ Stand near a recruited follower who can hear you. Open the chat menu and choose 
 **Options → LLM → Test runner** checks that the backend responds. An in-game exchange checks that the conversation reaches the NPC. If the main menu shows **LLM runner unavailable**, open **LLM settings** or select **Retry**.
 
 To troubleshoot, turn on **Write LLM logs** briefly and see [LLM debugging](../tools/llm_runner/DEBUGGING.md). Review logs for private text before sharing them.
+
+### Choose what goes into a prompt
+
+Expand **Options → LLM → Prompt contents**. Up and down select a section. Left and right select **Follower**, **Ambient**, **Radio** or **In person**. Press Enter or click a cell to switch optional context on or off. Save when leaving Options. **Reset prompt defaults** turns every optional section back on without changing models or edited templates.
+
+**On** includes a section when it is available for that turn. **Fixed** keeps required content such as the follower’s movement grid and target letters, or the radio map used for meeting offers. A dash means the conversation does not use that section. Turning off conversation history keeps the current message and leaves saved memories intact. Item selection, meeting proposals and memory summaries are separate requests.
+
+During play, select a column on **Preview last prompt** and press Enter to inspect its most recent rendered conversation, including private dialogue where applicable. Viewing it sends nothing. The preview stays in memory for the current game. Changing a setting affects future prompts.
 
 ## Building from source
 

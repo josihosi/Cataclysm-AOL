@@ -313,6 +313,7 @@ class options_manager
             BlankLine,
             GroupHeader,
             Option,
+            PromptRow,
         };
 
         /** Single page item (entry). */

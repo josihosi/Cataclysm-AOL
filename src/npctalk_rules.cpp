@@ -273,6 +273,13 @@ void follower_rules_ui_impl::multi_rule_header( const std::string &id, T &rule,
     }
 }
 
+bool follower_rules_ui_impl::rule_button( const char *label ) const
+{
+    // Curses sends CONFIRM through the input context. ImGui receives
+    // navigation, but does not activate the focused button by itself.
+    return ImGui::Button( label ) || ( last_action == "CONFIRM" && ImGui::IsItemFocused() );
+}
+
 bool follower_rules_ui_impl::setup_button( int &button_num, std::string &label, bool should_color )
 {
     bool was_clicked = false;
@@ -281,7 +288,7 @@ bool follower_rules_ui_impl::setup_button( int &button_num, std::string &label, 
     if( should_color ) {
         ImGui::PushStyleColor( ImGuiCol_Button, c_green );
     }
-    if( ImGui::Button( label.c_str() ) ) {
+    if( rule_button( label.c_str() ) ) {
         was_clicked = true;
     }
     ImGui::PopID();
@@ -338,7 +345,7 @@ void follower_rules_ui_impl::rules_transfer_popup( bool &exporting_rules, bool &
     }
     // Not ideal but leaves plenty of room for even verbose languages. Really anywhere top-right-ish is fine
     ImGui::SameLine( ImGui::GetWindowWidth() * 0.7 );
-    if( ImGui::Button( _( "Return to rules settings" ) ) ) {
+    if( rule_button( _( "Return to rules settings" ) ) ) {
         still_in_popup = false;
         return;
     }
@@ -348,7 +355,7 @@ void follower_rules_ui_impl::rules_transfer_popup( bool &exporting_rules, bool &
                                           guy->disp_name() ), c_red );
         return;
     }
-    if( ImGui::Button( _( "Toggle export/import" ) ) ) {
+    if( rule_button( _( "Toggle export/import" ) ) ) {
         exporting_rules = !exporting_rules;
     }
     ImGui::NewLine();
@@ -460,7 +467,7 @@ void follower_rules_ui_impl::checkbox( int rule_number, const T &this_rule,
     rules_text = string_format( "%s###CHECK", get_parsed( rules_text ) );
     bool clicked = ImGui::Checkbox( rules_text.c_str(), &rule_enabled );
     bool typed = ( pressed_key == assigned_hotkey ) ||
-                 ( confirm_toggle && ImGui::GetActiveID() == ImGui::GetID( rule_number ) );
+                 ( confirm_toggle && ImGui::IsItemFocused() );
     bool changed = typed || clicked;
     if( typed ) {
         ImGui::SetKeyboardFocusHere( -1 );
@@ -478,7 +485,7 @@ void follower_rules_ui_impl::checkbox( int rule_number, const T &this_rule,
     auto x = ImGui::GetWindowWidth() - ImGui::GetStyle().ScrollbarSize -
              ImGui::GetStyle().WindowPadding.x - ImGui::CalcTextSize( label, nullptr, true ).x;
     ImGui::SetCursorPosX( x );
-    if( ImGui::Button( label ) ) {
+    if( rule_button( label ) ) {
         reset_follower_rule( *guy, this_rule.rule );
     }
     if( this_rule.rule == ally_rule::ignore_noise && guy->camp_patrol_owns_sound_rule() ) {
@@ -505,7 +512,8 @@ void follower_rules_ui_impl::radio_group( const std::string &header_id, const ch
     for( const std::pair<const T, std::string> &value : values ) {
         std::string rule_text = get_parsed( value.second );
         ImGui::SetCursorPosX( x );
-        if( ImGui::RadioButton( rule_text.c_str(), *rule == value.first ) ) {
+        if( ImGui::RadioButton( rule_text.c_str(), *rule == value.first ) ||
+            ( last_action == "CONFIRM" && ImGui::IsItemFocused() ) ) {
             *rule = value.first;
         }
     }
@@ -541,10 +549,8 @@ void follower_rules_ui_impl::draw_controls()
 
     ImGui::SetWindowSize( ImVec2( window_width, window_height ), ImGuiCond_Once );
 
-    static bool exporting_rules = false;
-    static bool in_popup = false;
-    if( in_popup ) {
-        rules_transfer_popup( exporting_rules, in_popup );
+    if( transfer_open ) {
+        rules_transfer_popup( exporting, transfer_open );
         return;
     }
 
@@ -558,14 +564,14 @@ void follower_rules_ui_impl::draw_controls()
                                   guy->disp_name() ) );
     ImGui::Separator();
 
-    if( ImGui::Button( _( "Import settings from follower" ) ) ) {
-        exporting_rules = false;
-        in_popup = true;
+    if( rule_button( _( "Import settings from follower" ) ) ) {
+        exporting = false;
+        transfer_open = true;
         return;
     }
-    if( ImGui::Button( _( "Export settings to follower" ) ) ) {
-        exporting_rules = true;
-        in_popup = true;
+    if( rule_button( _( "Export settings to follower" ) ) ) {
+        exporting = true;
+        transfer_open = true;
         return;
     }
 
@@ -574,7 +580,7 @@ void follower_rules_ui_impl::draw_controls()
 
 
     print_hotkey( assigned_hotkey );
-    if( ImGui::Button( _( "Default ALL" ) ) || pressed_key == assigned_hotkey ) {
+    if( rule_button( _( "Default ALL" ) ) || pressed_key == assigned_hotkey ) {
         ImGui::SetKeyboardFocusHere( -1 );
         // TODO: use query_yn here as a safeguard against fatfingering. Can't use it right now,
         // it destructs the imgui instance(?!) which obviously causes us to crash

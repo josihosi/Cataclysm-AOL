@@ -5,6 +5,7 @@
 
 #include "game.h"
 
+#include "llm_prompt_sections.h"
 #include "radio_memory.h"
 #include <algorithm>
 #include <chrono>
@@ -633,6 +634,7 @@ void game::await_retirement_protection()
 
 void game::load_master()
 {
+    llm_prompt::clear_previews();
     radio_memory::clear();
     const cata_path datafile = PATH_INFO::world_base_save_path() / SAVE_MASTER;
     read_from_file_optional( datafile, [this, &datafile]( std::istream & is ) {

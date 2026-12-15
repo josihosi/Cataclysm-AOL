@@ -618,6 +618,7 @@ class zone_manager
         static const int MAX_DISTANCE = MAX_VIEW_DISTANCE;
         static void repair_duplicate_identities( const std::vector<zone_data *> &loaded );
         std::vector<zone_data> zones;
+        std::size_t area_revision = 0; // NOLINT(cata-serialize)
         //Containers for Revert functionality for Vehicle Zones
         //Pointer to added zone to be removed
         std::vector<zone_data *> added_vzones; // NOLINT(cata-serialize)
@@ -691,6 +692,11 @@ class zone_manager
 
         bool remove( zone_data &zone );
 
+        // A zone can move, change type or be disabled without changing the count.
+        std::size_t revision() const {
+            return area_revision;
+        }
+
         unsigned int size() const {
             return zones.size();
         }
@@ -721,7 +727,7 @@ class zone_manager
                               std::unordered_map<const zone_data *, bool> *memo = nullptr ) const;
         std::vector<zone_data const *> get_near_zones( const zone_type_id &type,
                 const tripoint_abs_ms &where, int range,
-                const faction_id &fac = your_fac ) const;
+                const faction_id &fac = your_fac, map *target = nullptr ) const;
         std::unordered_set<tripoint_abs_ms> get_near(
             const zone_type_id &type, const tripoint_abs_ms &where, int range = MAX_DISTANCE,
             const item *it = nullptr, const faction_id &fac = your_fac ) const;
@@ -737,7 +743,8 @@ class zone_manager
         const zone_data *get_bottom_zone( const tripoint_abs_ms &where,
                                           const faction_id &fac = your_fac ) const;
         std::optional<std::string> query_name( const std::string &default_name = "" ) const;
-        std::optional<zone_type_id> query_type( bool personal = false ) const;
+        std::optional<zone_type_id> query_type( bool personal = false,
+                                                const zone_type_id &focus = {} ) const;
         void swap( zone_data &a, zone_data &b );
         void rotate_zones( map &target_map, int turns );
         // list of tripoints of zones that are loot zones only
@@ -773,7 +780,7 @@ class zone_manager
 class zone_manager_ui
 {
     public:
-        static void display_zone_manager();
+        static void display_zone_manager( const zone_type_id &focus = zone_type_id() );
         static shared_ptr_fast<game::draw_callback_t> create_zone_callback(
             const std::optional<tripoint_bub_ms> &zone_start,
             const std::optional<tripoint_bub_ms> &zone_end,

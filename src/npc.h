@@ -20,6 +20,7 @@
 
 #include "auto_pickup.h"
 #include "calendar.h"
+#include "camp_work.h"
 #include "character.h"
 #include "colony.h"
 #include "color.h"
@@ -163,6 +164,7 @@ class job_data
             { activity_id( "ACT_CAMP_PATROL" ), 0 }
         };
     public:
+        std::map<activity_id, camp_work::observation> last_attempt; // NOLINT(cata-serialize)
         // Multi activity fetchs something to complete task. To avoid infinite loop, remember what is tried to fetch already.
         std::unordered_map<std::string, time_point> fetch_history;
         // Failed job attempts can block a worker without changing priority. This

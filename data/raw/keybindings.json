@@ -5381,6 +5381,97 @@
   },
   {
     "type": "keybinding",
+    "id": "CAMP_PAGE_1",
+    "category": "FACTIONS",
+    "name": "Overview",
+    "bindings": [ { "input_method": "keyboard_any", "key": "1" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_PAGE_2",
+    "category": "FACTIONS",
+    "name": "People",
+    "bindings": [ { "input_method": "keyboard_any", "key": "2" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_PAGE_3",
+    "category": "FACTIONS",
+    "name": "Duties",
+    "bindings": [ { "input_method": "keyboard_any", "key": "3" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_PAGE_4",
+    "category": "FACTIONS",
+    "name": "Missions",
+    "bindings": [ { "input_method": "keyboard_any", "key": "4" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_PAGE_5",
+    "category": "FACTIONS",
+    "name": "Construction",
+    "bindings": [ { "input_method": "keyboard_any", "key": "5" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_PAGE_6",
+    "category": "FACTIONS",
+    "name": "Stores",
+    "bindings": [ { "input_method": "keyboard_any", "key": "6" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_PAGE_7",
+    "category": "FACTIONS",
+    "name": "Administration",
+    "bindings": [ { "input_method": "keyboard_any", "key": "7" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_FILTER",
+    "category": "FACTIONS",
+    "name": "Filter camp listings",
+    "bindings": [ { "input_method": "keyboard_any", "key": "/" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "INSPECT_NPC",
+    "category": "FACTIONS",
+    "name": "Inspect selection",
+    "bindings": [ { "input_method": "keyboard_any", "key": "i" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_BULK",
+    "category": "FACTIONS",
+    "name": "Edit duty priorities",
+    "bindings": [ { "input_method": "keyboard_any", "key": "b" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_GIVE",
+    "category": "FACTIONS",
+    "name": "Give to use",
+    "bindings": [ { "input_method": "keyboard_any", "key": "u" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_ZONE",
+    "category": "FACTIONS",
+    "name": "Manage zone",
+    "bindings": [ { "input_method": "keyboard_any", "key": "z" } ]
+  },
+  {
+    "type": "keybinding",
+    "id": "CAMP_CAPTURE",
+    "category": "FACTIONS",
+    "name": "Save a screenshot",
+    "bindings": [ { "input_method": "keyboard_any", "key": "F12" } ]
+  },
+  {
+    "type": "keybinding",
     "id": "SCROLL_MISSION_INFO_UP",
     "category": "FACTIONS",
     "name": "Scroll camp mission info up",

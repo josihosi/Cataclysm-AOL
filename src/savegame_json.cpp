@@ -2016,6 +2016,7 @@ void job_data::serialize( JsonOut &json ) const
 
 void job_data::deserialize( const JsonValue &jv )
 {
+    last_attempt.clear();
     if( jv.test_object() ) {
         JsonObject jo = jv;
         jo.allow_omitted_members();
@@ -4997,6 +4998,9 @@ static void serialize( const camp_llm_request &value, JsonOut &jsout )
     jsout.member( "chosen_recipe_name", value.chosen_recipe_name );
     jsout.member( "status", value.status );
     jsout.member( "approval_state", value.approval_state );
+    jsout.member( "requested_mission", value.requested_mission );
+    jsout.member( "preferred_worker_npc_id", value.preferred_worker_npc_id );
+    jsout.member( "preferred_worker_name", value.preferred_worker_name );
     jsout.member( "active_mission_id", value.active_mission_id );
     jsout.member( "heard_by_npc_id", value.heard_by_npc_id );
     jsout.member( "assigned_worker_npc_id", value.assigned_worker_npc_id );
@@ -5022,9 +5026,19 @@ static void deserialize( camp_llm_request &value, const JsonObject &jo )
     jo.read( "status", value.status );
     jo.read( "approval_state", value.approval_state );
     jo.read( "active_mission_id", value.active_mission_id );
+    if( !jo.read( "requested_mission", value.requested_mission ) &&
+        value.active_mission_id.id == Camp_Crafting ) {
+        value.requested_mission = value.active_mission_id;
+    }
     jo.read( "heard_by_npc_id", value.heard_by_npc_id );
     jo.read( "assigned_worker_npc_id", value.assigned_worker_npc_id );
     jo.read( "assigned_worker_name", value.assigned_worker_name );
+    if( !jo.read( "preferred_worker_npc_id", value.preferred_worker_npc_id ) ) {
+        value.preferred_worker_npc_id = value.assigned_worker_npc_id;
+    }
+    if( !jo.read( "preferred_worker_name", value.preferred_worker_name ) ) {
+        value.preferred_worker_name = value.assigned_worker_name;
+    }
     jo.read( "created_turn", value.created_turn );
     jo.read( "updated_turn", value.updated_turn );
     jo.read( "eta_turn", value.eta_turn );
@@ -5196,10 +5210,7 @@ void basecamp::deserialize( const JsonObject &data )
     for( const camp_llm_request &request : camp_requests ) {
         next_camp_request_id = std::max( next_camp_request_id, request.request_id + 1 );
     }
-    for( int tab_num = base_camps::TAB_MAIN; tab_num <= base_camps::TAB_NW; tab_num++ ) {
-        std::vector<ui_mission_id> temp;
-        hidden_missions.push_back( temp );
-    }
+    hidden_missions.assign( base_camps::TAB_NW + 1, {} );
     int tab_num = base_camps::TAB_MAIN;
     for( JsonObject list : data.get_array( "hidden_missions" ) ) {
         list.allow_omitted_members();
@@ -5208,7 +5219,10 @@ void basecamp::deserialize( const JsonObject &data )
             ui_mission_id miss_id;
             miss_id_json.read( "mission_id", miss_id.id );
             miss_id.ret = false;
-            hidden_missions[tab_num].push_back( miss_id );
+            if( tab_num <= base_camps::TAB_NW && miss_id.id.dir &&
+                base_camps::all_directions.count( *miss_id.id.dir ) > 0 ) {
+                hidden_missions[tab_num].push_back( miss_id );
+            }
         }
         tab_num++;
     }
@@ -5237,6 +5251,7 @@ void basecamp::deserialize( const JsonObject &data )
                 e.provides[ id ] = amount;
             }
         }
+        restore_legacy_provides( e );
         // in case of save corruption, sanity check provides from expansions
         const std::string &initial_provide = base_camps::faction_encode_abs( e, 0 );
         if( e.provides.find( initial_provide ) == e.provides.end() ) {
@@ -5268,7 +5283,7 @@ void basecamp::deserialize( const JsonObject &data )
         edata.read( "connection_direction", pipe->connection_direction );
         for( JsonObject seg : edata.get_array( "segments" ) ) {
             seg.allow_omitted_members();
-            expansion_salt_water_pipe_segment segment;
+            expansion_salt_water_pipe_segment segment{};
             seg.read( "point", segment.point );
             seg.read( "started", segment.started );
             seg.read( "finished", segment.finished );

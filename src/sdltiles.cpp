@@ -3793,12 +3793,13 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
             }
 
             if( draw_overlays && uistate.overmap_show_map_notes ) {
-                if( overmap_buffer.has_note( omp ) ) {
+                const std::string &note = g->overmap_data.markers.note_at( omp );
+                if( !note.empty() ) {
                     nc_color ter_color = c_black;
                     std::string ter_sym = " ";
                     // Display notes in all situations, even when not seen
                     std::tie( ter_sym, ter_color, std::ignore ) =
-                        overmap_ui::get_note_display_info( overmap_buffer.note( omp ) );
+                        overmap_ui::get_note_display_info( note );
 
                     std::string note_name = "note_" + ter_sym + "_" + string_from_color( ter_color );
                     draw_from_id_string( note_name, TILE_CATEGORY::OVERMAP_NOTE, "overmap_note",
@@ -3967,7 +3968,7 @@ void cata_tiles::draw_om( const point &dest, const tripoint_abs_omt &center_abs_
     }
 
     if( uistate.overmap_show_map_notes ) {
-        const std::string &note_text = overmap_buffer.note( center_pos );
+        const std::string &note_text = g->overmap_data.markers.note_at( center_pos );
         if( !note_text.empty() ) {
             const std::tuple<char, nc_color, size_t> note_info = overmap_ui::get_note_display_info(
                         note_text );

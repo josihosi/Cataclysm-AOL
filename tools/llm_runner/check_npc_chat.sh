@@ -13,7 +13,7 @@ ulimit -c 0
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/caol-chat.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 # Each game fixture needs its own process and newly initialized world.
-for tag in npc_chat npc_chat_providers npc_chat_ui npc_chat_controls npc_chat_consent \
+for tag in npc_chat npc_chat_providers llm_prompt_providers npc_chat_ui npc_chat_controls npc_chat_consent \
     npc_chat_objective npc_chat_stale_offer npc_chat_routes npc_chat_branches; do
     echo "Checking [$tag] with synthetic providers"
     "$binary" --user-dir "$scratch/$tag/" --drop-world --rng-seed 4721 "[$tag]"

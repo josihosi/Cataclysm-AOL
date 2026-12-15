@@ -36,6 +36,7 @@
 #include "butchery_requirements.h"
 #include "cached_options.h"
 #include "calendar.h"
+#include "camp_work.h"
 #include "cata_assert.h"
 #include "cata_utility.h"
 #include "character.h"
@@ -5437,6 +5438,17 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
     // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
     player_activity current_act_copy = act;
     activity_id current_activity = current_act_copy.id();
+    // A fetch belongs to the job that asked for it. Capture that identity
+    // before assignment/reversion can replace both this actor and the backlog.
+    using camp_work::outcome;
+    const bool fetching = current_activity == ACT_FETCH_REQUIRED;
+    const activity_id duty = fetching && !you.backlog.empty() ? you.backlog.front().id() :
+                             current_activity;
+    const auto observe = [&]( outcome result, std::optional<tripoint_abs_ms> at = std::nullopt ) {
+        if( !check_only ) {
+            camp_work::record( you, duty, result, at );
+        }
+    };
 
     // Prevent zero-move spinning from auto_resume backlog restore.
     if( !check_only ) {
@@ -5449,25 +5461,24 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
     // persist). Fetch activities bypass it (dynamic requirement state).
     struct source_cache {
         std::unordered_set<tripoint_abs_ms> sources;
-        size_t initial_count = 0;
         activity_id act_type = activity_id::NULL_ID();
         tripoint_abs_ms origin;
         character_id who;
-        unsigned int zone_count = 0;
+        size_t zone_revision = 0;
         // one report per scan, not per site lacking the same items
         bool missing_items_reported = false;
     };
     static source_cache cache;
 
     const bool use_cache = !check_only && current_activity != ACT_FETCH_REQUIRED;
-    const unsigned int cur_zone_count = zone_manager::get_manager().size();
+    const size_t revision = zone_manager::get_manager().revision();
 
     bool cache_hit = use_cache &&
                      cache.act_type == current_activity &&
                      cache.origin == abspos &&
                      cache.who == you.getID() &&
-                     cache.zone_count == cur_zone_count &&
-                     ( !cache.sources.empty() || cache.initial_count == 0 );
+                     cache.zone_revision == revision &&
+                     !cache.sources.empty();
 
     std::unordered_set<tripoint_abs_ms> src_set;
     if( cache_hit ) {
@@ -5475,16 +5486,18 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
     } else {
         src_set = multi_activity_locations( you );
         if( use_cache ) {
-            cache.initial_count = src_set.size();
             cache.sources = src_set;
             cache.act_type = current_activity;
             cache.origin = abspos;
             cache.who = you.getID();
-            cache.zone_count = cur_zone_count;
+            cache.zone_revision = revision;
             cache.missing_items_reported = false;
         }
     }
 
+    // Describe this scan, never the last tile of a previous scan. A route,
+    // a dispatched fetch, or a successful alternative supersedes a failure.
+    observe( outcome::no_work );
     std::vector<tripoint_abs_ms> src_sorted = get_sorted_tiles_by_distance( abspos, src_set );
     if( current_activity == ACT_MULTIPLE_CONSTRUCTION ) {
         // joins another builder's site only once no free site can be worked
@@ -5506,6 +5519,8 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
         if( !check_only ) {
             // remind what you failed to fetch
             as_fetch->set_npc_fetch_history( you );
+            observe( as_fetch->last_plan == fetch_required_activity_actor::fetch_plan::met ?
+                     outcome::supplied : outcome::supply_failed );
         }
         if( !check_only &&
             as_fetch->last_plan == fetch_required_activity_actor::fetch_plan::cannot_supply ) {
@@ -5530,6 +5545,7 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
         if( !check_only ) {
             if( !here.inbounds( src_bub ) ) {
                 if( zone_sorting::sorter_out_of_bounds( you, current_activity ) ) {
+                    observe( outcome::unknown, src );
                     // activity cancelled
                     return false;
                 }
@@ -5537,8 +5553,10 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
                 zone_activity_stage dummy;
                 // if route successful, activity cancelled
                 if( !zone_sorting::route_to_destination( you, act, src_bub, dummy ) ) {
+                    observe( fetching ? outcome::no_supply_route : outcome::no_work_route, src );
                     continue;
                 } else {
+                    observe( fetching ? outcome::fetching : outcome::travelling, src );
                     return false;
                 }
             }
@@ -5554,6 +5572,9 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
         const requirement_check_result req_res = check_requirements( you, act_info, src, src_bub, src_set,
                 missing_items_reported, check_only );
         if( req_res == requirement_check_result::RETURN_EARLY || !you.activity ) {
+            if( req_res == requirement_check_result::RETURN_EARLY ) {
+                observe( outcome::fetching, src );
+            }
             // Fetch dispatched -- prune so we don't re-trigger it.
             if( use_cache ) {
                 cache.sources.erase( src );
@@ -5562,6 +5583,31 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
         }
         req_fail_reason.convert_requirement_check_result( req_res );
         if( req_fail_reason.check_skip_location() ) {
+            switch( act_info.reason ) {
+                case do_activity_reason::REFUSES_THIS_WORK:
+                    observe( outcome::refused, src );
+                    break;
+                case do_activity_reason::DONT_HAVE_SKILL:
+                    observe( outcome::no_skill, src );
+                    break;
+                case do_activity_reason::BLOCKING_TILE: {
+                    // can_construct rejects both site and provider locks
+                    // before a builder can reach construction_activity.
+                    const bool reserved = current_activity == ACT_MULTIPLE_CONSTRUCTION &&
+                                          ( get_craft_reservations().craft_site_reserved( src ) ||
+                                            get_craft_reservations().provider_tile_reserved( src ) );
+                    observe( reserved ? outcome::reserved : outcome::blocked, src );
+                    break;
+                }
+                case do_activity_reason::ALREADY_WORKING:
+                    observe( outcome::occupied, src );
+                    break;
+                case do_activity_reason::UNKNOWN_ACTIVITY:
+                    observe( outcome::unknown, src );
+                    break;
+                default:
+                    break;
+            }
             if( use_cache ) {
                 cache.sources.erase( src );
             }
@@ -5587,12 +5633,14 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
             return false;
         }
         if( !route_result ) {
+            observe( fetching ? outcome::no_supply_route : outcome::no_work_route, src );
             if( use_cache ) {
                 cache.sources.erase( src );
             }
             continue;
         }
         if( *route_result ) {
+            observe( fetching ? outcome::fetching : outcome::travelling, src );
             // activity re-assigned OR route set; leave the multi-activity alone,
             // it won't process turns while auto-moving
             return true;
@@ -5605,6 +5653,7 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
         // but now that the player is there, check
         if( !multi_activity_actor::can_do_in_dark( current_activity ) &&
             you.fine_detail_vision_mod( you.pos_bub() ) > LIGHT_AMBIENT_DIM ) {
+            observe( outcome::too_dark, src );
             you.add_msg_player_or_npc( m_info, _( "It is too dark to work here." ),
                                        _( "%s aborts the \"%s\" activity because it's too dark to continue." ), you.disp_name(),
                                        current_activity.obj().verb().translated() );
@@ -5614,6 +5663,11 @@ bool multi_zone_activity_actor::simulate_turn( player_activity &act, Character &
         // do the activity!
         if( !check_only ) {
             if( !multi_activity_do( you, act_info, src, src_bub ) ) {
+                // A failed fetch can call off the entire task and still end
+                // this step successfully. The fetch actor owns that report.
+                if( !fetching ) {
+                    observe( outcome::working, src );
+                }
                 // if the activity was successful
                 // then a new activity was assigned
                 // and the multi-act is now in the backlog
@@ -5735,6 +5789,12 @@ requirement_check_result multi_zone_activity_actor::check_requirements( Characte
         // is it even worth fetching anything if there isn't enough nearby?
         if( !multi_activity_actor::are_requirements_nearby( tool_pickup ? loot_zone_spots : combined_spots,
                 what_we_need, you, act_id, tool_pickup, src_loc ) ) {
+            // can_make_with_inventory just marked the missing alternatives.
+            // Copy them now, before another worker checks this requirement.
+            if( !check_only && you.is_npc() ) {
+                camp_work::record( you, act_id, camp_work::outcome::needs_supplies,
+                                   src, what_we_need.obj().list_missing() );
+            }
             const tripoint_bub_ms you_pos_bub = you.pos_bub();
             if( !missing_items_reported && zone ) {
                 add_msg_if_player_sees( you_pos_bub, m_info, string_format(
@@ -5777,6 +5837,7 @@ requirement_check_result multi_zone_activity_actor::fetch_requirements( Characte
 
     if( you.as_npc() && you.as_npc()->job.fetch_history.count( what_we_need.str() ) != 0 &&
         you.as_npc()->job.fetch_history[what_we_need.str()] == calendar::turn ) {
+        camp_work::record( you, get_type(), camp_work::outcome::retry_suppressed, src );
         // this may be a failed fetch already. Quit task to avoid infinite loop.
         you.activity = player_activity();
         you.backlog.clear();
@@ -5800,6 +5861,7 @@ requirement_check_result multi_zone_activity_actor::fetch_requirements( Characte
         candidates.push_back( point_elem );
     }
     if( candidates.empty() ) {
+        camp_work::record( you, get_type(), camp_work::outcome::no_drop_space, src );
         add_msg_if_player_sees( you,
                                 _( "Failed to find a non-zoned suitably empty tile to drop fetched items within range of work activity." ) );
         you.activity = player_activity();
@@ -14536,6 +14598,7 @@ void zone_sort_activity_actor::restore_viewport( Character &you )
 
 void zone_sort_activity_actor::stage_init( player_activity &, Character &you )
 {
+    camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_work );
     zone_manager &mgr = zone_manager::get_manager();
     mgr.cache_avatar_location();
     coord_set.clear();
@@ -14664,6 +14727,8 @@ bool zone_sort_activity_actor::stage_think( player_activity &act, Character &you
                 break;
             }
             if( dist == INT_MAX ) {
+                camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_work_route,
+                                   candidates[i].second );
                 unreachable_sources.emplace( candidates[i].second );
                 continue;
             }
@@ -14727,6 +14792,9 @@ bool zone_sort_activity_actor::stage_think( player_activity &act, Character &you
         bool has_items_to_work_on = zone_sorting::has_items_to_sort( you, src, zone_unload_options,
                                     other_activity_items, items, &pickup_failure, &spillable_skipped );
 
+        if( !has_items_to_work_on && pickup_failure ) {
+            camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_capacity, src );
+        }
         if( pickup_failure && !pickup_failure_reported ) {
             pickup_failure_reported = true;
             add_msg_if_player_sees( you,
@@ -14754,6 +14822,7 @@ bool zone_sort_activity_actor::stage_think( player_activity &act, Character &you
                            you.pos_bub().x(), you.pos_bub().y() );
             // Route to source. Can't skip: post-cutoff fallback tiles weren't pre-evaluated by route_length.
             if( !zone_sorting::route_to_destination( you, act, src_bub, stage ) ) {
+                camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_work_route, src );
                 add_msg_debug( debugmode::DF_ACTIVITY,
                                "zone_sort THINK: route to source FAILED, trying next" );
                 continue;
@@ -14920,6 +14989,7 @@ void zone_sort_activity_actor::stage_do( player_activity &act, Character &you )
                     }
                     if( placed ) {
                         sorted_anything = true;
+                        camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::working, src );
                         you.mod_moves( -you.item_handling_cost( **iter ) );
                         if( const vehicle_cursor *veh_curs = iter->veh_cursor() ) {
                             vehicle &cart_with_items = veh_curs->veh;
@@ -15164,6 +15234,7 @@ void zone_sort_activity_actor::stage_do( player_activity &act, Character &you )
                     continue;
                 }
                 sorted_anything = true;
+                camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::working, src );
                 you.mod_moves( -you.item_handling_cost( copy_thisitem ) );
                 if( it->second ) {
                     vp->vehicle().remove_item( vp->part(), &thisitem );
@@ -15375,6 +15446,7 @@ void zone_sort_activity_actor::stage_do( player_activity &act, Character &you )
         }
 
         if( dropoff_coords.empty() ) {
+            camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_destination, src );
             you.add_msg_if_player( m_info,
                                    _( "You have items to sort.  However, there are no valid locations to sort to." ) );
             stage = LAST;
@@ -15700,6 +15772,7 @@ void zone_sort_activity_actor::stage_do( player_activity &act, Character &you )
         }
 
         if( !match ) {
+            camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_destination, src );
             add_msg( m_bad, _( "None of the items picked up can be sorted because they won't fit anywhere." ) );
             return_items_to_source( you, src_bub );
             unreachable_sources.emplace( src );
@@ -15718,6 +15791,7 @@ void zone_sort_activity_actor::stage_do( player_activity &act, Character &you )
         }
         note_progress();
         if( !zone_sorting::route_to_destination( you, act, here.get_bub( destination ), stage ) ) {
+            camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_work_route, destination );
             // Defensive: route_length passed (destination was in dropoff_coords)
             // but route_to_destination failed. Both use the same A* in a single
             // turn, so this shouldn't happen normally.
@@ -15729,6 +15803,7 @@ void zone_sort_activity_actor::stage_do( player_activity &act, Character &you )
         }
 
     } else if( !you.has_destination() ) {
+        camp_work::record( you, ACT_MOVE_LOOT, camp_work::outcome::no_destination, src );
         // This can happen legitimately when all destination zones are full
         // (e.g. vehicle-only dest with full cargo). Return items and move on.
         return_items_to_source( you, src_bub );

@@ -46,6 +46,7 @@
 #include "item_group.h"
 #include "item_tname.h"
 #include "item_transformation.h"
+#include "item_uid.h"
 #include "item_wakeup.h"
 #include "itype.h"
 #include "iuse.h"
@@ -176,7 +177,7 @@ item::item() : bday( calendar::start_of_cataclysm )
 }
 
 item::item( const itype *type, time_point turn, int qty ) : type( type ), bday( turn ),
-    uid_( generate_next_item_uid() )
+    uid_( item_uid::fresh() )
 {
     contents = item_contents( type->pockets );
     if( type->countdown_interval > 0_seconds ) {

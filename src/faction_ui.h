@@ -35,6 +35,7 @@ enum class radio_contact_result : int {
     last
 };
 
+bool can_contact( const Character &alpha, const Character &beta );
 radio_contact_result can_radio_contact( const Character &alpha, const Character &beta );
 
 class faction_ui : public cataimgui::window

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 #include "options.h"
 #include "json.h"
 #include "json_loader.h"
+#include "llm_prompt_sections.h"
 #include "string_formatter.h"
 #include "translation.h"
 #include "type_id.h"
@@ -160,4 +162,48 @@ TEST_CASE( "old_llm_sampling_options_do_not_return_when_loading_saved_configurat
     opts.serialize( writer );
     CHECK( saved.str().find( "LLM_INTENT_TEMPERATURE" ) == std::string::npos );
     CHECK( saved.str().find( "LLM_INTENT_TOP_P" ) == std::string::npos );
+}
+
+TEST_CASE( "only optional prompt cells are settings and each survives a reload",
+           "[option][llm_prompt]" )
+{
+    using llm_prompt::cell;
+    using llm_prompt::conversation;
+    options_manager opts = get_options();
+    opts.init();
+    opts.deserialize( json_loader::from_string(
+                          R"([{"name":"LLM_INTENT_BACKEND","value":"openvino"}])" ).get_array() );
+    std::set<std::string> changed;
+    for( const auto *part : llm_prompt::sections ) {
+        for( const auto &col : llm_prompt::columns ) {
+            const std::string name = part->option( col.kind );
+            CAPTURE( name );
+            if( part->policy( col.kind ) != cell::optional ) {
+                CHECK_FALSE( opts.has_option( name ) );
+                CHECK( part->enabled( col.kind ) == ( part->policy( col.kind ) == cell::fixed ) );
+                continue;
+            }
+            REQUIRE( opts.has_option( name ) );
+            options_manager::cOpt &opt = opts.get_option( name );
+            CHECK( opt.getPage() == "llm" );
+            CHECK( opt.value_as<bool>() );
+            opt.setNext();
+            REQUIRE( changed.insert( name ).second );
+        }
+    }
+    std::ostringstream saved;
+    JsonOut writer( saved );
+    opts.serialize( writer );
+    options_manager loaded = get_options();
+    loaded.init();
+    loaded.deserialize( json_loader::from_string( saved.str() ).get_array() );
+    for( const std::string &name : changed ) {
+        CAPTURE( name );
+        CHECK_FALSE( loaded.get_option( name ).value_as<bool>() );
+    }
+    CHECK( loaded.get_option( "LLM_INTENT_BACKEND" ).getValue() == "openvino" );
+    CHECK( llm_prompt::local_map.policy( conversation::follower ) == cell::fixed );
+    CHECK( llm_prompt::overmap.policy( conversation::radio ) == cell::fixed );
+    CHECK( llm_prompt::inventory.policy( conversation::in_person ) == cell::unavailable );
+    CHECK( llm_prompt::actions.policy( conversation::ambient ) == cell::unavailable );
 }

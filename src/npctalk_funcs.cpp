@@ -9,6 +9,7 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "activity_actor_definitions.h"
@@ -19,6 +20,8 @@
 #include "bionics.h"
 #include "bodypart.h"
 #include "calendar.h"
+#include "camp_board.h"
+#include "cata_scope_helpers.h"
 #include "character.h"
 #include "character_id.h"
 #include "character_martial_arts.h"
@@ -367,12 +370,9 @@ void talk_function::goto_location( npc &p )
         if( overmap_buffer.seen( elem ) == om_vision_level::unseen ) {
             continue;
         }
-        std::optional<basecamp *> camp = overmap_buffer.find_camp( elem.xy() );
-        if( !camp ) {
-            continue;
+        if( basecamp *camp = camp_board::at_center( elem ) ) {
+            camps.push_back( camp );
         }
-        basecamp *temp_camp = *camp;
-        camps.push_back( temp_camp );
     }
     for( const basecamp *iter : camps ) {
         //~ %1$s: camp name, %2$s: coordinates of the camp
@@ -399,29 +399,34 @@ void talk_function::goto_location( npc &p )
         const basecamp *selected_camp = camps[index];
         destination = selected_camp->camp_omt_pos();
     }
-    p.goal = destination;
-    p.omt_path = overmap_buffer.get_travel_path( p.pos_abs_omt(), p.goal,
-                 overmap_path_params::for_npc() ).points;
-    if( destination == tripoint_abs_omt::zero || destination.is_invalid() ||
-        p.omt_path.empty() ) {
-        p.goal = npc::no_goal_point;
-        p.omt_path.clear();
+    std::vector<tripoint_abs_omt> route;
+    if( destination != tripoint_abs_omt::zero && !destination.is_invalid() ) {
+        route = overmap_buffer.get_travel_path( p.pos_abs_omt(), destination,
+                                                overmap_path_params::for_npc() ).points;
+    }
+    if( route.empty() ) {
         add_msg( m_info, _( "That is not a valid destination for %s." ), p.disp_name() );
         return;
     }
-    g->follower_path_to_show = &p; // Necessary for overmap display in tiles version...
-    ui::omap::display_npc_path( p.pos_abs_omt(), p.omt_path );
-    g->follower_path_to_show = nullptr;
-    int tiles_to_travel = p.omt_path.size();
+    {
+        // Tiles reads the path from the NPC during the preview. Neither
+        // backing out nor an invalid destination should erase an old route.
+        restore_on_out_of_scope<std::vector<tripoint_abs_omt>> restore_path( p.omt_path );
+        restore_on_out_of_scope<npc *> restore_preview( g->follower_path_to_show );
+        p.omt_path = route;
+        g->follower_path_to_show = &p;
+        ui::omap::display_npc_path( p.pos_abs_omt(), route );
+    }
+    const int tiles_to_travel = route.size();
     time_duration ETA = time_between_npc_OM_moves * tiles_to_travel;
     ETA = ETA * rng_float( 0.8, 1.2 ); // Add +-20% variance in our estimate
     if( !query_yn(
             _( "Estimated time to arrival: %1$s  \nTiles to travel: %2$d  \nIs this path and destination acceptable?" ),
             to_string_approx( ETA ), tiles_to_travel ) ) {
-        p.goal = npc::no_goal_point;
-        p.omt_path.clear();
         return;
     }
+    p.goal = destination;
+    p.omt_path = std::move( route );
     p.set_mission( NPC_MISSION_TRAVELLING );
     p.chatbin.first_topic = p.chatbin.talk_friend_guard;
     p.guard_pos = std::nullopt;
@@ -451,18 +456,18 @@ void talk_function::assign_guard( npc &p )
 
 void talk_function::abandon_camp( npc &p )
 {
-    std::optional<basecamp *> bcp = overmap_buffer.find_camp( p.pos_abs_omt().xy() );
-    if( bcp ) {
-        basecamp *temp_camp = *bcp;
-        temp_camp->abandon_camp();
+    basecamp *camp = p.assigned_camp ? camp_board::at_center( *p.assigned_camp ) :
+                     camp_board::at_site( p.pos_abs_omt() );
+    if( camp && !get_avatar().dialogue_by_radio && camp->allowed_access_by( p ) ) {
+        camp->abandon_camp();
     }
 }
 
 void talk_function::assign_camp( npc &p )
 {
-    std::optional<basecamp *> bcp = overmap_buffer.find_camp( p.pos_abs_omt().xy() );
-    if( bcp ) {
-        basecamp *temp_camp = *bcp;
+    basecamp *temp_camp = camp_board::at_site( p.pos_abs_omt() );
+    if( temp_camp && !p.has_companion_mission() && !get_avatar().dialogue_by_radio &&
+        temp_camp->allowed_access_by( get_avatar() ) ) {
         if( p.has_player_activity() ) {
             p.revert_after_activity();
         }
@@ -487,36 +492,42 @@ void talk_function::assign_camp( npc &p )
 
 void talk_function::return_to_camp_duties( npc &p )
 {
+    if( !p.assigned_camp || p.has_companion_mission() || p.is_travelling() ) {
+        return;
+    }
+    // Check whether the NPC is already within the camp footprint
+    // (including expansion tiles), not just the base OMT.
+    basecamp *camp = camp_board::at_center( *p.assigned_camp );
+    // A dialogue post can outlive the loaded overmap. Retain the native
+    // center goal in that case, without borrowing a nearby camp's footprint.
+    const bool at_camp = p.pos_abs_omt() == *p.assigned_camp ||
+                         ( camp && camp->point_within_camp( p.pos_abs_omt() ) );
+    if( !at_camp ) {
+        tripoint_abs_omt surface = p.pos_abs_omt();
+        surface.z() = 0;
+        auto path = overmap_buffer.get_travel_path( surface, *p.assigned_camp,
+                    overmap_path_params::for_npc() ).points;
+        if( path.empty() && camp ) {
+            add_msg( _( "%s cannot find a route back to camp." ), p.get_name() );
+            return;
+        }
+        p.goal = *p.assigned_camp;
+        p.omt_path = std::move( path );
+    } else {
+        p.goal = npc::no_goal_point;
+        p.omt_path.clear();
+    }
     p.set_attitude( NPCATT_NULL );
     p.set_mission( NPC_MISSION_CAMP_RESIDENT );
     p.guard_pos = std::nullopt;
     p.clear_ai_guard_pos();
     p.clear_committed_goal();
     p.chatbin.first_topic = "TALK_FRIEND_CAMP_RESIDENT";
-    // Check whether the NPC is already within the camp footprint
-    // (including expansion tiles), not just the base OMT.
-    bool at_camp = false;
-    if( p.assigned_camp ) {
-        std::optional<basecamp *> bcp = overmap_buffer.find_camp( p.assigned_camp->xy() );
-        at_camp = ( bcp && *bcp )
-                  ? ( *bcp )->point_within_camp( p.pos_abs_omt() )
-                  : p.pos_abs_omt() == *p.assigned_camp;
-    }
-    if( p.assigned_camp && !at_camp ) {
-        p.goal = *p.assigned_camp;
-        tripoint_abs_omt surface = p.pos_abs_omt();
-        surface.z() = 0;
-        p.omt_path = overmap_buffer.get_travel_path( surface, *p.assigned_camp,
-                     overmap_path_params::for_npc() ).points;
-    } else {
-        p.goal = npc::no_goal_point;
-        p.omt_path.clear();
-    }
     p.path.clear();
     p.chair_pos = std::nullopt;
     p.wander_pos = std::nullopt;
     p.clear_destination();
-    add_msg( _( "%s returns to camp duties." ), p.get_name() );
+    add_msg( at_camp ? _( "%s returns to camp duties." ) : _( "%s sets out for camp." ), p.get_name() );
 }
 
 void talk_function::stop_guard( npc &p )

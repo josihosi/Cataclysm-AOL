@@ -21,6 +21,7 @@
 #include "bionics.h"
 #include "bodypart.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_utility.h"
 #include "character.h"
 #include "color.h"
@@ -2121,10 +2122,8 @@ void iexamine::bulletin_board( Character &you, const tripoint_bub_ms &examp )
 {
     g->validate_camps();
     map &here = get_map();
-    point_abs_omt omt( coords::project_to<coords::omt>( here.get_abs( examp ) ).xy() );
-    std::optional<basecamp *> bcp = overmap_buffer.find_camp( omt );
-    if( bcp ) {
-        basecamp *temp_camp = *bcp;
+    const tripoint_abs_ms board = here.get_abs( examp );
+    if( basecamp *temp_camp = camp_board::at_site( project_to<coords::omt>( board ) ) ) {
         if( !temp_camp->allowed_access_by( you ) ) {
             if( !you.is_avatar() ) {
                 return; // One day, NPCs may be able to use bulletin boards
@@ -2152,18 +2151,8 @@ void iexamine::bulletin_board( Character &you, const tripoint_bub_ms &examp )
             return;
         }
 
-        temp_camp->validate_bb_pos( here.get_abs( examp ) );
-        temp_camp->validate_assignees();
-        temp_camp->validate_sort_points();
-        temp_camp->scan_pseudo_items();
-
-        const std::string title = "Base Missions";
-        mission_data mission_key;
-        temp_camp->set_by_radio( false );
-        temp_camp->get_available_missions( mission_key, here );
-        if( talk_function::display_and_choose_opts( mission_key, temp_camp->camp_omt_pos(),
-                "FACTION_CAMP", title ) ) {
-            temp_camp->handle_mission( mission_key.cur_key.id );
+        if( you.is_avatar() ) {
+            camp_board::open( *temp_camp, nullptr, false, board );
         }
     } else {
         you.add_msg_if_player( _( "This bulletin board is not inside a camp." ) );

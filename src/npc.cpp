@@ -249,7 +249,10 @@ bool job_data::set_task_priority( const activity_id &task, int new_priority )
 {
     auto it = task_priorities.find( task );
     if( it != task_priorities.end() ) {
-        task_priorities[task] = new_priority;
+        if( it->second != new_priority ) {
+            last_attempt.erase( task );
+            it->second = new_priority;
+        }
         return true;
     }
     return false;
@@ -257,14 +260,12 @@ bool job_data::set_task_priority( const activity_id &task, int new_priority )
 void job_data::set_all_priorities( int new_priority )
 {
     for( auto &elem : task_priorities ) {
-        elem.second = new_priority;
+        set_task_priority( elem.first, new_priority );
     }
 }
 void job_data::clear_all_priorities()
 {
-    for( auto &elem : task_priorities ) {
-        elem.second = 0;
-    }
+    set_all_priorities( 0 );
 }
 bool job_data::has_job() const
 {
@@ -1752,6 +1753,10 @@ std::pair<skill_id, int> npc::best_combat_skill( combat_skills subset, bool rand
 
             skill_subset.emplace_back( p );
         }
+    }
+    // The follower panel can inspect a post with no recorded skill in this subset.
+    if( skill_subset.empty() ) {
+        return default_skill;
     }
     std::sort( skill_subset.begin(), skill_subset.end(), []( std::pair<skill_id, SkillLevel> &s1,
     std::pair<skill_id, SkillLevel> &s2 ) {
@@ -4449,6 +4454,8 @@ void npc::npc_dismount()
     }
     mounted_creature->remove_effect( effect_ridden );
     mounted_creature->add_effect( effect_controlled, 5_turns );
+    mounted_creature->mounted_player = nullptr;
+    mounted_creature->mounted_player_id = character_id();
     mounted_creature = nullptr;
     setpos( here, *pnt );
     mod_moves( -get_speed() );
@@ -6069,6 +6076,7 @@ void npc::set_companion_mission( const tripoint_abs_omt &omt_pos, const std::str
 
 void npc::put_task_aside_for_mission()
 {
+    job.last_attempt.clear();
     if( task_on_mission ) {
         return;
     }
@@ -6160,6 +6168,9 @@ std::string npc::get_unique_id() const
 void npc::set_mission( npc_mission new_mission )
 {
     if( new_mission != mission ) {
+        if( new_mission == NPC_MISSION_TRAVELLING ) {
+            job.last_attempt.clear();
+        }
         previous_mission = mission;
         mission = new_mission;
     }

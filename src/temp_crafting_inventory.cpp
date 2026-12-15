@@ -15,7 +15,6 @@
 #include "enums.h"
 #include "flag.h"
 #include "iexamine.h"
-#include "inventory.h"
 #include "itype.h"
 #include "map.h"
 #include "map_iterator.h"
@@ -316,15 +315,28 @@ int temp_crafting_inventory::count_item( const itype_id &item_type ) const
     return num;
 }
 
-void temp_crafting_inventory::form_from_zone( map &m, std::unordered_set<tripoint_abs_ms> &zone_pts,
-        const Character *pl )
+void temp_crafting_inventory::form_from_zone( map &m,
+        const std::unordered_set<tripoint_abs_ms> &zone_pts, const Character *pl,
+        const crafting_source_exclusions &excluded )
 {
     std::vector<tripoint_bub_ms> pts;
     pts.reserve( zone_pts.size() );
     for( const tripoint_abs_ms &elem : zone_pts ) {
         pts.push_back( m.get_bub( elem ) );
     }
-    form_from_map( m, pts, pl );
+    form_from_map( m, std::move( pts ), pl, &excluded );
+    if( !excluded.items.empty() ) {
+        for( auto it = items_loc.begin(); it != items_loc.end(); ) {
+            if( excluded.items.count( it->get_item() ) == 0 ) {
+                ++it;
+                continue;
+            }
+            if( ( *it )->empty_container() && ( *it )->is_watertight_container() ) {
+                update_liq_container_count( ( *it )->typeId(), -( *it )->count() );
+            }
+            it = items_loc.erase( it );
+        }
+    }
 }
 
 void temp_crafting_inventory::form_from_map( const tripoint_bub_ms &origin, int range,
@@ -364,7 +376,7 @@ bool tile_has_sufficient_sunlight( const map &m, const tripoint_bub_ms &p )
 }
 
 void temp_crafting_inventory::form_from_map( map &m, std::vector<tripoint_bub_ms> pts,
-        const Character *pl )
+        const Character *pl, const crafting_source_exclusions *excluded )
 {
     clear();
 
@@ -398,17 +410,10 @@ void temp_crafting_inventory::form_from_map( map &m, std::vector<tripoint_bub_ms
                     if( furn_item.has_pocket_type( pocket_type::MAGAZINE ) ) {
                         // NOTE: This only works if the pseudo item has a MAGAZINE pocket, not a MAGAZINE_WELL!
                         const bool using_ammotype = fo.has_flag( ter_furn_flag::TFLAG_AMMOTYPE_RELOAD );
-                        int amount = 0;
-                        itype_id ammo_id = ammo->get_id();
-                        // Some furniture can consume more than one item type.
-                        // This might be redundant now that we iterate over the ammotypes.
-                        if( using_ammotype ) {
-                            amount = count_charges_in_list( &ammo->ammo->type, m.i_at( p ), ammo_id );
-                        } else {
-                            amount = count_charges_in_list( ammo, m.i_at( p ) );
-                        }
-                        if( amount > 0 ) {
-                            item furn_ammo( ammo_id, calendar::turn, amount );
+                        map_stack stack = m.i_at( p );
+                        const auto source = stack.find_crafting_fuel( ammo->get_id(), using_ammotype, excluded );
+                        if( source != stack.end() && source->charges > 0 ) {
+                            item furn_ammo( source->typeId(), calendar::turn, source->charges );
                             furn_item.force_insert_item( furn_ammo, pocket_type::MAGAZINE );
                         }
                     }
@@ -433,7 +438,7 @@ void temp_crafting_inventory::form_from_map( map &m, std::vector<tripoint_bub_ms
                         const int count = i.count_by_charges() ? i.charges : 1;
                         update_liq_container_count( i.typeId(), count );
                     }
-                    add_item_loc( item_location( map_cursor( p ), &i ) );
+                    add_item_loc( item_location( map_cursor( &m, p ), &i ) );
                 }
             }
         }
@@ -453,13 +458,14 @@ void temp_crafting_inventory::form_from_map( map &m, std::vector<tripoint_bub_ms
             map_stack liq_contained = m.i_at( p );
             for( item &i : liq_contained ) {
                 if( i.made_of( phase_id::LIQUID ) ) {
-                    add_item_loc( item_location( map_cursor( p ),  &i ) );
+                    add_item_loc( item_location( map_cursor( &m, p ), &i ) );
                 }
             }
         }
 
         // form from vehicle
-        if( optional_vpart_position vp = m.veh_at( p ) ) {
+        const optional_vpart_position vp = m.veh_at( p );
+        if( vp && ( !excluded || !excluded->vehicles.count( &vp->vehicle() ) ) ) {
             vp->form_inventory( m, *this, vehicles_found );
         }
     }

@@ -11,6 +11,36 @@ class JsonOut;
 // Returns 0 if the game state is not yet initialized.
 int64_t generate_next_item_uid();
 
+// Decoding a private submap can expand identical stacks or migrate items
+// from before UIDs existed. Those items need distinct IDs for selection,
+// but only a committed transfer can advance the world's counter.
+class pending_item_uids
+{
+        friend class scoped_item_preview;
+    public:
+        pending_item_uids();
+        bool activate();
+    private:
+        int64_t first;
+        int64_t next;
+};
+
+// For read-only builders that construct disposable items (recipe names,
+// pseudo-tools, etc.). Never span a user action or retain the temporary
+// items as world objects. Loading an actual legacy item still allocates an ID.
+class scoped_item_preview
+{
+    public:
+        scoped_item_preview();
+        explicit scoped_item_preview( pending_item_uids &ids );
+        ~scoped_item_preview();
+        scoped_item_preview( const scoped_item_preview & ) = delete;
+        scoped_item_preview &operator=( const scoped_item_preview & ) = delete;
+    private:
+        bool previous;
+        int64_t *previous_counter;
+};
+
 class item_uid
 {
     public:
@@ -18,8 +48,10 @@ class item_uid
 
         explicit item_uid( int64_t i ) : value( i ) {}
 
+        static item_uid fresh();
+
         // Copy: generate fresh UID (like safe_reference_anchor)
-        item_uid( const item_uid & ) : value( generate_next_item_uid() ) {}
+        item_uid( const item_uid & ) : value( fresh().value ) {}
 
         // Move: transfer value, zero source
         item_uid( item_uid &&other ) noexcept : value( other.value ) {
@@ -28,7 +60,7 @@ class item_uid
 
         // Copy assignment: generate fresh UID
         item_uid &operator=( const item_uid & ) {
-            value = generate_next_item_uid();
+            value = fresh().value;
             return *this;
         }
 

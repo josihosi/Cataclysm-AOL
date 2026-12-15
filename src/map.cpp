@@ -1591,6 +1591,33 @@ bool map::inbounds( const tripoint_abs_omt &p ) const
             p.y() <= map_origin.y() + my_HALF_MAPSIZE;
 }
 
+bool tinymap::load_for_inspection( const tripoint_abs_omt &where, inspection_submaps &source )
+{
+    const tripoint_abs_sm start = project_to<coords::sm>( where );
+    const int top = supports_zlevels() ? std::min( start.z() + 1, OVERMAP_HEIGHT ) : start.z();
+    std::vector<std::pair<tripoint_rel_sm, submap *>> tiles;
+    for( int z = start.z(); z <= top; ++z ) {
+        for( int x = 0; x < getmapsize(); ++x ) {
+            for( int y = 0; y < getmapsize(); ++y ) {
+                const tripoint_abs_sm p( start.xy() + point( x, y ), z );
+                submap *sm = source.lookup( p );
+                if( !sm ) {
+                    return false;
+                }
+                tiles.emplace_back( tripoint_rel_sm( x, y, z ), sm );
+            }
+        }
+    }
+    // Leave the map untouched on failure. A caller may still need a real
+    // load after the player agrees to survey an unexplored destination.
+    set_abs_sub( start );
+    for( const auto &[local, sm] : tiles ) {
+        setsubmap( get_nonant( local ), sm );
+        cache_submap_fields( local );
+    }
+    return true;
+}
+
 tripoint_range<tripoint_omt_ms> tinymap::points_on_zlevel() const
 {
 

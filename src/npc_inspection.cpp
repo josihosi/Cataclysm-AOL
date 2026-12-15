@@ -11,6 +11,7 @@
 #include "basecamp.h"
 #include "bodypart.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_imgui.h"
 #include "cata_scope_helpers.h"
 #include "color.h"
@@ -344,11 +345,11 @@ std::vector<semantic_action_descriptor> npc_inspection_world_actions( avatar &vi
 std::vector<semantic_action_descriptor> npc_inspection_current_camp_actions( avatar &viewer )
 {
     std::vector<semantic_action_descriptor> actions;
-    const std::optional<basecamp *> camp = overmap_buffer.find_camp( viewer.pos_abs_omt().xy() );
-    if( !camp || *camp == nullptr || !( *camp )->allowed_access_by( viewer ) ) {
+    basecamp *camp = camp_board::at_site( viewer.pos_abs_omt() );
+    if( !camp || !camp->allowed_access_by( viewer ) ) {
         return actions;
     }
-    for( const npc_ptr &worker : ( *camp )->get_npcs_assigned() ) {
+    for( const npc_ptr &worker : camp_board::posted_at( camp->camp_omt_pos() ) ) {
         if( worker && !worker->is_dead() ) {
             actions.push_back( { "world.inspect_camp_npc", npc_inspection_actor_id( *worker ),
                                  string_format( _( "Inspect camp worker %s (includes diagnostics)" ),
@@ -449,13 +450,8 @@ std::map<std::string, std::string> npc_inspection_payload( npc &actor, avatar &v
                 json.start_object();
                 json.member( "provenance",
                              "Read-only assigned-camp patrol shift-cache diagnostic; it never refreshes the plan or synchronizes this actor's patrol order." );
-                basecamp *current_camp = nullptr;
-                if( actor.assigned_camp ) {
-                    const auto camp = overmap_buffer.find_camp( actor.assigned_camp->xy() );
-                    if( camp.has_value() ) {
-                        current_camp = camp.value();
-                    }
-                }
+                basecamp *current_camp = actor.assigned_camp ?
+                camp_board::at_center( *actor.assigned_camp ) : nullptr;
                 json.member( "camp_found", current_camp != nullptr );
                 if( current_camp == nullptr ) {
                     json.end_object();

@@ -1,6 +1,7 @@
 #include "game.h"
 #include "harness_creature_debug.h" // IWYU pragma: associated
 #include "harness_light_fixture.h"
+#include "camp_board.h"
 #include "json.h"
 
 #include <algorithm>
@@ -1394,11 +1395,11 @@ static std::string openclaw_harness_current_site_camp( const avatar &player )
     std::ostringstream result;
     result << "{\"schema\":\"caol-current-site-basecamp-v1\",\"coordinate_system\":"
            << "\"absolute_omt\",\"site\":[" << site.x() << ',' << site.y() << ',' << site.z() << ']';
-    const std::optional<basecamp *> camp = overmap_buffer.find_camp( site.xy() );
-    if( !camp || *camp == nullptr ) {
+    basecamp *camp = camp_board::at_site( site );
+    if( !camp ) {
         result << ",\"found\":false";
     } else {
-        basecamp &found = **camp;
+        basecamp &found = *camp;
         const tripoint_abs_omt camp_site = found.camp_omt_pos();
         result << ",\"found\":true,\"camp_name\":"
                << openclaw_harness_quote_action_value( found.camp_name() )
@@ -1884,18 +1885,18 @@ static std::string openclaw_harness_current_site_camp_storage( avatar &player )
 {
     std::ostringstream result;
     result << "{\"schema\":\"caol-current-site-camp-storage-v1\"";
-    const std::optional<basecamp *> camp = overmap_buffer.find_camp( player.pos_abs_omt().xy() );
-    if( !camp || *camp == nullptr || !( *camp )->allowed_access_by( player ) ) {
+    basecamp *camp = camp_board::at_site( player.pos_abs_omt() );
+    if( !camp || !camp->allowed_access_by( player ) ) {
         result << ",\"accessible\":false";
         result << ",\"provenance\":\"diagnostic_current_accessible_camp_storage_not_item_mutation\"}";
         return result.str();
     }
 
-    basecamp &found = **camp;
+    basecamp &found = *camp;
     const zone_type_id storage_type( "CAMP_STORAGE" );
-    const std::vector<const zone_data *> zones = zone_manager::get_manager().get_near_zones(
-                storage_type, found.get_bb_pos(), MAX_VIEW_DISTANCE, found.get_owner() );
     map &here = get_map();
+    const auto zones = camp_board::supply_zones( found, here, storage_type,
+                       camp_board::origin( found, here ) );
     result << ",\"accessible\":true,\"camp_site\":[" << found.camp_omt_pos().x() << ','
            << found.camp_omt_pos().y() << ',' << found.camp_omt_pos().z() << ']'
            << ",\"camp_owner_faction\":"
@@ -2249,8 +2250,9 @@ static std::vector<npc_ptr> openclaw_harness_basecamp_mission_candidates()
         if( rl_dist( you.pos_abs_omt(), candidate->pos_abs_omt() ) > 3 ) {
             continue;
         }
-        std::optional<basecamp *> camp = overmap_buffer.find_camp( candidate->assigned_camp->xy() );
-        if( camp && ( *camp )->allowed_access_by( you ) ) {
+        basecamp *camp = camp_board::at_center( *candidate->assigned_camp );
+        if( camp && camp_board::local_map_available( *camp ) && camp->allowed_access_by( you ) &&
+            camp->allowed_access_by( *candidate ) ) {
             append_unique( candidate );
         }
     }
@@ -2259,11 +2261,11 @@ static std::vector<npc_ptr> openclaw_harness_basecamp_mission_candidates()
     // completed craft: its return entry cannot be collected through the
     // nearby-contact-only route above.  Do not use this as a remote-contact
     // route; the fallback is confined to the avatar's current camp.
-    std::optional<basecamp *> current_camp = overmap_buffer.find_camp( you.pos_abs_omt().xy() );
-    if( current_camp && ( *current_camp )->allowed_access_by( you ) ) {
-        for( const npc_ptr &worker : ( *current_camp )->get_npcs_assigned() ) {
-            if( worker && !worker->is_dead() && worker->assigned_camp &&
-                worker->assigned_camp->xy() == ( *current_camp )->camp_omt_pos().xy() ) {
+    basecamp *current_camp = camp_board::at_site( you.pos_abs_omt() );
+    if( current_camp && camp_board::local_map_available( *current_camp ) &&
+        current_camp->allowed_access_by( you ) ) {
+        for( const npc_ptr &worker : camp_board::posted_at( current_camp->camp_omt_pos() ) ) {
+            if( current_camp->allowed_access_by( *worker ) ) {
                 append_unique( worker );
             }
         }
@@ -6031,13 +6033,12 @@ bool game::handle_action()
                         }
                         semantic_npc_inspection_actor = actor->getID();
                     } else if( request.action_id == "world.inspect_camp_npc" ) {
-                        const std::optional<basecamp *> camp = overmap_buffer.find_camp(
-                                get_avatar().pos_abs_omt().xy() );
-                        if( !camp || *camp == nullptr || !( *camp )->allowed_access_by( get_avatar() ) ) {
+                        basecamp *camp = camp_board::at_site( get_avatar().pos_abs_omt() );
+                        if( !camp || !camp->allowed_access_by( get_avatar() ) ) {
                             return semantic_action_dispatch_result{ false, "unavailable_camp", "" };
                         }
                         const std::string requested_id = request.stable_id.value_or( "" );
-                        const std::vector<npc_ptr> workers = ( *camp )->get_npcs_assigned();
+                        const comp_list workers = camp_board::posted_at( camp->camp_omt_pos() );
                         const auto worker = std::find_if( workers.begin(), workers.end(),
                         [&requested_id]( const npc_ptr & candidate ) {
                             return candidate && !candidate->is_dead() &&
@@ -6064,8 +6065,8 @@ bool game::handle_action()
                         if( !actor || actor->is_dead() || !actor->assigned_camp ) {
                             return semantic_action_dispatch_result{ false, "stale_basecamp_actor", "" };
                         }
-                        std::optional<basecamp *> camp = overmap_buffer.find_camp( actor->assigned_camp->xy() );
-                        if( !camp || !( *camp )->allowed_access_by( get_avatar() ) ) {
+                        const auto live = openclaw_harness_basecamp_mission_candidates();
+                        if( std::find( live.begin(), live.end(), actor ) == live.end() ) {
                             return semantic_action_dispatch_result{ false, "unavailable_basecamp", "" };
                         }
                         // Receipt the validated dispatch before entering the
@@ -6193,7 +6194,7 @@ bool game::handle_action()
     }
     if( semantic_basecamp_mission_actor ) {
         npc_ptr actor = std::move( semantic_basecamp_mission_actor );
-        talk_function::basecamp_mission( *actor );
+        talk_function::basecamp_mission( *actor, false );
         return false;
     }
 

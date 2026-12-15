@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_TALKER_NPC_H
 #define CATA_SRC_TALKER_NPC_H
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -98,6 +99,7 @@ class talker_npc : virtual public talker_npc_const,
                                     const spell_id &c_spell, const proficiency_id &c_proficiency ) override;
         void add_debt( int cost ) override;
         std::string give_item_to( bool to_use ) override;
+        std::string offer_item( bool to_use, bool &cancelled, const std::function<bool()> &can_offer = {} );
         bool buy_from( int amount ) override;
         void select_mission( mission *selected ) override;
         void check_missions() override;

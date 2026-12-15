@@ -28,6 +28,7 @@
 #include "calendar.h"
 #include "cata_imgui.h"
 #include "cata_lazy.h"
+#include "cata_scope_helpers.h"
 #include "cata_utility.h"
 #include "catacharset.h"
 #include "character.h"
@@ -270,7 +271,12 @@ void avatar::talk_to( std::unique_ptr<talker> talk_with, bool radio_contact,
     }
     dialogue d( get_talker_for( *this ), std::move( talk_with ), {} );
     npc *const npc_actor = d.actor( true )->get_npc();
-    d.by_radio = radio_contact;
+    // The follower manager uses its restricted topic even for nearby contacts
+    // without radios.  Keep the topic's trade and handoff restrictions, but
+    // pass the actual contact mode on to camp management.
+    d.by_radio = radio_contact || ( force_topic && npc_actor &&
+                                    debug_topic == npc_actor->chatbin.talk_radio );
+    restore_on_out_of_scope<bool> previous_radio( dialogue_by_radio );
     dialogue_by_radio = radio_contact;
     dialogue_remote_name = remote_name;
     const auto can_handoff_in_person = [&]() {

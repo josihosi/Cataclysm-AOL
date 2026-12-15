@@ -24,6 +24,7 @@
 #include "basecamp.h"
 #include "butchery.h"
 #include "calendar.h"
+#include "camp_work.h"
 #include "cata_utility.h"
 #include "character.h"
 #include "clzones.h"
@@ -3463,6 +3464,7 @@ static bool construction_activity( Character &you, const zone_data * /*zone*/,
     const tripoint_abs_ms site = construction_map.get_abs( src_loc );
     if( get_craft_reservations().craft_site_reserved( site ) ||
         get_craft_reservations().provider_tile_reserved( site ) ) {
+        camp_work::record( you, ACT_MULTIPLE_CONSTRUCTION, camp_work::outcome::reserved, site );
         return false;
     }
     std::list<item> used;
@@ -3499,12 +3501,16 @@ bool fetch_required_activity_actor::fetch_activity(
     }
     const activity_id fetch_for_activity = you.backlog.front().id();
     map &here = get_map();
+    camp_work::record( you, fetch_for_activity, camp_work::outcome::fetching, here.get_abs( src_loc ) );
     if( !here.can_put_items_ter_furn( here.get_bub( fetched_item_destination ) ) ) {
+        camp_work::record( you, fetch_for_activity, camp_work::outcome::no_drop_space,
+                           fetched_item_destination );
         return false;
     }
     const std::vector<std::tuple<tripoint_bub_ms, itype_id, int>> mental_item_map =
                 requirements_map( you, distance );
     int pickup_count = 1;
+    bool too_large = false;
     const units::volume volume_allowed = you.free_space();
     const units::mass weight_allowed = you.weight_capacity() - you.weight_carried();
 
@@ -3551,6 +3557,7 @@ bool fetch_required_activity_actor::fetch_activity(
                     // TODO: most of this `else` block should be handled by exactly one function call
 
                     if( it.volume() > volume_allowed || it.weight() > weight_allowed ) {
+                        too_large = true;
                         add_msg_if_player_sees( you, _( "%1s failed to fetch tools." ), you.name );
                         continue;
                     }
@@ -3588,6 +3595,8 @@ bool fetch_required_activity_actor::fetch_activity(
                         here.add_item_or_charges( src_loc, leftovers );
                     }
                     if( !held ) {
+                        camp_work::record( you, fetch_for_activity, camp_work::outcome::no_capacity,
+                                           here.get_abs( src_loc ) );
                         // second fetch would drop it again
                         add_msg_if_player_sees( you, _( "%s can't carry what the task needs." ),
                                                 you.disp_name( true ) );
@@ -3598,6 +3607,8 @@ bool fetch_required_activity_actor::fetch_activity(
             }
         }
     }
+    camp_work::record( you, fetch_for_activity, too_large ? camp_work::outcome::no_capacity :
+                       camp_work::outcome::supply_failed, here.get_abs( src_loc ) );
     // if we got here, then the fetch failed for reasons that weren't predicted before assigning it.
     // nothing was moved or picked up, and nothing can be moved or picked up
     // so call the whole thing off to stop it looping back to this point ad nauseum.
