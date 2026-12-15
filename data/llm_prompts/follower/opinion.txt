@@ -1,0 +1,1 @@
+your_opinion_of_player[0-10]: {{opinion}}

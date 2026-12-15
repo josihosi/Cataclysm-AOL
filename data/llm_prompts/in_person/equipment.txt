@@ -1,0 +1,3 @@
+Possessions
+Wielded: {{wielded}}
+Has bandaging supplies: {{bandage_possible}}

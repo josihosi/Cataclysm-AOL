@@ -75,6 +75,7 @@
 #include "mutation.h"
 #include "npc_class.h"
 #include "npc_home_body.h"
+#include "npc_promises.h"
 #include "npctalk.h"
 #include "npctrade.h"
 #include "npctrade_utils.h"
@@ -688,6 +689,10 @@ void npc::emit_llm_action_status( llm_action_status &status ) const
         const std::string bark = llm_action_bark_for_reason( status.reason_code );
         if( !bark.empty() ) {
             say( bark );
+            if( llm_intent::enabled() ) {
+                llm_intent::heard_nearby( *this, bark, danger_assessment() > NPC_DANGER_VERY_LOW ?
+                                          get_shout_volume() : indoor_voice() );
+            }
             status.bark_sent = true;
         }
     }
@@ -4866,6 +4871,7 @@ void npc::die_impl( map *here, Creature *nkiller, const npc_home_pending_death *
         }
     }
     dead = true;
+    npc_promises::release( *this );
     Character::die( here, nkiller );
 
     if( !quiet_death ) {

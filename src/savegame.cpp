@@ -48,6 +48,7 @@
 #include "path_info.h"
 #include "power_network.h"
 #include "radio_memory.h"
+#include "npc_promises.h"
 #include "regional_settings.h"
 #include "scent_map.h"
 #include "stats_tracker.h"
@@ -1858,6 +1859,8 @@ void game::unserialize_master( const JsonValue &jv )
             timed_event_manager::unserialize_all( jsin );
         } else if( name == "radio_memory" ) {
             radio_memory::deserialize( jsin );
+        } else if( name == "npc_promises" ) {
+            npc_promises::deserialize( jsin );
         } else if( name == "item_wakeups" ) {
             get_item_wakeups().deserialize( jsin );
         } else if( name == "overmapbuffer" ) {
@@ -2062,6 +2065,9 @@ void game::serialize_master( std::ostream &fout )
 
         json.member( "radio_memory" );
         radio_memory::serialize( json );
+
+        json.member( "npc_promises" );
+        npc_promises::serialize( json );
 
         json.member( "item_wakeups" );
         get_item_wakeups().serialize( json );

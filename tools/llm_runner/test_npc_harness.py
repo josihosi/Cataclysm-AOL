@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 RUNNER_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(RUNNER_DIR))
@@ -23,6 +25,22 @@ from npc_harness import (  # noqa: E402
 
 
 class NpcHarnessParsingTest(unittest.TestCase):
+    def test_acting_section_and_snapshot_are_rendered_once(self) -> None:
+        template = "{{acting}}\n{{snapshot}}"
+        line = "Leave {{acting}} and {{action_list_with_target}} alone."
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("npc_harness.prompt_override_dir", return_value=Path(folder)):
+            path = Path(folder) / "follower/acting.txt"
+            original = render_prompt(template, line)
+            self.assertIn("player_utterance", original)
+            self.assertFalse(path.exists())
+            path.parent.mkdir()
+            path.write_text("New direction.\n", encoding="utf-8")
+            self.assertEqual(render_prompt(template, line), "New direction.\n" + line)
+            path.write_text("Invalid {{slot}}", encoding="utf-8")
+            self.assertEqual(render_prompt(template, line), original)
+            self.assertEqual(render_prompt("Manual {{snapshot}}", line), "Manual " + line)
+
     def test_reasoning_cannot_be_recovered_as_speech_or_actions(self) -> None:
         for raw in (
             "<|channel>thought\nThinking Process: request follow_close",

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <future>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -88,6 +89,13 @@ static void setup_snapshot_test_scene()
     set_time_to_day();
 }
 
+void hear( const npc &listener, const std::string &text,
+           const std::string &speaker = "Player" )
+{
+    radio_memory::witness( npc_chat::memory_key( listener, llm_intent::private_dialogue() ),
+                           radio_memory::publication(), { "player", "", speaker, "" }, text );
+}
+
 static void run_npc_turns( npc &guy, int turns )
 {
     for( int turn = 0; turn < turns; ++turn ) {
@@ -113,6 +121,10 @@ TEST_CASE( "llm_intent_snapshot_includes_attitude_and_lettered_targets", "[llm_i
     CAPTURE( neutral_npc.disp_name() );
     CAPTURE( zombie.disp_name() );
 
+    on_out_of_scope cleanup( []() {
+        radio_memory::clear();
+    } );
+    hear( listener, "Earlier greeting" );
     const std::string snapshot = llm_intent::build_snapshot_for_test( listener, "Hold there.",
                                  "req-snapshot" );
 
@@ -120,7 +132,7 @@ TEST_CASE( "llm_intent_snapshot_includes_attitude_and_lettered_targets", "[llm_i
     const size_t state = snapshot.find( "Current state\n" );
     const size_t map_pos = snapshot.find( "Local map\n" );
     const size_t legend = snapshot.find( "\nlegend:\n" );
-    const size_t history = snapshot.find( "Recent conversation newest first:" );
+    const size_t history = snapshot.find( "Earlier greeting" );
     const size_t utterance = snapshot.find( "player utterance: Hold there." );
     REQUIRE( utterance != std::string::npos );
     CHECK( character < state );
@@ -192,8 +204,15 @@ TEST_CASE( "section settings preserve custom follower and radio templates",
     get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 50, 0 ) );
     npc &who = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Test ally" );
     who.set_fac( faction_your_followers );
-    who.add_llm_intent_memory( "OLD_EXCHANGE", "Yes.", { "idle" } );
-    who.add_llm_overheard_memory( "Other", "OVERHEARD_LINE", {} );
+    on_out_of_scope clear_memory( []() {
+        radio_memory::clear();
+    } );
+    hear( who, "OLD_EXCHANGE" );
+    hear( who, "OVERHEARD_LINE", "Other" );
+    who.add_llm_intent_memory( "UNSCOPED_TEXT", "Yes.", { "UNSCOPED_ACTION" } );
+    who.add_llm_overheard_memory( "Other", "UNSCOPED_HEARING", {} );
+    radio_memory::witness( npc_chat::memory_key( who, !llm_intent::private_dialogue() ),
+                           radio_memory::publication(), { "player", "", "Player", "" }, "OTHER_SCOPE" );
     const std::string line = "Keep {{snapshot}} literal.";
     const auto render = [&]() {
         return llm_intent::build_snapshot_for_test( who, line, "req-custom" );
@@ -201,6 +220,9 @@ TEST_CASE( "section settings preserve custom follower and radio templates",
     const std::string original = render();
     REQUIRE( original.find( "OLD_EXCHANGE" ) != std::string::npos );
     REQUIRE( original.find( "OVERHEARD_LINE" ) != std::string::npos );
+    CHECK( original.find( "OLD_EXCHANGE" ) < original.find( "OVERHEARD_LINE" ) );
+    CHECK( original.find( "UNSCOPED_" ) == std::string::npos );
+    CHECK( original.find( "OTHER_SCOPE" ) == std::string::npos );
     REQUIRE( original.find( "your_state[0-10]" ) != std::string::npos );
 
     namespace fs = std::filesystem;
@@ -226,7 +248,7 @@ TEST_CASE( "section settings preserve custom follower and radio templates",
                                    snapshot );
         CHECK( prompt.find( "My rules " ) == 0 );
         CHECK( prompt.find( snapshot + "\nMy closing line" ) != std::string::npos );
-        CHECK( prompt.find( "Recent conversation" ) == std::string::npos );
+        CHECK( prompt.find( "Heard nearby." ) == std::string::npos );
         CHECK( prompt.find( "OLD_EXCHANGE" ) == std::string::npos );
         CHECK( prompt.find( "OVERHEARD_LINE" ) == std::string::npos );
         CHECK( prompt.find( "your_state[0-10]" ) == std::string::npos );
@@ -256,19 +278,151 @@ TEST_CASE( "section settings preserve custom follower and radio templates",
         radio_dialogue::request_reply( who, contact, 7, "Anybody there?", "" ).get();
         return llm_prompt::last_rendered( llm_prompt::conversation::radio );
     };
+    const fs::path acting = radio_file.parent_path() / fs::u8path( "acting.txt" );
+    const fs::path meeting = radio_file.parent_path() / fs::u8path( "meeting.txt" );
+    std::ofstream( acting ) << "First radio direction.";
+    std::ofstream( meeting ) << "First offer direction.";
     {
         const override_option pack( "LLM_PROMPT_RADIO_INVENTORY", "false" );
         const std::string filtered = air();
+        CHECK( filtered.find( "First radio direction." ) != std::string::npos );
+        CHECK( filtered.find( "First offer direction." ) != std::string::npos );
+        CHECK( filtered.find( "propose_meeting" ) != std::string::npos );
         CHECK( filtered.find( "Custom Test ally [] morale=" ) != std::string::npos );
         CHECK( filtered.find( "your carried inventory:" ) == std::string::npos );
         CHECK( filtered.find( "{{inventory}}" ) == std::string::npos );
     }
     {
         const override_option pack( "LLM_PROMPT_RADIO_INVENTORY", "true" );
-        CHECK( air().find( "your carried inventory:" ) != std::string::npos );
+        std::ofstream( acting ) << "Revised radio direction.";
+        std::ofstream( meeting ) << "Revised offer direction.";
+        const std::string revised = air();
+        CHECK( revised.find( "Revised radio direction." ) != std::string::npos );
+        CHECK( revised.find( "Revised offer direction." ) != std::string::npos );
+        CHECK( revised.find( "your carried inventory:" ) != std::string::npos );
     }
     CHECK( read_entire_file( radio_file ) == edited );
+    std::string legacy = edited;
+    const std::string directions = "{{acting}}";
+    REQUIRE( legacy.find( directions ) != std::string::npos );
+    legacy.replace( legacy.find( directions ), directions.size(), "My own radio directions." );
+    const std::string slot = "{{meeting_instructions}}";
+    REQUIRE( legacy.find( slot ) != std::string::npos );
+    legacy.replace( legacy.find( slot ), slot.size(),
+                    "Use the private command to lock in a meeting offer" );
+    legacy += "\nEarlier radio calls and recent dialogue you heard, oldest first\n{{utterance}}";
+    std::ofstream( radio_file ) << legacy;
+    const std::string upgraded = air();
+    CHECK( upgraded.find( "Custom Test ally" ) != std::string::npos );
+    CHECK( upgraded.find( "My own radio directions." ) != std::string::npos );
+    CHECK( upgraded.find( "Revised radio direction." ) == std::string::npos );
+    CHECK( upgraded.find( "Use the private command" ) == std::string::npos );
+    CHECK( upgraded.find( "Earlier radio calls" ) == std::string::npos );
+    CHECK( upgraded.find( "propose_meeting" ) != std::string::npos );
+    CHECK( read_entire_file( radio_file ) == legacy );
     llm_prompt::clear_previews();
+}
+
+TEST_CASE( "conversation sections reload for just the next applicable speaker",
+           "[.][llm_prompt_reload][isolated_process]" )
+{
+    namespace fs = std::filesystem;
+    using llm_prompt::conversation;
+    using llm_prompt::last_rendered;
+    const override_option enabled( "LLM_INTENT_ENABLE", "true" );
+    const override_option debug( "DEBUG_LLM_INTENT_LOG", "false" );
+    const override_option backend( "LLM_INTENT_BACKEND", "openvino" );
+    const override_option model_dir( "LLM_INTENT_MODEL_DIR", "" );
+    setup_snapshot_test_scene();
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 50, 0 ) );
+    npc &who = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Test ally" );
+    who.set_fac( faction_your_followers );
+
+    const std::string config = PATH_INFO::config_dir();
+    const std::string data = PATH_INFO::datadir();
+    const fs::path scratch = fs::u8path( config ) / fs::u8path( "prompt-section-test" );
+    REQUIRE( fs::create_directory( scratch ) );
+    on_out_of_scope cleanup( [&]() {
+        PATH_INFO::set_config_dir( config );
+        PATH_INFO::set_datadir( data );
+        llm_prompt::clear_previews();
+        fs::remove_all( scratch );
+    } );
+    const fs::path bundle = scratch / fs::u8path( "data" );
+    const fs::path profile = scratch / fs::u8path( "config" );
+    const fs::path relative = fs::u8path( "llm_prompts/follower/condition.txt" );
+    const fs::path bundled = bundle / relative;
+    const fs::path manual = profile / relative;
+    REQUIRE( fs::create_directories( bundled.parent_path() ) );
+    REQUIRE( fs::create_directories( manual.parent_path() ) );
+    const fs::path prompts = bundle / fs::u8path( "llm_prompts" );
+    const fs::path acting = prompts / fs::u8path( "in_person/acting.txt" );
+    REQUIRE( fs::create_directories( acting.parent_path() ) );
+    std::ofstream( acting ) << "Speak quietly.";
+    REQUIRE( fs::create_directory( prompts / fs::u8path( "ambient" ) ) );
+    for( const char *name : {
+             "npc_action_prompt.txt", "npc_ambient_prompt.txt"
+         } ) {
+        const fs::path source = fs::u8path( data ) / fs::u8path( "llm_prompts" ) / fs::u8path( name );
+        REQUIRE( fs::copy_file( source, prompts / fs::u8path( name ) ) );
+    }
+    std::ofstream( prompts / fs::u8path( "ambient/acting.txt" ) ) << "Speak as a stranger.";
+    std::ofstream( prompts / fs::u8path( "follower/acting.txt" ) ) << "Speak as an ally.";
+    PATH_INFO::set_config_dir( profile.u8string() + "/" );
+    PATH_INFO::set_datadir( bundle.u8string() + "/" );
+    dialogue d( get_talker_for( get_avatar() ), get_talker_for( who ) );
+    const auto turn = [&]() {
+        llm_prompt::clear_previews();
+        llm_intent::enqueue_request( who, "Keep {{state}} literal." );
+        llm_intent::enqueue_ambient_request( who, "Another turn." );
+        auto face = npc_chat::request( d, talk_topic( "TALK_ALLY_SOCIAL" ), "", "Hello." );
+        REQUIRE( face->result.wait_for( std::chrono::seconds( 5 ) ) == std::future_status::ready );
+        llm_intent::process_responses();
+        const std::string ambient = last_rendered( conversation::ambient );
+        CHECK( ambient.find( "Speak as a stranger." ) != std::string::npos );
+        CHECK( ambient.find( "Speak as an ally." ) == std::string::npos );
+        CHECK( ambient.find( "your_state[0-10]: morale=" ) != std::string::npos );
+        CHECK( ambient.find( "Revised" ) == std::string::npos );
+        CHECK( ambient.find( "Second" ) == std::string::npos );
+        CHECK( ambient.find( "Speak quietly." ) == std::string::npos );
+        const std::string text = last_rendered( conversation::follower );
+        CHECK( text.find( "Speak as an ally." ) != std::string::npos );
+        CHECK( text.find( "Speak as a stranger." ) == std::string::npos );
+        CHECK( text.find( "Speak quietly." ) == std::string::npos );
+        CHECK( text.find( "Keep {{state}} literal." ) != std::string::npos );
+        CHECK( text.find( "move=<dx>,<dy> <state>" ) != std::string::npos );
+        return text;
+    };
+    std::ofstream( bundled ) << "First {{state}}\n";
+    CHECK( turn().find( "First morale=" ) != std::string::npos );
+    CHECK( last_rendered( conversation::in_person ).find( "Speak quietly." ) != std::string::npos );
+    std::ofstream( bundled ) << "Second {{state}}\n";
+    std::ofstream( acting ) << "Speak slowly.";
+    CHECK( last_rendered( conversation::follower ).find( "First morale=" ) != std::string::npos );
+    CHECK( turn().find( "Second morale=" ) != std::string::npos );
+    CHECK( last_rendered( conversation::in_person ).find( "Speak slowly." ) != std::string::npos );
+    CHECK( last_rendered( conversation::in_person ).find( "Second morale=" ) == std::string::npos );
+    CHECK_FALSE( fs::exists( manual ) );
+    std::ofstream( manual ) << "Personal {{state}}";
+    CHECK( turn().find( "Personal morale=" ) != std::string::npos );
+    std::ofstream( manual ) << "Revised {{state}}";
+    CHECK( turn().find( "Revised morale=" ) != std::string::npos );
+    {
+        const override_option hide( "LLM_PROMPT_FOLLOWER_CONDITION", "false" );
+        const std::string off = turn();
+        CHECK( off.find( "Revised" ) == std::string::npos );
+        CHECK( off.find( "morale=" ) == std::string::npos );
+    }
+    CHECK( turn().find( "Revised morale=" ) != std::string::npos );
+    for( const std::string invalid : {
+             "", "\n", "No slot", "{{state}} {{extra}}", "{{state}} {{", "{{state}} }}"
+         } ) {
+        std::ofstream( manual ) << invalid;
+        CHECK( turn().find( "Second morale=" ) != std::string::npos );
+        CHECK( read_entire_file( manual ) == invalid );
+    }
+    std::ofstream( bundled ) << "{{typo}}";
+    CHECK( turn().find( "your_state[0-10]: morale=" ) != std::string::npos );
 }
 
 TEST_CASE( "each optional prompt cell controls its own part of the rendered turn",
@@ -286,7 +440,7 @@ TEST_CASE( "each optional prompt cell controls its own part of the rendered turn
     npc &who = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Test ally" );
     who.set_fac( faction_your_followers );
     who.set_mutation( trait_BGSS_Prepper_2 );
-    who.add_llm_intent_memory( "OLD_WORDS", "Yes.", { "idle" } );
+    hear( who, "OLD_WORDS" );
     dialogue d( get_talker_for( get_avatar() ), get_talker_for( who ) );
     const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, who.getID(), {} };
     const std::string key = radio_memory::key_for( contact, get_avatar().getID() );
@@ -347,7 +501,8 @@ TEST_CASE( "each optional prompt cell controls its own part of the rendered turn
                 check( llm_prompt::history, "OPENING" );
                 check( llm_prompt::history, "Recent dialogue" );
                 check( llm_prompt::commitments, "Quest recollections" );
-                check( llm_prompt::actions, "Allowed intents this turn:" );
+                check( llm_prompt::actions,
+                       "\nActions\nFor a clear request, speak first and append one permitted suffix." );
             } else if( kind == conversation::radio ) {
                 CHECK( text.find( "The caller's position is unknown." ) != std::string::npos );
                 check( llm_prompt::history, "LAST_CALL" );
@@ -387,7 +542,6 @@ TEST_CASE( "each optional prompt cell controls its own part of the rendered turn
     CHECK( radio_memory::prepare( key ).recent.size() == 2 );
 }
 
-#if !defined(_WIN32)
 TEST_CASE( "the four conversation prompts reach every runner with the same optional sections off",
            "[.][llm_prompt_providers][isolated_process]" )
 {
@@ -395,7 +549,11 @@ TEST_CASE( "the four conversation prompts reach every runner with the same optio
     using llm_prompt::last_rendered;
     const override_option enabled( "LLM_INTENT_ENABLE", "true" );
     const override_option debug( "DEBUG_LLM_INTENT_LOG", "false" );
+#if defined(_WIN32)
+    const override_option python( "LLM_INTENT_PYTHON", "tests/.build/chat/npc_chat_providers.exe" );
+#else
     const override_option python( "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" );
+#endif
     const override_option model( "LLM_INTENT_OLLAMA_MODEL", "synthetic" );
     const override_option url( "LLM_INTENT_OLLAMA_URL", "http://127.0.0.1:11434" );
     const override_option profile_model( "LLM_INTENT_CHATGPT_MODEL", "synthetic" );
@@ -421,6 +579,10 @@ TEST_CASE( "the four conversation prompts reach every runner with the same optio
     dialogue d( get_talker_for( get_avatar() ), get_talker_for( who ) );
     const radio_contacts::human_contact contact{ radio_contacts::human_role::traveler, who.getID(), {} };
     const std::string line = "PROMPT_PROBE";
+    on_out_of_scope cleanup( []() {
+        radio_memory::clear();
+        llm_prompt::clear_previews();
+    } );
     std::map<conversation, std::string> digests;
     for( const std::string provider : {
              "ollama", "api", "openvino", "chatgpt"
@@ -483,25 +645,82 @@ TEST_CASE( "the four conversation prompts reach every runner with the same optio
         CHECK( offer.focused->proposal == "NO_OFFER" );
         CHECK( last_rendered( conversation::radio ) == radio );
 
-        auto chat = npc_chat::request( d, talk_topic( "TALK_ALLY_SOCIAL" ), "OPENING", line );
-        REQUIRE( chat->result.wait_for( std::chrono::seconds( 10 ) ) == std::future_status::ready );
-        check( conversation::in_person, chat->result.get().text );
+        const auto ask = [&]() {
+            const std::shared_ptr<npc_chat::stream> chat =
+                npc_chat::request( d, talk_topic( "TALK_ALLY_SOCIAL" ), "OPENING", line );
+            REQUIRE( chat->result.wait_for( std::chrono::seconds( 10 ) ) == std::future_status::ready );
+            const std::string answer = chat->result.get().text;
+            REQUIRE( answer.find( provider + " " ) == 0 );
+            return answer;
+        };
+        const std::string original = ask();
+        check( conversation::in_person, original );
         const std::string face = last_rendered( conversation::in_person );
         CHECK( face.find( "OPENING" ) == std::string::npos );
         CHECK( face.find( "Recent dialogue" ) == std::string::npos );
         CHECK( face.find( "Local surroundings" ) != std::string::npos );
         CHECK( face.find( "Familiar overmap" ) == std::string::npos );
-        CHECK( face.find( "Allowed intents this turn:" ) != std::string::npos );
+        CHECK( face.find( "\nActions\nFor a clear request, speak first and append one permitted suffix." )
+               != std::string::npos );
         CHECK( last_rendered( conversation::follower ) == follower );
         CHECK( last_rendered( conversation::ambient ) == ambient );
         CHECK( last_rendered( conversation::radio ) == radio );
+
+        // The synthetic transport hashes its actual input, independently of the preview.
+        {
+            namespace fs = std::filesystem;
+            const fs::path file = fs::u8path( PATH_INFO::config_dir() ) /
+                                  fs::u8path( "llm_prompts/in_person/condition.txt" );
+            REQUIRE_FALSE( fs::exists( file ) );
+            fs::create_directories( file.parent_path() );
+            on_out_of_scope remove_override( [&]() {
+                fs::remove( file );
+            } );
+            std::ofstream( file ) << "First impression: {{state}}";
+            const std::string edited = ask();
+            CHECK( edited != original );
+            CHECK( radio_dialogue::request_reply( who, contact, 7, line, "LAST_CALL" ).get().checked.speech ==
+                   reply.checked.speech );
+            const override_option hide( "LLM_PROMPT_IN_PERSON_CONDITION", "false" );
+            const std::string off = ask();
+            CHECK( off != edited );
+            std::ofstream( file ) << "New impression: {{state}}";
+            CHECK( ask() == off );
+        }
+        CHECK( ask() == original );
+
+        const std::string key = radio_memory::two_way_key( get_avatar().getID(), who.getID(),
+                                llm_intent::private_dialogue() );
+        radio_memory::append( key, true, "EARLIER_CALL" );
+        radio_memory::append_meeting_event( npc_chat::memory_key( who, llm_intent::private_dialogue() ),
+                                            "OLD_SHARED_EVENT" );
+        const override_option opinion( "LLM_PROMPT_RADIO_OPINION", "false" );
+        const override_option personality( "LLM_PROMPT_RADIO_PERSONALITY", "false" );
+        const radio_dialogue::reply report =
+            radio_dialogue::request_check_in( who, key, "CHECK_REPORT", true ).get();
+        CHECK( report.read_camp_status );
+        CHECK( report.checked.speech.empty() );
+        CHECK_FALSE( report.meeting );
+        const std::string check_in = last_rendered( conversation::radio );
+        CHECK( check_in.find( "CHECK_REPORT" ) != std::string::npos );
+        CHECK( check_in.find( "|camp_status|C2" ) != std::string::npos );
+        CHECK( check_in.find( "EARLIER_CALL" ) == std::string::npos );
+        CHECK( check_in.find( "OLD_SHARED_EVENT" ) == std::string::npos );
+        CHECK( check_in.find( "Your current opinion:" ) == std::string::npos );
+        CHECK( check_in.find( "Personality:" ) == std::string::npos );
+        CHECK( check_in.find( "propose_meeting" ) == std::string::npos );
+        const radio_dialogue::reply invalid =
+            radio_dialogue::request_check_in( who, key, "CHECK_INVALID", false ).get();
+        CHECK_FALSE( invalid.read_camp_status );
+        CHECK_FALSE( invalid.meeting );
+        CHECK( invalid.checked.speech.empty() );
+        CHECK( last_rendered( conversation::radio ).find( "|camp_status|" ) == std::string::npos );
     }
     llm_prompt::clear_previews();
     for( const auto &col : llm_prompt::columns ) {
         CHECK( last_rendered( col.kind ).empty() );
     }
 }
-#endif
 
 TEST_CASE( "llm_intent_can_parse_delta_move_fields", "[llm_intent]" )
 {
@@ -663,6 +882,26 @@ TEST_CASE( "llm_intent_leading_separator_reaches_visible_speech_and_action_route
     CHECK( memory.back().npc_response ==
            "Inspecting inventory... I'm carrying a sharpened rebar." );
     CHECK( memory.back().actions == std::vector<std::string> { "equip_melee" } );
+}
+
+TEST_CASE( "llm_intent_quoted_and_denied_orders_are_speech_only", "[llm_intent][speech_memory]" )
+{
+    override_option enabled( "LLM_INTENT_ENABLE", "true" );
+    setup_snapshot_test_scene();
+    get_avatar().setpos( get_map(), tripoint_bub_ms( 48, 50, 0 ) );
+    npc &listener = spawn_test_npc_at( point_bub_ms( 50, 50 ), "Listener NPC" );
+    listener.set_fac( faction_your_followers );
+    listener.set_attitude( NPCATT_FOLLOW );
+    for( const char *line : { "", "Don't wait here.", "Don’t wait here.", "She said wait here.",
+                              "Remember when we waited here?", "Yesterday I asked you to wait here.",
+                              "“Wait here” is a quote." } ) {
+        CAPTURE( line );
+        llm_intent::process_response_for_test( listener, "quoted", line, "Ready.|wait_here" );
+        CHECK_FALSE( listener.has_llm_intent_actions() );
+    }
+    llm_intent::process_response_for_test( listener, "requested", "Wait here.", "Ready.|wait_here" );
+    CHECK( listener.get_llm_intent_actions_for_test() ==
+           std::vector<llm_intent_action> { llm_intent_action::wait_here } );
 }
 
 TEST_CASE( "llm_intent_final_suffix_reaches_native_speech_and_actions",

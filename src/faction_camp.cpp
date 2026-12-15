@@ -64,6 +64,7 @@
 #include "kill_tracker.h"
 #include "list.h"
 #include "llm_intent.h"
+#include "llm_runner_status.h"
 #include "llm_prompt_templates.h"
 #include "localized_comparator.h"
 #include "map.h"
@@ -1780,10 +1781,16 @@ static std::string camp_request_spoken_status( const camp_llm_request &request )
 
 static void add_camp_request_bark( const npc &speaker, const std::string &text )
 {
-    if( text.empty() ) {
+    if( text.empty() || speaker.is_mute() || speaker.in_sleep_state() ) {
         return;
     }
-    add_msg( _( "%1$s says, \"%2$s\"" ), speaker.disp_name(), text );
+    const int volume = speaker.indoor_voice();
+    if( get_avatar().can_hear( speaker.pos_bub(), volume ) ) {
+        add_msg( _( "%1$s says, \"%2$s\"" ), speaker.disp_name(), text );
+    }
+    if( llm_intent::enabled() ) {
+        llm_intent::heard_nearby( speaker, text, volume );
+    }
 }
 
 static void add_debounced_camp_request_bark( const npc &speaker,
@@ -2675,7 +2682,11 @@ static std::optional<int> parse_camp_request_id_reference( std::string text )
     } ) ) {
         return std::nullopt;
     }
-    return std::stoi( text );
+    const ret_val<int> parsed = try_parse_integer<int>( text, false );
+    if( !parsed.success() ) {
+        return std::nullopt;
+    }
+    return parsed.value();
 }
 
 static std::optional<int> parse_camp_signed_int( std::string_view raw_text )
@@ -3117,7 +3128,11 @@ static std::optional<parsed_camp_craft_order> parse_camp_craft_order_payload( st
     if( !first_token.empty() && std::all_of( first_token.begin(), first_token.end(), []( const char ch ) {
         return std::isdigit( static_cast<unsigned char>( ch ) );
     } ) ) {
-        count = std::max( std::stoi( first_token ), 1 );
+        const auto requested_count = parse_camp_request_id_reference( first_token );
+        if( !requested_count ) {
+            return std::nullopt;
+        }
+        count = std::max( *requested_count, 1 );
         consumed_count = true;
     } else {
         const int parsed_count = parse_spoken_count_word( first_token );

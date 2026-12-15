@@ -1,7 +1,10 @@
 #include "llm_prompt_templates.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <vector>
 
+#include "cata_utility.h"
 #include "debug.h"
 #include "filesystem.h"
 #include "path_info.h"
@@ -21,15 +24,33 @@ std::filesystem::path bundled_llm_prompt_dir_path()
     return ( PATH_INFO::datadir_path() / llm_prompt_dirname ).get_unrelative_path();
 }
 
-std::string_view missing_template_content( const std::string &templ,
-        const std::initializer_list<std::string_view> &required_tokens )
+std::string invalid_content( std::string_view templ,
+                             const std::vector<std::string_view> &required_tokens, bool exact )
 {
-    if( templ.find_first_not_of( " \t\r\n" ) == std::string::npos ) {
-        return "nonempty prompt text";
+    if( string_empty_or_whitespace( templ ) ) {
+        return "empty prompt text";
+    }
+    if( exact ) {
+        size_t pos = 0;
+        while( pos < templ.size() ) {
+            const size_t start = templ.find( "{{", pos );
+            const size_t end = templ.find( "}}", pos );
+            if( start == std::string_view::npos && end == std::string_view::npos ) {
+                break;
+            }
+            if( end == std::string_view::npos || end < start ) {
+                return "unmatched placeholder braces";
+            }
+            const std::string_view token = templ.substr( start, end + 2 - start );
+            if( std::find( required_tokens.begin(), required_tokens.end(), token ) == required_tokens.end() ) {
+                return "unknown placeholder";
+            }
+            pos = end + 2;
+        }
     }
     for( const std::string_view token : required_tokens ) {
-        if( templ.find( token ) == std::string::npos ) {
-            return token;
+        if( templ.find( token ) == std::string_view::npos ) {
+            return "missing " + std::string( token );
         }
     }
     return {};
@@ -88,13 +109,9 @@ std::string render( std::string templ,
     return result;
 }
 
-std::string load( const char *filename,
-                  std::string_view fallback_template,
-                  const std::initializer_list<std::string_view> &required_tokens,
-                  const std::initializer_list<const char *> &seed_filenames )
+static std::string load_template( const std::string &filename, std::string_view fallback,
+                                  const std::vector<std::string_view> &required_tokens, bool exact )
 {
-    seed_llm_prompt_override_files( seed_filenames );
-
     for( const std::filesystem::path &path : {
              llm_prompt_override_dir_path() / filename,
              bundled_llm_prompt_dir_path() / filename
@@ -103,15 +120,39 @@ std::string load( const char *filename,
             continue;
         }
         const std::string templ = read_entire_file( path );
-        const std::string_view missing = missing_template_content( templ, required_tokens );
-        if( missing.empty() ) {
+        const std::string problem = invalid_content( templ, required_tokens, exact );
+        if( problem.empty() ) {
             return templ;
         }
         DebugLog( D_WARNING, DC_ALL ) << "Invalid LLM prompt " << path.string()
-                                     << ": missing " << missing;
+                                      << ": " << problem;
     }
 
-    return std::string( fallback_template );
+    return std::string( fallback );
+}
+
+std::string load( const char *filename,
+                  std::string_view fallback_template,
+                  const std::initializer_list<std::string_view> &required_tokens,
+                  const std::initializer_list<const char *> &seed_filenames )
+{
+    seed_llm_prompt_override_files( seed_filenames );
+    return load_template( filename, fallback_template, required_tokens, false );
+}
+
+std::string render_section( const std::string &filename, std::string_view fallback,
+                            const std::initializer_list<std::pair<std::string, std::string>> &slots )
+{
+    std::vector<std::string_view> required;
+    for( const auto &slot : slots ) {
+        required.push_back( slot.first );
+    }
+    std::string text = load_template( filename, fallback, required, true );
+    // The caller owns separators. Never trim substituted dialogue or actor cards.
+    while( !text.empty() && ( text.back() == '\n' || text.back() == '\r' ) ) {
+        text.pop_back();
+    }
+    return render( std::move( text ), slots );
 }
 
 } // namespace llm_prompt_templates

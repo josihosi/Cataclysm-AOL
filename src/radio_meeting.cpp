@@ -1,4 +1,5 @@
 #include "radio_meeting.h"
+#include "npc_promises.h"
 
 #include "radio_meeting_handoff.h"
 #include "radio_meeting_travel.h"
@@ -272,8 +273,10 @@ void remember_meeting_event( const mission &quest, const std::string &text )
                        radio_contacts::human_role::cannibal : radio_contacts::human_role::bandit;
         contact.site_id = camp->site_id;
     }
-    radio_memory::append_meeting_event(
-        radio_memory::key_for( contact, quest.get_assigned_player_id() ), text );
+    for( bool local : { true, false } ) {
+        radio_memory::append_meeting_event(
+            radio_memory::key_for( contact, quest.get_assigned_player_id(), local ), text );
+    }
 }
 
 tripoint_abs_omt order_position( const Character &who, const std::string &key )
@@ -1581,6 +1584,62 @@ void radio_meeting::offer::deserialize( const JsonObject &json )
     json.read( "delivered", delivered );
 }
 
+std::string radio_meeting::status_for( const avatar &player, const npc &speaker, bool local )
+{
+    const mission *selected = nullptr;
+    const auto consider = [&]( const std::vector<mission *> &missions ) {
+        for( const mission *quest : missions ) {
+            if( !quest || !quest->get_radio_meeting() || quest->get_npc_id() != speaker.getID() ||
+                quest->get_assigned_player_id() != player.getID() ) {
+                continue;
+            }
+            if( !selected || quest->get_id() > selected->get_id() ) {
+                selected = quest;
+            }
+        }
+    };
+    consider( player.get_active_missions() );
+    if( !selected ) {
+        consider( player.get_completed_missions() );
+        consider( player.get_failed_missions() );
+    }
+    if( !selected ) {
+        return {};
+    }
+    const offer &meeting = *selected->get_radio_meeting();
+    std::string status;
+    if( selected->in_progress() && !meeting.delivered ) {
+        status = _( "Radio meeting agreed. No handoff yet." );
+    } else if( selected->has_succeeded() ) {
+        status = meeting.goods.empty() ? _( "You met as agreed. No goods were promised." ) :
+                 _( "You met and the agreed goods were delivered." );
+    } else if( meeting.delivered ) {
+        const bool some = std::any_of( meeting.delivered->begin(), meeting.delivered->end(),
+        []( int count ) {
+            return count > 0;
+        } );
+        status = some ? _( "You met. Only part of the promised goods arrived." ) :
+                 _( "You met. None of the promised goods arrived." );
+    } else {
+        return _( "The radio meeting ended without a handoff." );
+    }
+    if( local ) {
+        return status + "\n" + meeting.describe_goods();
+    }
+    // Neither the old caller's line nor the original wording of a saved term
+    // carries provider provenance. Export only canonical game quantities.
+    for( const term &line : meeting.goods ) {
+        if( line.water_ml > 0 ) {
+            status += "\nAgreed water (ml): " + std::to_string( line.water_ml );
+        } else if( line.food_kcal > 0 ) {
+            status += "\nAgreed edible food (kcal): " + std::to_string( line.food_kcal );
+        } else if( line.item.is_valid() ) {
+            status += "\nAgreed items: " + std::to_string( line.amount ) + " " + line.item->nname( line.amount );
+        }
+    }
+    return status;
+}
+
 radio_meeting::traveler_handoff radio_meeting::traveler_handoff_for( const avatar &player,
         const npc &speaker )
 {
@@ -2330,6 +2389,28 @@ std::optional<radio_meeting::handoff_greeting> radio_meeting::greet_handoff(
     return handoff_greeting{ std::move( greeting ), measure_handoff_goods( goods, carried ) };
 }
 
+int npc_promises::unit_credit( const npc &who, const item &goods,
+                              const radio_meeting::term &terms )
+{
+    return credit_per_portion( terms, goods, who );
+}
+
+int npc_promises::handover( npc &who, const radio_meeting::term &goods )
+{
+    avatar &player = get_avatar();
+    const auto credit = allocate_handoff_goods( player, who, { goods },
+    [&]( item_location &source, int portions ) {
+        return transfer_handoff_goods( player, source, who, portions );
+    } );
+    if( credit.front() > 0 ) {
+        player.invalidate_weight_carried_cache();
+        player.invalidate_inventory_validity_cache();
+        player.invalidate_crafting_inventory();
+        who.invalidate_inventory_validity_cache();
+    }
+    return credit.front();
+}
+
 std::string radio_meeting::settle_handoff( avatar &player, npc &speaker, bool give_goods )
 {
     mission *pending = pending_handoff( player, speaker );
@@ -2355,6 +2436,9 @@ std::string radio_meeting::settle_handoff( avatar &player, npc &speaker, bool gi
     }
     quest.set_radio_meeting( std::move( meeting ) );
     if( owned_traveler_mission( speaker ) == &quest ) {
+        // Reaching the real handoff establishes the voice. A shared camp station
+        // can change operators and never identifies a person by itself.
+        radio_memory::identify_traveler( player.getID(), speaker.getID() );
         release_traveler( speaker );
     }
     auto &assigned = speaker.chatbin.missions_assigned;

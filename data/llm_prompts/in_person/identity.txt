@@ -1,0 +1,2 @@
+You are {{npc_name}}. Role: {{role}}.
+You are speaking face to face with {{player}}. {{scene}}

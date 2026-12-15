@@ -1,0 +1,2 @@
+your_name: {{npc_name}}
+your_profession: {{profession}}

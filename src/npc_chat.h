@@ -42,13 +42,15 @@ struct stream {
 
 bool local_backend( const std::string &backend, const std::string &url, const std::string &model );
 bool available();
+std::string interaction_instructions( dialogue &d, const talk_topic &topic,
+                                      const std::string &line, bool local );
 std::shared_ptr<stream> request( dialogue &d, const talk_topic &topic,
                                  const std::string &opening, const std::string &line, int pending = -1 );
 std::string situation( npc &who, const std::string &card, const std::string &scene );
 std::string readable_prompt( const messages &turns, const std::string &player,
                              const std::string &actor );
 
-enum class route { native, social, stranger, tense };
+enum class route { native, social, stranger, tense, negotiation };
 route select_route( const npc &who, const std::string &topic );
 bool random_actor( const npc &who );
 const std::string &portrait( const npc &who );
@@ -83,6 +85,11 @@ bool accept( dialogue &d, int pending );
 void remember_event( const npc &who, const std::string &fact );
 
 struct panel {
+    std::vector<std::pair<std::string, std::string>> buttons;
+    std::string action;
+    std::string review;
+    std::string confirm_label;
+    bool offline = false;
     std::string draft;
     std::string partial;
     std::string hint;

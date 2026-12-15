@@ -8,10 +8,7 @@ Return a single line only, with correct syntax, to be parsed by the game.
 This line has two to four fields separated by '|':
 
 <Field 1>
-The first field is an answer to player_utterance.
-If player_utterance_present is false, this is a spontaneous check-in with no direct player input.
-You have decided to team up with the player for now, and must answer as the NPC.
-Stick to your role, with your emotions and opinions.
+{{acting}}
 </Field 1>
 
 <Fields 2-4>

@@ -121,6 +121,7 @@
 #include "lightmap.h"
 #include "live_light.h"
 #include "mission.h"
+#include "npc_promises.h"
 #include "monster.h"
 #include "mongroup.h"
 #include "mtype.h"
@@ -28349,6 +28350,7 @@ bool game::do_turn()
         get_craft_reservations().sweep_expired_records();
     }
     mission::process_all();
+    npc_promises::process();
     avatar &u = get_avatar();
     debug_menu::process_harness_item_setup( u.pos_bub() );
     map &m = get_map();

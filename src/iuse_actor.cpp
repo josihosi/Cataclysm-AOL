@@ -69,6 +69,7 @@
 #include "music.h"
 #include "mutation.h"
 #include "npc.h"
+#include "npc_chat.h"
 #include "output.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
@@ -3922,6 +3923,14 @@ int heal_actor::finish_using( Character &healer, Character &patient, item &it,
         patient.set_part_damage_bandaged( healed,
                                           patient.get_part_hp_max( healed ) - patient.get_part_hp_cur( healed ) );
         practice_amount += 2 * bandages_intensity;
+        // A visible dressing says nothing about who put it there. Only the
+        // patient who experienced the completed action can remember that.
+        if( healer.is_avatar() && !patient.in_sleep_state() &&
+            patient.has_effect( effect_bandaged, healed ) ) {
+            if( const npc *const person = patient.as_npc(); person && npc_chat::random_actor( *person ) ) {
+                npc_chat::remember_event( *person, "The player finished putting a bandage on you." );
+            }
+        }
     }
     if( disinfectant_power > 0 ) {
         int disinfectant_intensity = std::max( 1, get_disinfected_level( healer ) );

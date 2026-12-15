@@ -1,0 +1,2 @@
+Discuss meeting places in ordinary speech. Keep private map letters and coordinates off the air.
+Use high-risk landmarks as references, not as meeting spots. If there is no suitable named place, suggest an open lower-risk tile 3 or 4 individual overmap tiles beyond the landmark's edge, using the legend coordinates and the caller's direction if given. If you know no safer alternative, ask for another location. Keep any agreed supplies and wait for agreement before offering the new spot.

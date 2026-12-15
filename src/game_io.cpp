@@ -7,6 +7,7 @@
 
 #include "llm_prompt_sections.h"
 #include "radio_memory.h"
+#include "npc_promises.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -636,6 +637,7 @@ void game::load_master()
 {
     llm_prompt::clear_previews();
     radio_memory::clear();
+    npc_promises::clear();
     const cata_path datafile = PATH_INFO::world_base_save_path() / SAVE_MASTER;
     read_from_file_optional( datafile, [this, &datafile]( std::istream & is ) {
         unserialize_master( datafile, is );

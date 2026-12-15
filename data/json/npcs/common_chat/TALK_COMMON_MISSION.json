@@ -108,6 +108,7 @@
     "type": "talk_topic",
     "responses": [
       {
+        "speech_action": "admit_failure",
         "text": "I'm sorry… I failed.",
         "condition": "mission_failed",
         "topic": "TALK_MISSION_FAILURE",
@@ -116,11 +117,12 @@
       {
         "text": "Not yet.",
         "condition": "mission_failed",
+        "speech_action": "conceal_failure",
         "trial": { "type": "LIE", "difficulty": 10, "mod": [ [ "TRUST", 3 ] ] },
         "success": { "topic": "TALK_NONE" },
         "failure": { "topic": "TALK_MISSION_FAILURE", "opinion": { "trust": -3, "value": -1, "anger": 2 } }
       },
-      { "text": "Not yet.", "condition": "mission_incomplete", "topic": "TALK_NONE" },
+      { "text": "Not yet.", "speech_action": "progress", "condition": "mission_incomplete", "topic": "TALK_NONE" },
       {
         "truefalsetext": { "true": "I killed him.", "false": "I killed it.", "condition": { "mission_goal": "MGOAL_ASSASSINATE" } },
         "condition": {
@@ -136,6 +138,7 @@
             }
           ]
         },
+        "speech_action": "claim_completion",
         "trial": { "type": "LIE", "difficulty": 10, "mod": [ [ "TRUST", 5 ] ] },
         "success": { "topic": "TALK_MISSION_SUCCESS", "effect": "mission_success" },
         "failure": { "topic": "TALK_MISSION_SUCCESS_LIE", "opinion": { "trust": -5, "value": -1, "anger": 5 } }

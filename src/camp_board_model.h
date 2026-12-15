@@ -100,7 +100,8 @@ std::string status_of( const basecamp &camp, const npc &person );
 std::string duty_name( const activity_id &duty );
 zone_type_id duty_zone( const activity_id &duty );
 bool can_station( const basecamp &camp, const npc &person );
-void edit_worker( basecamp &camp, character_id id );
+void edit_worker( basecamp &camp, character_id id, std::optional<activity_id> focus = std::nullopt,
+                  std::optional<int> suggested = std::nullopt );
 void add_duties( content &view, basecamp &camp, const comp_list &posted );
 void add_people_and_duties( content &view, basecamp &camp, const comp_list &posted );
 void person_actions( const access &entry, const row &selection, bool station, bool edit,

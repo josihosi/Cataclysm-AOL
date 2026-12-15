@@ -139,25 +139,17 @@ def has_required_tokens(template: str, required_tokens: Iterable[str]) -> bool:
     return bool(template.strip()) and all(token in template for token in required_tokens)
 
 
-def seed_prompt_override_file(filename: str) -> None:
-    prompt_override_dir().mkdir(parents=True, exist_ok=True)
-    source = bundled_prompt_dir() / filename
-    dest = prompt_override_dir() / filename
-    if source.exists() and not dest.exists():
-        dest.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-
-
 def load_prompt_template(filename: str, fallback_template: str, required_tokens: Iterable[str]) -> str:
-    try:
-        seed_prompt_override_file(filename)
-    except Exception:
-        pass
+    # Like the game, do not shadow the next bundled edit with a generated copy.
+    required_tokens = tuple(required_tokens)
     for path in (prompt_override_dir() / filename, bundled_prompt_dir() / filename):
         if not path.exists():
             continue
         try:
             template = read_text(path)
         except Exception:
+            continue
+        if not required_tokens and ("{{" in template or "}}" in template):
             continue
         if has_required_tokens(template, required_tokens):
             return template
@@ -175,7 +167,10 @@ def default_prompt_template() -> str:
 
 def render_prompt(template: str, snapshot: str) -> str:
     action_list = ", ".join(ALLOWED_ACTIONS) + ", attack=<target>, move=<dx>,<dy> <state>"
-    return template.replace("{{snapshot}}", snapshot).replace("{{action_list_with_target}}", action_list)
+    if "{{acting}}" in template:
+        acting = load_prompt_template("follower/acting.txt", "Answer the player as their ally, in character.", ())
+        template = template.replace("{{acting}}", acting.rstrip("\r\n"))
+    return template.replace("{{action_list_with_target}}", action_list).replace("{{snapshot}}", snapshot)
 
 
 def render_map_with_axes(raw_map: str) -> str:

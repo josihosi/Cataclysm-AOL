@@ -193,6 +193,8 @@ struct talk_response {
     // Runtime-only identity for one generated response object.  It deliberately
     // does not participate in dialogue JSON or save data.
     std::string semantic_stable_id;
+    // Optional authored meaning. Runtime response IDs change on regeneration.
+    std::string speech_action;
     /**
      * What the player character says (literally). Should already be translated and will be
      * displayed.
@@ -322,7 +324,8 @@ struct dialogue: public const_dialogue {
         std::string dynamic_line( const talk_topic &topic );
         void apply_speaker_effects( const talk_topic &the_topic );
         talk_topic apply_response( const talk_topic &topic, const talk_response &chosen,
-                                   bool in_person );
+                                   bool in_person, bool *succeeded = nullptr );
+        void remember_recruitment( const talk_topic &topic, const talk_topic &next ) const;
 
         // FIXME: Use real null IDs not std::optional juggling :(
         std::optional<character_portrait_id> portrait_or_nullopt() const;

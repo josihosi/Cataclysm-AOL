@@ -175,6 +175,8 @@ Expand **Options → LLM → Prompt contents**. Up and down select a section. Le
 
 During play, select a column on **Preview last prompt** and press Enter to inspect its most recent rendered conversation, including private dialogue where applicable. Viewing it sends nothing. The preview stays in memory for the current game. Changing a setting affects future prompts.
 
+To edit the wording, start with the [conversation templates](../data/llm_prompts/README.txt). Each situation has an `acting.txt` file. For a personal edit, copy just the section you want into the same subdirectory of `config/llm_prompts/`. The next applicable turn picks up the change.
+
 ## Building from source
 
 Only do this if you want the source tree, want to build the game yourself, or want to work on the fork.

@@ -171,6 +171,7 @@
 #include "move_mode.h"
 #include "mtype.h"
 #include "npc.h"
+#include "npc_chat_actions.h"
 #include "npctrade.h"
 #include "omdata.h"
 #include "options.h"
@@ -6112,6 +6113,48 @@ void game::control_vehicle( const std::optional<tripoint_bub_ms> &p )
     }
 }
 
+bool npc_chat::actions::use_item_on( npc &who )
+{
+    avatar &player = get_avatar();
+    static const std::string heal_string( "heal" );
+    const auto will_accept = [&who]( const item & it ) {
+        if( it.has_flag( json_flag_SPLINT ) && who.can_wear( it ).success() ) {
+            return true;
+        }
+        const use_function *use_fun = it.get_use( heal_string );
+        if( use_fun == nullptr ) {
+            return false;
+        }
+
+        const auto *actor = dynamic_cast<const heal_actor *>( use_fun->get_actor_ptr() );
+
+        return actor != nullptr &&
+               actor->limb_power >= 0 &&
+               actor->head_power >= 0 &&
+               actor->torso_power >= 0;
+    };
+    item_location loc = game_menus::inv::titled_filter_menu( will_accept, player, _( "Use which item?" ) );
+
+    if( !loc ) {
+        add_msg( _( "Never mind" ) );
+        return false;
+    }
+    item &used = *loc;
+    if( used.has_flag( json_flag_SPLINT ) ) {
+        std::string reason = _( "Nope." );
+        if( who.wear_if_wanted( used, reason ) ) {
+            player.i_rem( &used );
+        }
+    } else {
+        bool did_use = player.invoke_item( loc, heal_string, who.pos_bub() );
+        if( did_use ) {
+            // Note: exiting a body part selection menu counts as use here
+            player.mod_moves( -300 );
+        }
+    }
+    return true;
+}
+
 bool game::npc_menu( npc &who )
 {
     enum choices : int {
@@ -6207,42 +6250,7 @@ bool game::npc_menu( npc &who )
             who.say( SNIPPET.random_from_category( "<no>" ).value_or( translation() ).translated() );
         }
     } else if( choice == use_item ) {
-        static const std::string heal_string( "heal" );
-        const auto will_accept = [&who]( const item & it ) {
-            if( it.has_flag( json_flag_SPLINT ) && who.can_wear( it ).success() ) {
-                return true;
-            }
-            const use_function *use_fun = it.get_use( heal_string );
-            if( use_fun == nullptr ) {
-                return false;
-            }
-
-            const auto *actor = dynamic_cast<const heal_actor *>( use_fun->get_actor_ptr() );
-
-            return actor != nullptr &&
-                   actor->limb_power >= 0 &&
-                   actor->head_power >= 0 &&
-                   actor->torso_power >= 0;
-        };
-        item_location loc = game_menus::inv::titled_filter_menu( will_accept, u, _( "Use which item?" ) );
-
-        if( !loc ) {
-            add_msg( _( "Never mind" ) );
-            return false;
-        }
-        item &used = *loc;
-        if( used.has_flag( json_flag_SPLINT ) ) {
-            std::string reason = _( "Nope." );
-            if( who.wear_if_wanted( used, reason ) ) {
-                u.i_rem( &used );
-            }
-        } else {
-            bool did_use = u.invoke_item( loc, heal_string, who.pos_bub() );
-            if( did_use ) {
-                // Note: exiting a body part selection menu counts as use here
-                u.mod_moves( -300 );
-            }
-        }
+        return npc_chat::actions::use_item_on( who );
     } else if( choice == sort_armor ) {
         if( who.is_hallucination() ) {
             who.say( SNIPPET.random_from_category( "<no>" ).value_or( translation() ).translated() );

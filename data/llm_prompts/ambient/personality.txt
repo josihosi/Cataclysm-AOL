@@ -1,0 +1,1 @@
+your_personality[0-10]: {{personality}}

@@ -1,0 +1,2 @@
+Time: {{time}}, {{season}}
+Outdoor weather: {{weather}}

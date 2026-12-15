@@ -1,0 +1,3 @@
+wielded: {{wielded}}
+weapons: {{weapons}}
+bandage_possible: {{bandage_possible}}

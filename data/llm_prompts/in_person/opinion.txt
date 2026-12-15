@@ -1,0 +1,1 @@
+Your opinion of {{player}} [0-10]: {{opinion}}

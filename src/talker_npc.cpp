@@ -28,6 +28,8 @@
 #include "mission_companion.h"
 #include "mutation.h"
 #include "npc.h"
+#include "npc_chat.h"
+#include "npc_promises.h"
 #include "npc_opinion.h"
 #include "npctalk.h"
 #include "npctrade.h"
@@ -470,6 +472,7 @@ std::string talker_npc::offer_item( const bool to_use, bool &cancelled,
     }
 
     bool taken = false;
+    bool put_on = false;
     std::string reason = me_npc->chat_snippets().snip_give_nope.translated();
     const item_location weapon = me_npc->get_wielded_item();
     const double new_weapon_value = me_npc->evaluate_weapon( given );
@@ -481,19 +484,31 @@ std::string talker_npc::offer_item( const bool to_use, bool &cancelled,
                    given.typeId().str(), new_weapon_value );
     if( to_use ) {
         // Eating first, to avoid evaluating bread as a weapon
+        const int before = given.charges;
+        const std::optional<item> offered = npc_promises::has_records( *me_npc ) ?
+                                             std::optional<item>( given ) : std::nullopt;
         const consumption_result consume_res = try_consume( *me_npc, loc, reason );
         if( consume_res != REFUSED ) {
+            if( npc_chat::random_actor( *me_npc ) ) {
+                npc_chat::remember_event( *me_npc, "You consumed some or all of an item the player offered." );
+            }
             player_character.mod_moves( -to_moves<int>( 1_seconds ) );
             if( consume_res == CONSUMED_ALL ) {
                 player_character.i_rem( &given );
+                if( offered ) {
+                    npc_promises::given_for_use( *me_npc, *offered, offered->count_by_charges() ? before : 1 );
+                }
             } else if( given.is_container() ) {
                 given.on_contents_changed();
+            } else if( offered && given.count_by_charges() && before > given.charges ) {
+                npc_promises::given_for_use( *me_npc, *offered, before - given.charges );
             }
         }// wield it if its a weapon
         else if( new_weapon_value > cur_weapon_value ) {
-            me_npc->wield( given );
-            reason = me_npc->chat_snippets().snip_give_wield.translated();
-            taken = true;
+            taken = me_npc->wield( given );
+            if( taken ) {
+                reason = me_npc->chat_snippets().snip_give_wield.translated();
+            }
         }// HACK: is_gun here is a hack to prevent NPCs wearing guns if they don't want to use them
         else if( !given.is_gun() && given.is_armor() ) {
             //if it is impossible to wear return why
@@ -510,6 +525,7 @@ std::string talker_npc::offer_item( const bool to_use, bool &cancelled,
                     return me_npc->chat_snippets().snip_give_cancel.translated();
                 }
                 if( agreed && me_npc->wear_if_wanted( given, reason ) ) {
+                    put_on = true;
                     taken = true;
                 } else {
                     reason = can_wear.str();
@@ -545,10 +561,26 @@ std::string talker_npc::offer_item( const bool to_use, bool &cancelled,
     }
 
     if( taken ) {
+        // Both the classic picker and speech arrive here. Record only an actual
+        // handoff, never the offer, an inventory description or a custom name.
+        if( npc_chat::random_actor( *me_npc ) ) {
+            const std::string object = given.typeId() == itype_id( "coat_winter" ) ?
+                                       "a puffer jacket" : "an item";
+            const std::string result = !to_use ? " for safekeeping. You accepted it. This did not pay a debt." :
+                                       put_on ? " for your own use. You put it on." :
+                                       " for your own use. You accepted it.";
+            npc_chat::remember_event( *me_npc, "The player handed you " + object + result );
+        }
+        const std::optional<item> accepted = to_use && npc_promises::has_records( *me_npc ) ?
+                                             std::optional<item>( given ) : std::nullopt;
         player_character.i_rem( &given );
         player_character.mod_moves( -to_moves<int>( 1_seconds ) );
         me_npc->has_new_items = true;
         camp_work::supplies_changed( *me_npc );
+        if( accepted ) {
+            npc_promises::given_for_use( *me_npc, *accepted,
+                                         accepted->count_by_charges() ? accepted->charges : 1 );
+        }
     }
 
     return reason;

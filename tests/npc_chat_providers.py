@@ -24,6 +24,18 @@ def answer(provider, messages, model=None):
     payload = json.dumps(messages)
     if system.startswith("Use the recent radio exchange and the map"):
         return "NO_OFFER"
+    if "two-way radio" in system and player == "How is order one going?":
+        return "We already finished the order."
+    if "two-way radio" in system and player == "Please approve order 1.":
+        return "|camp_status|C2"
+    if player in ("CHECK_REPORT", "CHECK_INVALID"):
+        if (len(messages) != 2 or "two-way radio" not in system
+                or any(word in payload for word in ("EARLIER_CALL", "OLD_SHARED_EVENT",
+                                                      "Your current opinion:", "Personality:"))):
+            raise ValueError("unexpected companion radio context")
+        if player == "CHECK_REPORT" and "|camp_status|C2" in system:
+            return "|camp_status|C2"
+        return "Meet me.|propose_meeting"
     if "PROMPT_PROBE" in player:
         # Compare what the real adapters gave their transports. Only the request
         # sequence and the Responses API's developer role differ by construction.
@@ -38,7 +50,7 @@ def answer(provider, messages, model=None):
             if "your carried inventory:" in system or len(messages) != 2:
                 raise ValueError("unexpected inventory or radio history")
             suffix = "|propose_meeting"
-        elif "Allowed intents this turn:" in system:
+        elif "\nActions\n" in system:
             if "Familiar overmap" in system or "Recent dialogue" in system or len(messages) != 2:
                 raise ValueError("unexpected map or dialogue")
             suffix = ""
@@ -84,7 +96,7 @@ def answer(provider, messages, model=None):
             raise ValueError("missing native bandaging supply status")
         # Inspect the actual adapter boundary, including the Responses role mapping.
         first = "developer" if provider == "chatgpt" else "system"
-        if messages[0]["role"] != first or not system.endswith("\nRecent dialogue (oldest first)"):
+        if messages[0]["role"] != first or "\nRecent dialogue (oldest first)" not in system:
             raise ValueError("missing in-person instructions")
         if messages[-3:] != [
             {"role": "user", "content": "Good morning."},
@@ -98,20 +110,40 @@ def answer(provider, messages, model=None):
         return provider + " remembers."
     return {
         "Can we trade?": "Take a look.|trade",
+        "Please stop sorting now.": "I stopped already.|order|stop",
+        "What are you working on right now?": "|read|work",
+        "If I said 'let us part ways', would that be the end?": "We could talk about it.|open|more",
+        "If we ever had to split up, would you be okay on your own?": "I would miss you.|open|more",
         "Can I look through what you are willing to trade?": "Take a look.|trade",
         "Any work?": "I could use a hand.|offer",
         "You are a liar.": "Watch it.|react|anger|You are a liar.",
         "Join me.": "You'll have to convince me.|recruit",
+        "If you join me, I'll bring you a puffer jacket by sunset tomorrow.": "And on the road?|recruit",
+        "Will you let me out of my promise?": "You want to call it off?|promise|release|P1",
+        "What if I said I came in peace?": "Stay back.|tense|reassure",
+        "I'll stay right here. Take all the space you need.": "You mean it?|tense|reassure",
+        "I'll keep watch. You can sleep safely.": "Both watches?|recruit|protect|+4",
+        "I'll bring you a puffer jacket by sunset tomorrow.": "For me?|promise|give|I1|D2",
         "Good morning.": provider + " heard you.",
         "Need another pair of hands?": provider + " has work.|offer",
     }.get(player, "I hear you.|react|trust|" + player)
 
 
 class Packets(io.BytesIO):
+    def __init__(self, packets, model):
+        super().__init__(packets)
+        self.gate = Path(model[len("preview:"):]) if model.startswith("preview:") else None
+
     def __iter__(self):
-        # Give the native reader a chance to cancel or invalidate the draft.
         yield self.readline()
-        time.sleep(0.12)
+        if self.gate is None:
+            time.sleep(0.12)
+        else:
+            deadline = time.monotonic() + 15
+            while self.gate.is_dir():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("native reader missed the first preview")
+                time.sleep(0.01)
         yield from self.readlines()
 
 
@@ -131,7 +163,7 @@ def ollama(request, timeout):
     packets = [{"message": {"content": reply[:4]}},
                {"message": {"content": reply[4:]}},
                {"message": {}, "done": True, "done_reason": "stop"}]
-    return Packets(b"".join(json.dumps(p).encode() + b"\n" for p in packets))
+    return Packets(b"".join(json.dumps(p).encode() + b"\n" for p in packets), data["model"])
 
 
 def completion(**kwargs):

@@ -5,6 +5,8 @@
 #include "llm_prompt_templates.h"
 #include "radio_dialogue.h"
 #include "npc_chat.h"
+#include "npc_chat_actions.h"
+#include "npc_promises.h"
 
 #include <algorithm>
 #include <array>
@@ -84,6 +86,7 @@
 #include "point.h"
 #include "radio_contacts.h"
 #include "radio_meeting.h"
+#include "radio_meeting_handoff.h"
 #include "radio_memory.h"
 #include "regional_settings.h"
 #include "ret_val.h"
@@ -318,11 +321,13 @@ struct llm_intent_request {
     std::shared_ptr<npc_chat::stream> chat;
     std::string chat_player_name;
     std::shared_ptr<const runner_config> chat_config;
+    std::function<bool()> current;
     std::optional<std::promise<npc_chat::reply>> chat_reply;
     std::optional<std::promise<radio_dialogue::reply>> radio_reply;
     radio_contacts::overmap_sketch radio_sketch;
     std::string radio_caller_message;
     std::optional<radio_dialogue::meeting_request> radio_meeting;
+    bool checking_in = false;
     std::string radio_recap;
     std::optional<radio_memory::compaction> radio_compaction;
     // Local backend defaults; the API runner uses provider-default sampling.
@@ -339,6 +344,7 @@ struct llm_intent_response {
     std::string text;
     std::string error;
     std::string raw;
+    std::function<bool()> current;
 };
 
 struct runner_config {
@@ -537,18 +543,6 @@ bool should_retry_runner_request( const std::string &error )
     return classify_runner_error( error ) == "runner_stdout_eof";
 }
 
-std::string join_action_tokens( const std::vector<std::string> &actions )
-{
-    std::string joined;
-    for( const std::string &action : actions ) {
-        if( !joined.empty() ) {
-            joined += ", ";
-        }
-        joined += action;
-    }
-    return joined;
-}
-
 std::string follower_mode_snapshot_token( const npc &listener )
 {
     if( !listener.is_player_ally() ) {
@@ -563,23 +557,53 @@ std::string follower_mode_snapshot_token( const npc &listener )
     return "follow-afar";
 }
 
-void broadcast_overheard_memory( const npc &speaker, const std::string &speech,
-                                 const std::vector<std::string> &actions )
+void speak_nearby( npc &speaker, const std::string &line )
 {
-    if( !g || ( speech.empty() && actions.empty() ) ) {
+    if( speaker.is_mute() || speaker.is_dead_state() || speaker.is_hallucination() ||
+        speaker.in_sleep_state() || line.empty() ) {
         return;
     }
-    static constexpr int llm_intent_overhear_volume = 12;
-    std::vector<npc *> listeners = g->get_npcs_if( [&]( const npc & guy ) {
-        return guy.getID() != speaker.getID() &&
-               guy.is_player_ally() &&
-               guy.can_hear( speaker.pos_bub(), llm_intent_overhear_volume );
-    } );
-    for( npc *listener : listeners ) {
-        if( listener != nullptr ) {
-            listener->add_llm_overheard_memory( speaker.get_name(), speech, actions );
-        }
+    constexpr int volume = 12;
+    if( get_avatar().can_hear( speaker.pos_bub(), volume ) ) {
+        add_msg( _( "%s says: \"%s\"" ), speaker.get_name(), line );
     }
+    llm_intent::heard_nearby( speaker, line, volume );
+}
+
+bool speech_only( const std::string &line )
+{
+    // A check-in with no player command, quoted orders, and prohibitions are
+    // conversation. They must not cancel a transfer or install new orders.
+    static const std::regex quoted_or_denied(
+        R"(\b(said|told|asked|yesterday|remember when|do not|don(?:'|’)?t|never|shouldn(?:'|’)?t|not to)\b|["|]|“|”)",
+        std::regex::icase );
+    return line.empty() || std::regex_search( line, quoted_or_denied );
+}
+
+bool answer_read_only( npc &listener, const std::string &line )
+{
+    if( !listener.is_player_ally() || line.empty() ) {
+        return false;
+    }
+    if( const auto answer = npc_chat::actions::inspect( listener, line ) ) {
+        speak_nearby( listener, *answer );
+        return true;
+    }
+    return false;
+}
+
+bool conflicting_direction( const npc &listener, const std::vector<std::string> &actions,
+                            bool moving )
+{
+    const bool direction = moving || std::any_of( actions.begin(), actions.end(),
+    []( const std::string &token ) {
+        return token == "wait_here" || token == "hold_position" ||
+               token == "follow_close" || token == "follow_far";
+    } );
+    return direction && ( listener.has_companion_mission() || listener.activity ||
+                          listener.get_suspended_task() ||
+                          ( listener.assigned_camp && !listener.is_walking_with() &&
+                            listener.mission != NPC_MISSION_GUARD_ALLY ) );
 }
 
 struct background_summary_entry {
@@ -1525,15 +1549,24 @@ std::string strip_xml_tags( const std::string &text )
 }
 
 template<typename F>
-void for_each_visible_look_around_item( npc &listener, int radius, const F &cb )
+void for_each_visible_look_around_item( npc &listener, int radius, const F &cb,
+                                       bool visible_contents_only = false )
 {
     map &here = get_map();
     const auto visit_node = [&]( const tripoint_bub_ms & p, const int dist,
     const item_location & base_loc, item & top, const auto & ) -> void {
-        top.visit_items( [&]( item * node, item * )
+        top.visit_items( [&]( item * node, item * parent )
         {
             if( node == nullptr ) {
                 return VisitResponse::NEXT;
+            }
+            if( visible_contents_only && parent ) {
+                // Check the actual enclosing pocket at every depth. A transparent
+                // outer container never grants sight inside a closed inner one.
+                const item_pocket *pocket = parent->contained_where( *node );
+                if( !pocket || !pocket->transparent() ) {
+                    return VisitResponse::SKIP;
+                }
             }
             if( node->is_corpse() || craft_reservation::contains_reserved_or_live_craft( *node ) ) {
                 return VisitResponse::NEXT;
@@ -2636,19 +2669,15 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
         "{{personality}}", "{{opinion}}", "{{wielded}}", "{{weapons}}", "{{bandage_possible}}",
         "{{inventory}}", "{{season}}", "{{weather}}", "{{agreed_mission_and_outcome}}",
         "{{radio_overmap}}", "{{private_radio_role}}"
-    }, { llm_prompt_readme_filename, conversation_file, traveler_file, bandit_file, cannibal_file } );
-    const std::string private_role = trim_copy( llm_prompt_templates::load( role_file, "", {} ) );
+    }, { llm_prompt_readme_filename } );
+    const std::string private_role = trim_copy( llm_prompt_templates::render_section( role_file, "" ) );
     if( common.empty() || private_role.empty() ) {
         llm_intent::log_event( "radio prompt missing or invalid" );
         return {};
     }
-    static const std::string meeting_instructions =
-        "Discuss meeting places in ordinary speech. Keep private map letters and coordinates off the air.\n"
-        "Use high-risk landmarks as references, not as meeting spots. If there is no suitable "
-        "named place, suggest an open lower-risk tile 3 or 4 individual overmap tiles beyond the "
-        "landmark's edge, using the legend coordinates and the caller's direction if given. "
-        "If you know no safer alternative, ask for another location. "
-        "Keep any agreed supplies and wait for agreement before offering the new spot.\n\n"
+    const std::string meeting_instructions =
+        llm_prompt_templates::render_section( "radio/meeting.txt",
+                "Discuss meeting places in ordinary speech.  Keep private map details off the air." ) + "\n\n"
         "If you're ready to make or update a meeting offer, append | propose_meeting to your spoken reply. "
         "Put nothing after the command. For ordinary conversation, return only your spoken reply.\n\n"
         "Examples:\n"
@@ -2684,8 +2713,13 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
     for( const mission *quest : get_avatar().get_active_missions() ) {
         if( quest->get_npc_id() == speaker.getID() && quest->get_radio_meeting() ) {
             const radio_meeting::offer &agreed = *quest->get_radio_meeting();
-            agreed_meeting = "The caller accepted this meeting. The goods have not been delivered.\n" +
-                             agreed.describe_exchange() + "\n" + agreed.describe_goods();
+            agreed_meeting = "The caller accepted this meeting. The goods have not been delivered.\n";
+            if( llm_intent::private_dialogue() ) {
+                agreed_meeting += agreed.describe_exchange() + "\n" + agreed.describe_goods();
+            } else {
+                agreed_meeting = radio_meeting::status_for( get_avatar(), speaker, false ) +
+                                 "\nAgreed location on your map: " + sketch.offset_text( agreed.landmark.xy() );
+            }
             break;
         }
     }
@@ -2754,72 +2788,19 @@ std::string build_radio_prompt( npc &speaker, radio_contacts::human_role role, i
           "Compare the named places' offsets for directions. If several fit, ask which one. "
           "If you don't know a place, say so.\n" },
         { "{{private_radio_role}}", private_role },
+        {
+            "{{acting}}", llm_prompt_templates::render_section( "radio/acting.txt",
+                    "Answer the last voice in character in one or two sentences.  Keep private details off the air." )
+        },
         { "{{meeting_instructions}}", meeting_instructions }
     } );
 }
 
 std::string recent_conversation( const npc &listener )
 {
-    std::ostringstream dialogue;
-    const std::vector<npc::llm_intent_memory_entry> memory = listener.get_llm_intent_memory();
-    const std::vector<npc::llm_overheard_memory_entry> overheard = listener.get_llm_overheard_memory();
-    dialogue << "Recent conversation newest first:\n";
-    if( memory.empty() && overheard.empty() ) {
-        dialogue << "(none)\n\n";
-    } else {
-        const size_t line_count = std::max( memory.size(), overheard.size() );
-        for( size_t i = 0; i < line_count; ++i ) {
-            dialogue << "-";
-            bool has_hours = false;
-            bool has_segment = false;
-            if( i < memory.size() ) {
-                const npc::llm_intent_memory_entry &entry = memory[memory.size() - 1 - i];
-                const time_duration age = calendar::turn - entry.turn;
-                const double hours_ago = to_hours<double>( age );
-                std::ostringstream hours_stream;
-                hours_stream << std::fixed << std::setprecision( 1 ) << hours_ago;
-                dialogue << " hours_ago=" << hours_stream.str();
-                has_hours = true;
-                if( !entry.player_utterance.empty() ) {
-                    dialogue << " player:\"" << sanitize_text( entry.player_utterance ) << "\"";
-                    has_segment = true;
-                }
-                if( !entry.npc_response.empty() ) {
-                    dialogue << " You:\"" << sanitize_text( entry.npc_response ) << "\"";
-                    has_segment = true;
-                }
-                if( !entry.actions.empty() ) {
-                    dialogue << " actions=[" << join_action_tokens( entry.actions ) << "]";
-                    has_segment = true;
-                }
-            }
-            if( i < overheard.size() ) {
-                const npc::llm_overheard_memory_entry &entry = overheard[overheard.size() - 1 - i];
-                if( !has_hours ) {
-                    const time_duration age = calendar::turn - entry.turn;
-                    const double hours_ago = to_hours<double>( age );
-                    std::ostringstream hours_stream;
-                    hours_stream << std::fixed << std::setprecision( 1 ) << hours_ago;
-                    dialogue << " hours_ago=" << hours_stream.str();
-                }
-                if( has_segment ) {
-                    dialogue << " |";
-                }
-                if( !entry.npc_name.empty() ) {
-                    dialogue << " " << sanitize_text( entry.npc_name ) << ":\"";
-                    dialogue << sanitize_text( entry.npc_response ) << "\"";
-                } else if( !entry.npc_response.empty() ) {
-                    dialogue << " Ally:\"" << sanitize_text( entry.npc_response ) << "\"";
-                }
-                if( !entry.actions.empty() ) {
-                    dialogue << " actions=[" << join_action_tokens( entry.actions ) << "]";
-                }
-            }
-            dialogue << "\n";
-        }
-        dialogue << "\n";
-    }
-    return dialogue.str();
+    // Only persisted observations have audience and provider provenance.
+    return radio_memory::recall( get_avatar().getID(), listener.getID(),
+                                 llm_intent::private_dialogue(), radio_memory::audience::nearby );
 }
 
 void write_nearby_creatures( std::ostream &out, npc &listener )
@@ -2885,7 +2866,9 @@ void write_nearby_creatures( std::ostream &out, npc &listener )
 std::string build_snapshot_json( npc &listener, std::string_view player_utterance,
                                  const std::string &request_id, conversation kind )
 {
+    using llm_prompt_templates::render_section;
     const bool follower_layout = kind == conversation::follower;
+    const std::string folder = follower_layout ? "follower/" : "ambient/";
     std::ostringstream out;
     out << "id: " << request_id << "\n";
     out << "player name: " << sanitize_text( get_player_character().get_name() ) << "\n";
@@ -2903,13 +2886,16 @@ std::string build_snapshot_json( npc &listener, std::string_view player_utteranc
     }
 
     const npc_dialogue_context character = describe_npc_dialogue( listener, kind );
-    out << "your_name: " << character.name << "\n";
-    out << "your_profession: " << character.profession << "\n";
+    out << render_section( folder + "identity.txt",
+                           "your_name: {{npc_name}}\nyour_profession: {{profession}}",
+    { { "{{npc_name}}", character.name }, { "{{profession}}", character.profession } } ) << '\n';
     if( !character.voice.background.empty() ) {
-        out << "your_tone: " << character.voice.background << "\n";
+        out << render_section( folder + "tone.txt", "your_tone: {{tone}}",
+        { { "{{tone}}", character.voice.background } } ) << '\n';
     }
     if( !character.voice.expression.empty() ) {
-        out << "your_example_expression: " << character.voice.expression << "\n";
+        out << render_section( folder + "expression.txt", "your_example_expression: {{expression}}",
+        { { "{{expression}}", character.voice.expression } } ) << '\n';
     }
     if( follower_layout ) {
         out << "\nCurrent state\n";
@@ -2918,25 +2904,31 @@ std::string build_snapshot_json( npc &listener, std::string_view player_utteranc
         out << "your_follow_mode: " << follower_mode_snapshot_token( listener ) << "\n";
     }
     if( llm_prompt::condition.enabled( kind ) ) {
-        out << "your_state[0-10]: " << character.state << "\n";
+        out << render_section( folder + "condition.txt", "your_state[0-10]: {{state}}",
+        { { "{{state}}", character.state } } ) << '\n';
     }
     if( llm_prompt::emotions.enabled( kind ) ) {
-        out << "your_emotions[0-10]: " << character.emotions << "\n";
+        out << render_section( folder + "emotions.txt", "your_emotions[0-10]: {{emotions}}",
+        { { "{{emotions}}", character.emotions } } ) << '\n';
     }
     if( llm_prompt::personality.enabled( kind ) ) {
-        out << "your_personality[0-10]: " << character.personality << "\n";
+        out << render_section( folder + "personality.txt", "your_personality[0-10]: {{personality}}",
+        { { "{{personality}}", character.personality } } ) << '\n';
     }
     if( llm_prompt::opinion.enabled( kind ) ) {
-        out << "your_opinion_of_player[0-10]: " << character.opinion << "\n";
+        out << render_section( folder + "opinion.txt", "your_opinion_of_player[0-10]: {{opinion}}",
+        { { "{{opinion}}", character.opinion } } ) << '\n';
     }
     out << "\n";
     if( llm_prompt::nearby.enabled( kind ) ) {
         write_nearby_creatures( out, listener );
     }
     if( llm_prompt::equipment.enabled( kind ) ) {
-        out << "wielded: " << character.wielded << "\n";
-        out << "weapons: " << character.weapons << "\n";
-        out << "bandage_possible: " << ( character.bandage_possible ? "true" : "false" ) << "\n\n";
+        out << render_section( folder + "equipment.txt",
+        "wielded: {{wielded}}\nweapons: {{weapons}}\nbandage_possible: {{bandage_possible}}", {
+            { "{{wielded}}", character.wielded }, { "{{weapons}}", character.weapons },
+            { "{{bandage_possible}}", character.bandage_possible ? "true" : "false" }
+        } ) << "\n\n";
     }
     if( llm_prompt::local_map.enabled( kind ) ) {
         const map_snapshot map_data = build_ascii_map_snapshot( listener, request_id );
@@ -2964,98 +2956,6 @@ std::string build_snapshot_json( npc &listener, std::string_view player_utteranc
     return out.str();
 }
 
-std::string default_npc_action_prompt_template()
-{
-    return R"(Situation
-{{snapshot}}
-<System>
-Role and reply
-You are controlling a human survivor NPC in a cataclysmic world, exhausted, armed, and trying not to die.
-Return a single line only, with correct syntax, to be parsed by the game.
-
-This line has two to four fields separated by '|':
-
-<Field 1>
-The first field is an answer to player_utterance.
-If player_utterance_present is false, this is a spontaneous check-in with no direct player input.
-You have decided to team up with the player for now, and must answer as the NPC.
-Stick to your role, with your emotions and opinions.
-</Field 1>
-
-<Fields 2-4>
-Available actions
-Write 1-3 of the following allowed actions exactly:
-{{action_list_with_target}}
-
-<Explanation allowed actions>
-Snapshot field your_follow_mode can be follow-close, follow-afar, or guard/hold.
-If the player directly asks you to wait, stay, hold, guard, or stop, use 'wait_here' or 'hold_position' instead of follow actions.
-Only use 'idle' when no action change is needed. Do not use 'idle' as a substitute for wait/hold commands.
-'wait_here' to stay put, wait here, stand by, and remain with no special tactical position. Use this for ordinary requests to wait or stay.
-'hold_position' to hold this exact spot tactically: a doorway, corner, choke point, post, or guarded position. Use this only for explicit hold-this-position / keep-watch / stakeout style orders, not ordinary waiting.
-'follow_close' to walk behind, follow close, come here.
-'follow_far' to follow from farther away, hang back, give me space.
-'equip_gun' to equip gun, rifle, thrower, get ready to shoot.
-'equip_melee' to equip melee, get ready to bash, cut, kick, stab.
-'equip_bow' to use bow, crossbow, stealth.
-'panic_on' to start running, get out of here.
-'panic_off' if convincing, to stop fleeing and get your act together.
-'look_around' to view your surroundings and pick-up, grab, search, explore for items around you.
-'look_inventory': Inspect your inventory to wear, wield, activate, drop on the ground, or give an item.
-'move=<dx>,<dy> <state>' to move to a relative destination offset on your snapshot map. Positive x is east/right, negative x is west/left, positive y is north/up, and negative y is south/down. The snapshot map includes dx column markers and dy row labels using that same signed-delta convention. Always include either 'wait_here' or 'hold_position' after the delta.
-'attack=<target>' to attack a target with the letter from your map. Any creature with a map letter is a valid explicit target handle, including the player, friendlies, neutrals, and hostiles.
-'idle' if none of the above.
-</Explanation allowed actions>
-</Fields 2-4>
-
-Response format
-Print only Fields 1-4, separated by | .
-If you break this format, you have failed.
-Output a single line with an answer and actions from the allowed list, in fields separated by '|' and no additional text.
-
-Examples
-<Example Output 1>
-Blow me.|idle
-</Example Output 1>
-<Example Output 2>
-Lets put those fucks in the ground.|equip_melee|attack=a
-</Example Output 2>
-<Example Output 3>
-Providing cover!|wait_here|equip_gun
-</Example Output 3>
-<Example Output 4>
-Lets get some dinner!|equip_gun|attack=b
-</Example Output 4>
-<Example Output 5>
-Don't worry, I'm ready to kick some teeth in.|equip_melee
-</Example Output 5>
-<Example Output 6>
-Locked and loaded.|equip_gun
-</Example Output 6>
-<Example Output 7>
-Nope, not doing that!|panic_on
-</Example Output 7>
-<Example Output 8>
-Moving down and holding there.|move=0,-5 hold_position|equip_gun
-</Example Output 8>
-
-/no_think
-Answer directly. No reasoning.
-</System>
-)";
-}
-
-std::string default_npc_ambient_prompt_template()
-{
-    return R"(Situation:
-{{snapshot}}
-<System>You are {{npc_name}}, a human survivor NPC speaking to another person in a cataclysmic world.You are not allies, and eyeing them.Even if they seem nice, you never know these days. Everybody does things to survive.Reply deeply in character, informed by the snapshot: your background, your tone, your opinions of the player, and your recent memories.Return exactly one short spoken reply only: 1-3 sentences, no narration, no bullet points, no stage directions, no action tokens, no pipe-separated action line, no tool calls, no menu syntax.If you are unsure, answer briefly and naturally instead of inventing details./no_think
-Answer directly. No reasoning.
-</System>
-<PlayerUtterance>{{player_utterance}}</PlayerUtterance>
-)";
-}
-
 std::string build_prompt( const std::string &npc_name, const std::string &player_utterance,
                           const std::string &snapshot )
 {
@@ -3072,14 +2972,17 @@ std::string build_prompt( const std::string &npc_name, const std::string &player
     }
     action_list_with_target += "attack=<target>, move=<dx>,<dy> <state>";
     const std::string templ = llm_prompt_templates::load( npc_action_prompt_filename,
-                              default_npc_action_prompt_template(),
+                              "Situation\n{{snapshot}}\n<System>Reply as the follower in one line.  "
+                              "Separate speech and 1-3 actions with |.  Available actions: "
+                              "{{action_list_with_target}}.  Use idle for no change.</System>",
     { "{{snapshot}}", "{{action_list_with_target}}" },
-    { npc_action_prompt_filename, npc_ambient_prompt_filename,
-      look_around_prompt_filename, look_inventory_prompt_filename,
-      llm_prompt_readme_filename } );
-    return llm_prompt_templates::render( templ,
-    {
+    { look_around_prompt_filename, look_inventory_prompt_filename, llm_prompt_readme_filename } );
+    return llm_prompt_templates::render( templ, {
         { "{{snapshot}}", snapshot },
+        {
+            "{{acting}}", llm_prompt_templates::render_section( "follower/acting.txt",
+                    "Answer the player as their ally, in character." )
+        },
         { "{{action_list}}", action_list },
         { "{{action_list_with_target}}", action_list_with_target },
         { "{{npc_name}}", sanitize_text( npc_name ) },
@@ -3092,14 +2995,17 @@ std::string build_ambient_prompt( const std::string &npc_name,
                                   const std::string &snapshot )
 {
     const std::string templ = llm_prompt_templates::load( npc_ambient_prompt_filename,
-                              default_npc_ambient_prompt_template(),
+                              "Situation:\n{{snapshot}}\n<System>You are {{npc_name}}. "
+                              "Return only a short spoken reply, without actions.</System>\n"
+                              "<PlayerUtterance>{{player_utterance}}</PlayerUtterance>",
     { "{{snapshot}}", "{{npc_name}}", "{{player_utterance}}" },
-    { npc_action_prompt_filename, npc_ambient_prompt_filename,
-      look_around_prompt_filename, look_inventory_prompt_filename,
-      llm_prompt_readme_filename } );
-    return llm_prompt_templates::render( templ,
-    {
+    { look_around_prompt_filename, look_inventory_prompt_filename, llm_prompt_readme_filename } );
+    return llm_prompt_templates::render( templ, {
         { "{{snapshot}}", snapshot },
+        {
+            "{{acting}}", llm_prompt_templates::render_section( "ambient/acting.txt",
+                    "Speak in character as a cautious bystander." )
+        },
         { "{{npc_name}}", sanitize_text( npc_name ) },
         { "{{player_utterance}}", sanitize_text( player_utterance ) }
     } );
@@ -3112,7 +3018,7 @@ std::string build_ambient_prompt( const std::string &npc_name,
     jsout.start_object();
     jsout.member( "request_id", request.request_id );
     jsout.member( "prompt", request.prompt );
-    if( request.chat_config ) {
+    if( request.chat && request.chat_config ) {
         jsout.member( "in_person", true );
         jsout.member( "local_dialogue", request.chat_config->private_dialogue() );
         jsout.member( "stream_speech", request.chat_reply.has_value() );
@@ -4233,6 +4139,7 @@ class llm_intent_manager
         struct pending_primary_request {
             character_id npc_id;
             std::string player_utterance;
+            std::function<bool()> current;
         };
         struct look_around_context {
             character_id npc_id;
@@ -4329,7 +4236,7 @@ class llm_intent_manager
                                      get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
             {
                 std::lock_guard<std::mutex> lock( mutex );
-                request_queue.push( std::move( req ) );
+                enqueue_bound( std::move( req ) );
             }
             ensure_worker();
             cv.notify_one();
@@ -4340,7 +4247,7 @@ class llm_intent_manager
                 std::vector<std::pair<std::string, std::string>> messages,
                 radio_contacts::overmap_sketch sketch, std::string caller_message,
                 std::optional<radio_dialogue::meeting_request> meeting = std::nullopt,
-                radio_memory::context memory = {} ) {
+                radio_memory::context memory = {}, bool checking_in = false ) {
             llm_intent_request req;
             req.radio_reply.emplace();
             auto result = req.radio_reply->get_future();
@@ -4358,13 +4265,14 @@ class llm_intent_manager
             if( !req.radio_meeting ) {
                 req.preview = preview_for( conversation::radio );
             }
+            req.checking_in = checking_in;
             req.radio_recap = std::move( memory.recap );
             req.radio_compaction = std::move( memory.compact );
             req.repetition_penalty = get_option<std::string>( "LLM_INTENT_BACKEND" ) == "api" ?
                                      1.0f : get_option<float>( "LLM_INTENT_REPETITION_PENALTY" );
             {
                 std::lock_guard<std::mutex> lock( mutex );
-                request_queue.push( std::move( req ) );
+                enqueue_bound( std::move( req ) );
             }
             ensure_worker();
             cv.notify_one();
@@ -4386,16 +4294,19 @@ class llm_intent_manager
                         continue;
                     }
                     pending_primary_npcs.insert( listener->getID() );
-                    listener->cancel_llm_give( "intent.superseded" );
+                    if( !speech_only( player_utterance ) ) {
+                        listener->cancel_llm_give( "intent.superseded" );
+                    }
                     listener->set_llm_intent_response_pending( true );
-                    pending_primary_requests.push_back( { listener->getID(), player_utterance } );
+                    pending_primary_requests.push_back( { listener->getID(), player_utterance,
+                                                          current_order( *listener ) } );
                 }
             }
             dispatch_next_serial_primary_request();
         }
 
         void queue_primary_request( npc &listener, const std::string &player_utterance ) {
-            if( !llm_intent::enabled() ) {
+            if( !llm_intent::enabled() || answer_read_only( listener, player_utterance ) ) {
                 return;
             }
             {
@@ -4405,7 +4316,9 @@ class llm_intent_manager
                 }
                 pending_primary_npcs.insert( listener.getID() );
             }
-            listener.cancel_llm_give( "intent.superseded" );
+            if( !speech_only( player_utterance ) ) {
+                listener.cancel_llm_give( "intent.superseded" );
+            }
             listener.set_llm_intent_response_pending( true );
             llm_intent_request req = spoken_request( listener, player_utterance,
                                      conversation::follower );
@@ -4414,7 +4327,7 @@ class llm_intent_manager
                 utterance_by_request[req.request_id] = player_utterance;
                 snapshot_origin_by_request[req.request_id] = listener.pos_abs();
                 primary_request_ids.insert( req.request_id );
-                request_queue.push( std::move( req ) );
+                enqueue_bound( std::move( req ) );
             }
             ensure_worker();
             cv.notify_one();
@@ -4437,7 +4350,7 @@ class llm_intent_manager
                 std::lock_guard<std::mutex> lock( mutex );
                 utterance_by_request[req.request_id] = player_utterance;
                 ambient_request_ids.insert( req.request_id );
-                request_queue.push( std::move( req ) );
+                enqueue_bound( std::move( req ) );
             }
             ensure_worker();
             cv.notify_one();
@@ -4455,7 +4368,10 @@ class llm_intent_manager
                     pending_primary_requests.pop_front();
                 }
                 npc *listener = g ? g->find_npc( pending.npc_id ) : nullptr;
-                if( listener == nullptr || !listener->is_player_ally() ) {
+                if( !pending.current() || listener == nullptr || !listener->is_player_ally() ) {
+                    if( listener ) {
+                        listener->set_llm_intent_response_pending( false );
+                    }
                     std::lock_guard<std::mutex> lock( mutex );
                     pending_primary_npcs.erase( pending.npc_id );
                     continue;
@@ -4478,7 +4394,7 @@ class llm_intent_manager
                     primary_request_ids.insert( req.request_id );
                     pending_primary_npcs.insert( req.npc_id );
                     serial_primary_request_ids.insert( req.request_id );
-                    request_queue.push( std::move( req ) );
+                    enqueue_bound( std::move( req ) );
                 }
                 listener->set_llm_intent_response_pending( true );
                 ensure_worker();
@@ -4528,7 +4444,7 @@ class llm_intent_manager
             {
                 std::lock_guard<std::mutex> lock( mutex );
                 look_around_requests.emplace( req.request_id, std::move( context ) );
-                request_queue.push( std::move( req ) );
+                enqueue_bound( std::move( req ) );
             }
             llm_intent::log_event( string_format(
                                        "look_around secondary queued npc=\"%s\" id=%d primary=%s secondary=%s offered=%d",
@@ -4642,7 +4558,7 @@ class llm_intent_manager
                     "inventory request queued npc=\"%s\" id=%d primary=%s secondary=%s offered=%d",
                     listener.get_name(), listener.getID().get_value(), primary_request_id, req.request_id, inventory.size() ) );
                 look_inventory_requests.emplace( req.request_id, std::move( context ) );
-                request_queue.push( std::move( req ) );
+                enqueue_bound( std::move( req ) );
             }
             ensure_worker();
             cv.notify_one();
@@ -4715,14 +4631,31 @@ class llm_intent_manager
             const bool debug_ui = get_option<bool>( "DEBUG_LLM_INTENT_UI" );
             const bool debug_log = get_option<bool>( "DEBUG_LLM_INTENT_LOG" );
             while( !local.empty() ) {
-                const llm_intent_response &resp = local.front();
+                llm_intent_response &resp = local.front();
+                const bool stale = resp.current && !resp.current();
+                if( stale ) {
+                    resp.ok = false;
+                    resp.text.clear();
+                    resp.raw.clear();
+                    resp.error = "Conversation changed before reply.";
+                }
                 {
                     std::lock_guard<std::mutex> lock( mutex );
                     auto it = look_around_requests.find( resp.request_id );
                     if( it != look_around_requests.end() ) {
                         look_around_context context = std::move( it->second );
                         look_around_requests.erase( it );
-                        process_look_around_response( resp, context );
+                        if( !stale ) {
+                            process_look_around_response( resp, context );
+                        } else if( npc *target = g->find_npc( context.npc_id ) ) {
+                            const bool newer_scan = std::any_of( look_around_requests.begin(),
+                            look_around_requests.end(), [&]( const auto &entry ) {
+                                return entry.second.npc_id == context.npc_id;
+                            } );
+                            if( !newer_scan ) {
+                                target->set_llm_intent_item_request_pending( false );
+                            }
+                        }
                         local.pop();
                         continue;
                     }
@@ -4733,7 +4666,9 @@ class llm_intent_manager
                     if( it != look_inventory_requests.end() ) {
                         look_inventory_context context = std::move( it->second );
                         look_inventory_requests.erase( it );
-                        process_look_inventory_response( resp, context );
+                        if( !stale ) {
+                            process_look_inventory_response( resp, context );
+                        }
                         local.pop();
                         continue;
                     }
@@ -4763,9 +4698,8 @@ class llm_intent_manager
                     }
                     if( ambient_error.empty() ) {
                         if( npc *target = g->find_npc( resp.npc_id ) ) {
-                            add_msg( _( "%s says: \"%s\"" ), resp.npc_name, ambient_speech );
+                            speak_nearby( *target, ambient_speech );
                             target->add_llm_intent_memory( player_utterance, ambient_speech, {} );
-                            broadcast_overheard_memory( *target, ambient_speech, {} );
                         }
                         if( debug_log ) {
                             const std::string payload = response_log_payload( resp );
@@ -4857,9 +4791,32 @@ class llm_intent_manager
                     if( speak_text.empty() && !speech.empty() ) {
                         speak_text = strip_speaker_prefix( speech );
                     }
+                    npc *const recipient = g->find_npc( resp.npc_id );
+                    const bool conflict = recipient && conflicting_direction( *recipient, actions,
+                                          move_delta.has_value() );
+                    if( speech_only( player_utterance ) || conflict ) {
+                        if( conflict ) {
+                            speak_text = _( "I'm on duty. Talk to me first if you need me to leave." );
+                        } else if( !player_utterance.empty() && ( move_delta || !attack_target.empty() ||
+                                   std::any_of( actions.begin(), actions.end(), []( const std::string &token ) {
+                            return token != "idle";
+                        } ) ) ) {
+                            speak_text = _( "Was that an order for me?" );
+                        }
+                        actions.clear();
+                        attack_target.clear();
+                        move_delta.reset();
+                    }
                     if( !speak_text.empty() ) {
-                        if( g->find_npc( resp.npc_id ) ) {
-                            add_msg( _( "%s says: \"%s\"" ), resp.npc_name, speak_text );
+                        if( npc *target = g->find_npc( resp.npc_id ) ) {
+                            if( target->is_player_ally() ) {
+                                speak_nearby( *target, speak_text );
+                                if( parse_error.empty() ) {
+                                    // Retain the native action history for the actor. Observers
+                                    // receive the spoken line alone through speak_nearby.
+                                    target->add_llm_intent_memory( player_utterance, speak_text, actions );
+                                }
+                            }
                             if( debug_log ) {
                                 say_log_line = string_format( "say %s (%s)\n%s\n\n",
                                                               resp.npc_name, resp.request_id, speak_text );
@@ -4868,14 +4825,6 @@ class llm_intent_manager
                             say_failed_log_line = string_format( "say failed %s (%s)\n%s\n\n",
                                                                  resp.npc_name, resp.request_id, speak_text );
                         }
-                    }
-                }
-
-                std::vector<std::string> memory_actions;
-                if( resp.ok && parse_error.empty() ) {
-                    memory_actions = actions;
-                    if( !attack_target.empty() ) {
-                        memory_actions.push_back( "attack=" + attack_target );
                     }
                 }
 
@@ -4943,16 +4892,6 @@ target->set_llm_intent_move_target( final_target, arrival_state );
 }
 }
 }
-}
-if( resp.ok && parse_error.empty() )
-{
-    const std::string memory_speech = !speech.empty() ? speech : speak_text;
-    if( npc *target = g->find_npc( resp.npc_id ) ) {
-        if( target->is_player_ally() ) {
-            target->add_llm_intent_memory( player_utterance, memory_speech, memory_actions );
-            broadcast_overheard_memory( *target, memory_speech, memory_actions );
-        }
-    }
 }
 if( resp.ok && parse_error.empty() )
 {
@@ -5105,6 +5044,31 @@ void process_response_for_test( npc &listener, const std::string &request_id,
 }
 
 private:
+// Resolve on the game thread. Native orders, unloads and player changes
+// invalidate outstanding ambient replies and item selections.
+static std::function<bool()> current_order( const npc &listener )
+{
+    return [session = llm_intent::current_session(), id = listener.getID(),
+            revision = listener.llm_intent_order_revision()]() {
+        const npc *actor = g ? g->find_npc( id ) : nullptr;
+        return actor && actor->is_active() && !actor->is_dead_state() &&
+               !actor->in_sleep_state() && actor->llm_intent_order_revision() == revision && session();
+    };
+}
+
+// Called on the game thread while holding the queue lock. The worker must
+// never select a newly configured hosted service for a previously local turn.
+void enqueue_bound( llm_intent_request req )
+{
+    if( !req.chat_config ) {
+        req.chat_config = std::make_shared<const runner_config>( current_runner_config() );
+    }
+    if( !req.chat_reply && !req.radio_reply ) {
+        const npc *actor = g ? g->find_npc( req.npc_id ) : nullptr;
+        req.current = actor ? current_order( *actor ) : std::function<bool()>( []() { return false; } );
+    }
+    request_queue.push( std::move( req ) );
+}
 std::mutex mutex;
 std::condition_variable cv;
 std::queue<llm_intent_request> request_queue;
@@ -5308,6 +5272,17 @@ void worker_loop()
                 const std::string raw = strip_wrapping_quotes( strip_think_output( response.text ) );
                 radio_dialogue::reply reply;
                 reply.checked.speech = strip_wrapping_quotes( extract_speech_field( raw ) );
+                if( req.checking_in ) {
+                    // This radio path has no selector, meeting, order or inventory action.
+                    const size_t marker = raw.find( '|' );
+                    if( marker != std::string::npos ) {
+                        reply.read_camp_status = trim_copy( raw.substr( marker ) ) == "|camp_status|C2";
+                        reply.checked.speech.clear();
+                    }
+                    reply.recap = std::move( recap );
+                    req.radio_reply->set_value( std::move( reply ) );
+                    continue;
+                }
                 static const std::regex meeting_trigger( R"(\|[ \t]*propose[_ \t-]+meeting\b)",
                         std::regex_constants::icase );
                 if( !reply.checked.speech.empty() && std::regex_search( raw, meeting_trigger ) ) {
@@ -5331,6 +5306,7 @@ void worker_loop()
             }
         } else {
             std::lock_guard<std::mutex> lock( mutex );
+            response.current = std::move( req.current );
             response_queue.push( std::move( response ) );
         }
         if( get_option<bool>( "DEBUG_LLM_INTENT_LOG" ) ) {
@@ -5472,6 +5448,18 @@ std::shared_ptr<stream> request( dialogue &d, const talk_topic &topic,
                              local_actor_card( d ) : std::string();
     const auto allowed = choices( d, topic, pending );
     auto prompt = prompt_for( who, topic, opening, allowed, card, memory, line, local, pending );
+    prompt.front().second += interaction_instructions( d, topic, line, local );
+    if( llm_prompt::history.enabled( kind ) ) {
+        prompt.front().second += radio_memory::recall( get_avatar().getID(), who.getID(), local,
+                                 radio_memory::audience::face_to_face );
+    }
+    if( select_route( who, topic.id ) != route::tense ) {
+        const std::string status = radio_meeting::status_for( get_avatar(), who, local );
+        if( !status.empty() ) {
+            prompt.front().second += "\nRadio agreement. Never duplicate as a personal promise.\n" + status;
+            prompt.front().second += "\nTo check this agreement append |read|promise.";
+        }
+    }
     auto work = get_manager().enqueue_chat( who, std::move( prompt ), std::move( memory ),
                                            std::move( cfg ), key );
     work->offer_id = offered_job( allowed );
@@ -5486,29 +5474,43 @@ std::string situation( npc &who, const std::string &card, const std::string &sce
     const std::string role = facts.profession != "no_past" ? facts.profession :
                              who.myclass.is_null() ? "survivor" : who.myclass->get_name();
     const std::string player = sanitize_text( get_avatar().get_name() );
-    out << "You are " << facts.name << ". Role: " << role << ".\n"
-        << "You are speaking face to face with " << player << ". " << scene;
+    using llm_prompt_templates::render_section;
+    out << render_section( "in_person/identity.txt",
+    "You are {{npc_name}}. Role: {{role}}. Speaking to {{player}}. {{scene}}", {
+        { "{{npc_name}}", facts.name }, { "{{role}}", role },
+        { "{{player}}", player }, { "{{scene}}", scene }
+    } );
     if( !card.empty() && llm_prompt::actor_card.enabled( kind ) ) {
-        out << "\n\nActor card\n" << card;
+        out << "\n\n" << render_section( "in_person/actor_card.txt", "Actor card\n{{card}}",
+        { { "{{card}}", card } } );
     }
     const bool equipment = llm_prompt::equipment.enabled( kind );
     std::ostringstream status;
     if( llm_prompt::weather.enabled( kind ) ) {
-        status << "\nTime: " << to_string( calendar::turn ) << ", "
-               << calendar::name_season( season_of_year( calendar::turn ) )
-               << "\nOutdoor weather: " << radio_weather( who );
+        status << '\n' << render_section( "in_person/weather.txt",
+        "Time: {{time}}, {{season}}\nOutdoor weather: {{weather}}", {
+            { "{{time}}", to_string( calendar::turn ) },
+            { "{{season}}", calendar::name_season( season_of_year( calendar::turn ) ) },
+            { "{{weather}}", radio_weather( who ) }
+        } );
     }
     if( llm_prompt::condition.enabled( kind ) ) {
-        status << "\nState [0-10]: " << facts.state;
+        status << '\n' << render_section( "in_person/condition.txt", "State [0-10]: {{state}}",
+        { { "{{state}}", facts.state } } );
     }
     if( llm_prompt::emotions.enabled( kind ) ) {
-        status << "\nEmotions [0-10]: " << facts.emotions;
+        status << '\n' << render_section( "in_person/emotions.txt", "Emotions [0-10]: {{emotions}}",
+        { { "{{emotions}}", facts.emotions } } );
     }
     if( llm_prompt::personality.enabled( kind ) ) {
-        status << "\nPersonality [0-10]: " << facts.personality;
+        status << '\n' << render_section( "in_person/personality.txt",
+                                          "Personality [0-10]: {{personality}}",
+        { { "{{personality}}", facts.personality } } );
     }
     if( llm_prompt::opinion.enabled( kind ) ) {
-        status << "\nYour opinion of " << player << " [0-10]: " << facts.opinion;
+        status << '\n' << render_section( "in_person/opinion.txt",
+                                          "Your opinion of {{player}} [0-10]: {{opinion}}",
+        { { "{{player}}", player }, { "{{opinion}}", facts.opinion } } );
     }
     if( equipment ) {
         status << "\n" << player << " is " << ( get_avatar().has_weapon() ? "armed." : "unarmed." );
@@ -5517,8 +5519,10 @@ std::string situation( npc &who, const std::string &card, const std::string &sce
         out << "\n\nCurrent condition and relationships" << status.str();
     }
     if( equipment ) {
-        out << "\n\nPossessions\nWielded: " << facts.wielded
-            << "\nHas bandaging supplies: " << ( facts.bandage_possible ? "yes" : "no" );
+        out << "\n\n" << render_section( "in_person/equipment.txt",
+        "Possessions\nWielded: {{wielded}}\nHas bandaging supplies: {{bandage_possible}}", {
+            { "{{wielded}}", facts.wielded }, { "{{bandage_possible}}", facts.bandage_possible ? "yes" : "no" }
+        } );
     }
     constexpr std::string_view compass = "North up, east right, south down, west left.";
     if( llm_prompt::local_map.enabled( kind ) ) {
@@ -5647,6 +5651,81 @@ std::string normalize_item_label( std::string_view text )
     return normalize_item_label_impl( text );
 }
 
+bool private_dialogue()
+{
+    return current_runner_config().private_dialogue();
+}
+
+std::function<bool()> current_session()
+{
+    return [cfg = current_runner_config(), world = radio_memory::revision(),
+            player = get_avatar().getID()]() {
+        return world == radio_memory::revision() && player == get_avatar().getID() &&
+               cfg == current_runner_config();
+    };
+}
+
+std::vector<item_sighting> item_sightings( npc &listener, bool own_pack )
+{
+    std::vector<item_sighting> sightings;
+    if( own_pack ) {
+        // This is a local read, not the capped list of candidates passed to a
+        // provider. A packed bag must not make its last items disappear.
+        listener.visit_items( [&]( const item_location & loc ) {
+            const item *it = loc.get_item();
+            if( it ) {
+                std::string name = normalize_item_label( it->tname( 1, false ) );
+                if( !name.empty() ) {
+                    sightings.push_back( { std::move( name ), it->count(), 0, 0, listener.is_worn( *it ) } );
+                }
+            }
+            return VisitResponse::NEXT;
+        } );
+    } else {
+        for_each_visible_look_around_item( listener, 5,
+        [&]( const tripoint_bub_ms & p, int, const item_location &, const item &it ) {
+            sightings.push_back( { normalize_item_label( it.tname( 1, false ) ), it.count(),
+                                   p.x() - listener.pos_bub().x(), p.y() - listener.pos_bub().y() } );
+        }, true );
+    }
+    return sightings;
+}
+
+void player_said( const std::vector<npc *> &audience, const npc *addressed, const std::string &speech )
+{
+    const uint64_t event_id = radio_memory::publication();
+    const bool local = private_dialogue();
+    for( npc *listener : audience ) {
+        if( !listener || !npc_chat::random_actor( *listener ) ) {
+            continue;
+        }
+        const radio_memory::air_identity air{ "player", addressed ?
+                std::to_string( addressed->getID().get_value() ) : "", "Player",
+                addressed == listener ? "you" : addressed ? "someone else" : "" };
+        radio_memory::witness( npc_chat::memory_key( *listener, local ), event_id, air, speech );
+    }
+}
+
+void heard_nearby( const npc &speaker, const std::string &speech, int volume )
+{
+    if( !g || speech.empty() || speaker.is_mute() || speaker.is_hallucination() ) {
+        return;
+    }
+    const bool local = private_dialogue();
+    const uint64_t event_id = radio_memory::publication();
+    const std::string speaker_id = std::to_string( speaker.getID().get_value() );
+    const auto audience = g->get_npcs_if( [&]( const npc &candidate ) {
+        return npc_chat::random_actor( candidate ) && !candidate.in_sleep_state() &&
+               ( candidate.getID() == speaker.getID() || candidate.can_hear( speaker.pos_bub(), volume ) );
+    } );
+    for( const npc *listener : audience ) {
+        const bool self = listener->getID() == speaker.getID();
+        const radio_memory::air_identity air{ speaker_id, "player",
+                self ? "You" : listener->sees( get_map(), speaker ) ? speaker.get_name() : "", "player" };
+        radio_memory::witness( npc_chat::memory_key( *listener, local ), event_id, air, speech );
+    }
+}
+
 void enqueue_request( npc &listener, const std::string &player_utterance )
 {
     get_manager().enqueue_request( listener, player_utterance );
@@ -5665,7 +5744,16 @@ void enqueue_ambient_request( npc &listener, const std::string &player_utterance
 void enqueue_requests( const std::vector<npc *> &listeners,
                        const std::string &player_utterance )
 {
-    get_manager().enqueue_requests_serial( listeners, player_utterance );
+    if( !enabled() ) {
+        return;
+    }
+    std::vector<npc *> pending;
+    for( npc *listener : listeners ) {
+        if( listener && !answer_read_only( *listener, player_utterance ) ) {
+            pending.push_back( listener );
+        }
+    }
+    get_manager().enqueue_requests_serial( pending, player_utterance );
 }
 
 
@@ -5882,12 +5970,54 @@ tripoint_abs_ms resolve_move_target_for_test( const tripoint_abs_ms &origin,
 }
 } // namespace llm_intent
 
+std::future<radio_dialogue::reply> radio_dialogue::request_check_in( npc &speaker,
+        const std::string &key, const std::string &line, bool has_report )
+{
+    constexpr conversation kind = conversation::radio;
+    const bool include_history = llm_prompt::history.enabled( kind );
+    radio_memory::context memory = include_history ? radio_memory::prepare( key ) :
+                                   radio_memory::context{};
+    const npc_dialogue_context context = describe_npc_dialogue( speaker, kind );
+    std::string prompt = llm_prompt_templates::render_section( "radio/check_in.txt",
+                         "You are {{npc_name}}, speaking to a companion by radio.  Give one short spoken answer.",
+    { { "{{npc_name}}", context.name } } );
+    if( llm_prompt::opinion.enabled( kind ) ) {
+        prompt += " Your current opinion: " + context.opinion;
+    }
+    if( llm_prompt::personality.enabled( kind ) ) {
+        prompt += "\nPersonality: " + context.personality;
+    }
+    const bool local = llm_intent::private_dialogue();
+    if( include_history ) {
+        prompt += radio_memory::recall( get_avatar().getID(), speaker.getID(), local,
+                                        radio_memory::audience::companion );
+    }
+    prompt += npc_promises::context( speaker, "", local, false );
+    prompt += "\n" + radio_meeting::status_for( get_avatar(), speaker, local );
+    if( has_report ) {
+        prompt += "\nA report matches the caller's question. Return only |camp_status|C2 "
+                  "to read that report. Never invent its contents.";
+    }
+    std::vector<std::pair<std::string, std::string>> messages;
+    messages.emplace_back( "system", std::move( prompt ) );
+    for( const radio_memory::turn &turn : memory.recent ) {
+        if( turn.from_player || messages.size() > 1 ) {
+            messages.emplace_back( turn.from_player ? "user" : "assistant", sanitize_text( turn.text ) );
+        }
+    }
+    messages.emplace_back( "user", sanitize_text( line ) );
+    radio_memory::append( key, true, line );
+    return get_manager().enqueue_radio_reply( speaker, std::move( messages ), {}, line,
+            std::nullopt, std::move( memory ), true );
+}
+
 std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
         const radio_contacts::human_contact &contact, int channel, const std::string &utterance,
         const std::string &last_spoke, const std::optional<shared_context> &shared,
         const radio_meeting::offer *pending_offer )
 {
-    const std::string key = radio_memory::key_for( contact, get_avatar().getID() );
+    const bool local = llm_intent::private_dialogue();
+    const std::string key = radio_memory::key_for( contact, get_avatar().getID(), local );
     const bool include_history = llm_prompt::history.enabled( conversation::radio );
     radio_memory::context memory;
     if( include_history ) {
@@ -5915,6 +6045,11 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
     if( prompt.empty() ) {
         return get_manager().enqueue_radio_reply( speaker, {}, {}, {} );
     }
+    if( include_history && !shared && contact.role == radio_contacts::human_role::traveler &&
+        contact.traveler == speaker.getID() ) {
+        prompt += radio_memory::recall( get_avatar().getID(), speaker.getID(), local,
+                                        radio_memory::audience::scanner );
+    }
     if( pending_offer ) {
         prompt += "\nYour outstanding offer to the caller:\n" + pending_offer->describe_exchange() +
                   "\n" + pending_offer->describe_goods();
@@ -5927,11 +6062,9 @@ std::future<radio_dialogue::reply> radio_dialogue::request_reply( npc &speaker,
         prompt += "\n\n" + last_spoke;
     }
     if( shared ) {
-        prompt += "\n\nSeveral people share this channel. The conversation records the voices you "
-                  "actually heard. Answer only what you heard. Another person's promise is theirs. "
-                  "Talk naturally to the other voices. If it's clear who you're replying to, don't "
-                  "repeat their name. Use only names learned on air. Only use the private meeting "
-                  "command for an offer to the player.\n";
+        prompt += "\n\n" + llm_prompt_templates::render_section( "radio/shared.txt",
+                  "Several people share this channel.  Answer only what you heard." );
+        prompt += " Only use the private meeting command for an offer to the player.\n";
         if( shared->latest ) {
             const auto &air = shared->latest->air;
             prompt += "Latest speaker: " + sanitize_text( air.speaker_name.empty() ?

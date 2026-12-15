@@ -428,7 +428,8 @@ static bool preview( const basecamp &camp, const std::vector<priority_change> &c
     return list.ret == 0;
 }
 
-void edit_worker( basecamp &camp, character_id id )
+void edit_worker( basecamp &camp, character_id id, std::optional<activity_id> focus,
+                  std::optional<int> suggested )
 {
     const tripoint_abs_omt center = camp.camp_omt_pos();
     const character_id player = get_avatar().getID();
@@ -443,6 +444,9 @@ void edit_worker( basecamp &camp, character_id id )
         for( size_t i = 0; i < jobs.size(); ++i ) {
             list.addentry( i + 2, true, MENU_AUTOASSIGN, "%s : %d", duty_name( jobs[i] ),
                            worker->job.get_priority_of_job( jobs[i] ) );
+            if( jobs[i] == focus ) {
+                list.selected = i + 2;
+            }
         }
         list.query();
         if( list.ret < 0 || static_cast<size_t>( list.ret ) >= jobs.size() + 2 ) {
@@ -456,9 +460,21 @@ void edit_worker( basecamp &camp, character_id id )
                 changes.push_back( { id, job, worker->job.get_priority_of_job( job ), 0 } );
             }
         }
-        if( list.ret && !query_int( value, false, all ? _( "Priority for all jobs " ) :
-                                    string_format( _( "Priority for %s " ), duty_name( jobs[list.ret - 2] ) ) ) ) {
-            continue;
+        // A spoken suggestion can only prefill the first matching picker.
+        const bool prefill = !all && jobs[list.ret - 2] == focus;
+        focus.reset();
+        if( list.ret ) {
+            std::string question = _( "Priority for all jobs " );
+            if( prefill ) {
+                value = suggested.value_or( changes.front().before );
+                question = string_format( _( "Priority for %1$s (currently %2$d)" ),
+                                          duty_name( changes.front().duty ), changes.front().before );
+            } else if( !all ) {
+                question = string_format( _( "Priority for %s " ), duty_name( changes.front().duty ) );
+            }
+            if( !query_int( value, prefill, question ) ) {
+                continue;
+            }
         }
         for( priority_change &change : changes ) {
             change.after = value;

@@ -12,6 +12,7 @@ class npc;
 namespace radio_meeting
 {
 enum class traveler_handoff { none, pending, settled };
+std::string status_for( const avatar &player, const npc &speaker, bool local );
 traveler_handoff traveler_handoff_for( const avatar &player, const npc &speaker );
 bool bandit_under_cover( const Character &player, const npc &who );
 bool can_talk_under_cover( const avatar &player, const npc &speaker );
