@@ -91,6 +91,13 @@
   },
   {
     "type": "keybinding",
+    "id": "RADIO_MONITOR_OFF",
+    "category": "RADIO_DIAL",
+    "name": "Stop listening",
+    "bindings": [ { "input_method": "keyboard_any", "key": "o" } ]
+  },
+  {
+    "type": "keybinding",
     "id": "RADIO_CHAT_FOCUS",
     "category": "RADIO_CHAT",
     "name": "Switch between message and controls",

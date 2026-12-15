@@ -17,7 +17,9 @@
 
 #include "active_time.h"
 #include "avatar.h"
+#include "basecamp.h"
 #include "calendar.h"
+#include "camp_board.h"
 #include "cata_path.h"
 #include "path_info.h"
 #include "pathfinding.h"
@@ -51,6 +53,8 @@
 #include "migo_tower_native.h"
 #include "monster.h"
 #include "npc.h"
+#include "npctalk.h"
+#include "talker.h"
 #include "omdata.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
@@ -62,12 +66,20 @@
 #include "ui_manager.h"
 #include "output.h"
 #include "options_helpers.h"
+#if defined(TILES)
+#include "sdl_renderer_recovery.h"
+#include "semantic_surface.h"
+#endif
 #include "input.h"
 #include "cached_options.h"
 #include "cursesdef.h"
 #include "submap.h"
 #include "weather_type.h"
 #include "zzip.h"
+
+static const faction_id faction_your_followers( "your_followers" );
+static const itype_id itype_hammer( "hammer" );
+static const oter_str_id oter_field( "field" );
 
 TEST_CASE( "shared active arithmetic preserves separate source and operation clocks",
            "[migo_tower][raid_sweep][active_movement_budget][serialization]" )
@@ -164,6 +176,275 @@ TEST_CASE( "shared native movement funding retains species speed debt and adapte
     // These are still adapter inputs, not a new clock or speed normalization.
     CHECK( active_time::funded_moves( 0, human_speed, 60 ) !=
            active_time::funded_moves( 0, migo_speed, 60 ) );
+}
+
+namespace
+{
+enum class camp_raid_scene { rescue, local, missing, empty };
+
+void camp_migo_raid( camp_raid_scene scene )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    clear_map();
+    clear_avatar();
+    set_time( std::max( calendar::turn, calendar::start_of_game ) + 1_hours );
+    const tripoint_abs_omt target = get_avatar().pos_abs_omt() + point( 10, 0 );
+    const tripoint_abs_omt tower = target + point( 3, 0 );
+    for( int x = -1; x <= 4; ++x ) {
+        for( int y = -1; y <= 1; ++y ) {
+            overmap_buffer.ter_set( target + point( x, y ), oter_field );
+        }
+    }
+    for( int z = 0; z < 4; ++z ) {
+        overmap_buffer.ter_set( tripoint_abs_omt( tower.xy(), z ),
+                                oter_str_id( "mi-go_scout_tower_" + std::to_string( z + 1 ) + "_north" ) );
+    }
+    const auto geometry = migo_population::geometry_at( tower );
+    REQUIRE( geometry );
+    const std::string id = geometry->id;
+    get_map().add_camp( target, "Orchard", false );
+    const auto camp = [&]() -> basecamp & { return *camp_board::at_center( target ); };
+    camp().set_owner( faction_your_followers );
+    camp().define_camp( target, "faction_base_bare_bones_NPC_camp_0", false );
+    npc &watch = spawn_npc( get_avatar().pos_bub().xy() + point::east, "thug" );
+    clear_character( watch, true );
+    watch.set_fac( faction_your_followers );
+    watch.set_attitude( NPCATT_NULL );
+    watch.set_mission( NPC_MISSION_CAMP_RESIDENT );
+    watch.chatbin.first_topic = "TALK_FRIEND_CAMP_RESIDENT";
+    const character_id person_id = watch.getID();
+    const std::string name = watch.get_name();
+    watch.set_wielded_item( item( itype_hammer ) );
+    const std::int64_t gear_id = watch.get_wielded_item()->uid().get_value();
+    g->add_npc_follower( person_id );
+    camp().add_assignee( person_id );
+    g->remove_npc( person_id );
+    watch.spawn_at_precise( project_to<coords::ms>( target ) + point( 12, 12 ) );
+    const auto reload = []() {
+        const std::string world_name = world_generator->active_world->world_name;
+        REQUIRE( g->save() );
+        REQUIRE( turn_handler::cleanup_at_end() );
+        world_generator->set_active_world( nullptr );
+        REQUIRE( g->load( world_name ) );
+    };
+    // A real tower receives the signal. Discovery, choosing a party, and
+    // reaching the camp all run through normal overmap services.
+    migo_tower::receive_radio( tower, target, to_turn<int>( calendar::turn ) );
+    const auto service = []( time_duration elapsed ) {
+        calendar::turn += elapsed;
+        migo_tower::service_operations( to_turn<int>( calendar::turn ) );
+    };
+    const auto step = [&]() {
+        service( 1_turns );
+        overmap_buffer.move_hordes();
+        migo_population::service_loaded();
+    };
+    const auto site = [&]() {
+        return overmap_buffer.global_state.migo_towers.find( id );
+    };
+    const auto raid = [&]() -> const migo_tower::operation_record & { return *site()->operation; };
+    step();
+    REQUIRE( site() );
+    INFO( site()->decision.reason );
+    REQUIRE( site()->operation );
+    REQUIRE( raid().source.source_omt == target );
+    REQUIRE( raid().members.size() >= 3 );
+    CHECK_FALSE( raid().camp_response.pending() );
+    CHECK( camp().watch_log.empty() );
+    for( int turn = 0; turn < 600 && camp().watch_log.empty(); ++turn ) {
+        step();
+    }
+    REQUIRE( site()->operation );
+    REQUIRE( raid().camp_response.pending() );
+    REQUIRE( camp().watch_log.size() == 1 );
+    const int deadline = raid().camp_response.deadline;
+    CHECK( deadline == to_turn<int>( calendar::turn + 15_minutes ) );
+    // Let the rest of the party physically catch up to the first arrival.
+    for( int turn = 0; turn < 180; ++turn ) {
+        step();
+    }
+    REQUIRE( raid().camp_response.deadline == deadline );
+    REQUIRE( camp().watch_log.size() == 1 );
+    const auto *home = overmap_buffer.global_state.migo_populations.find( id );
+    REQUIRE( home );
+    int arrived = 0;
+    std::vector<tripoint_abs_ms> positions;
+    for( const migo_tower::operation_member &actor : raid().members ) {
+        const auto *member = home->find( actor.member_id );
+        REQUIRE( member );
+        REQUIRE( member->current_position );
+        const auto pos = *member->current_position;
+        positions.push_back( pos );
+        if( project_to<coords::omt>( pos ) == target ) {
+            ++arrived;
+        }
+        if( scene == camp_raid_scene::missing ) {
+            overmap &owner = overmap_buffer.get( project_to<coords::om>( pos ).xy() );
+            REQUIRE( owner.release_monster_payload( pos, actor.member_id ) );
+        }
+    }
+    CAPTURE( target, positions );
+    REQUIRE( arrived >= 2 );
+    const auto before_attack = [&]() {
+        service( time_point::from_turn( deadline ) - calendar::turn - 1_turns );
+    };
+    if( scene == camp_raid_scene::empty || scene == camp_raid_scene::missing ) {
+        if( scene == camp_raid_scene::empty ) {
+            camp().remove_assignee( person_id );
+        }
+        before_attack();
+        service( 1_turns );
+        CHECK( raid().camp_response.deadline == 0 );
+        REQUIRE( camp().watch_log.size() == 2 );
+        const std::string outcome = scene == camp_raid_scene::empty ? "without a captive" : "lost sight";
+        CHECK( camp().watch_log.front().find( outcome ) != std::string::npos );
+        CHECK( watch.pos_abs_omt() == target );
+        CHECK( g->get_follower_list().count( person_id ) == 1 );
+        return;
+    }
+    if( scene == camp_raid_scene::local ) {
+        g->place_player_overmap( target, false );
+        get_avatar().setpos( project_to<coords::ms>( target ) + point( 11, 12 ), false );
+        g->load_npcs();
+        migo_population::service_loaded();
+        REQUIRE( g->find_npc( person_id ) );
+        REQUIRE( g->find_npc( person_id )->is_active() );
+        const auto local_party = [&]() {
+            std::set<std::string> actors;
+            for( const monster &body : g->all_monsters() ) {
+                if( body.population_identity().site_id == id && body.migo_intent() &&
+                    migo_tower::owns_intent( body, migo_population::representation::local ) ) {
+                    CHECK( actors.insert( body.population_identity().member_id ).second );
+                }
+            }
+            return actors;
+        };
+        const auto first = local_party();
+        REQUIRE_FALSE( first.empty() );
+        service( 1_turns );
+        CHECK( raid().camp_response.deadline == 0 );
+        // A resident occupying the entry square can defer a native spawn.
+        // Clear it and let the normal map handoff admit the retained body.
+        npc &resident = *g->find_npc( person_id );
+        resident.setpos( get_map(), resident.pos_bub() + point::south );
+        get_map().spawn_monsters( true );
+        migo_population::service_loaded();
+        const auto admitted = local_party();
+        CAPTURE( first, admitted );
+        REQUIRE( static_cast<int>( admitted.size() ) >= arrived );
+        for( const migo_tower::operation_member &actor : raid().members ) {
+            CHECK( admitted.count( actor.member_id ) == 1 );
+        }
+        service( 16_minutes );
+        CHECK( camp().watch_log.size() == 1 );
+        CHECK( g->find_npc( person_id )->assigned_camp == target );
+        return;
+    }
+    // Let both the camp and the home tower fall outside native activation
+    // before saving. A pending attack still expires on the world clock.
+    const tripoint_abs_omt away = tower + point( 52, 0 );
+    overmap_buffer.ter_set( away, oter_field );
+    g->place_player_overmap( away, false );
+    get_avatar().setpos( project_to<coords::ms>( away ) + point( 12, 12 ), false );
+    reload();
+    REQUIRE( camp_board::at_center( target ) );
+    REQUIRE( overmap_buffer.global_state.migo_towers.find( id ) );
+    REQUIRE( raid().camp_response.deadline == deadline );
+    before_attack();
+    REQUIRE( g->find_npc( person_id ) );
+    CHECK( g->find_npc( person_id )->assigned_camp == target );
+    service( 1_turns );
+    REQUIRE( raid().camp_response.deadline == 0 );
+    REQUIRE( camp().watch_log.size() == 2 );
+    INFO( camp().watch_log.front() );
+    CHECK( camp().watch_log.front().find( tower.to_string() ) != std::string::npos );
+    CHECK( camp().watch_log.front().find( name ) != std::string::npos );
+    CHECK( camp_board::posted_at( target ).empty() );
+    const auto *returning = overmap_buffer.global_state.migo_populations.find( id );
+    REQUIRE( returning );
+    for( const migo_tower::operation_member &actor : raid().members ) {
+        REQUIRE( returning->find( actor.member_id ) );
+        CHECK( returning->find( actor.member_id )->assignment == migo_population::duty::returning );
+    }
+    reload();
+    service( 5_minutes );
+    REQUIRE( camp().watch_log.size() == 2 );
+    npc *prisoner = g->find_npc( person_id );
+    REQUIRE( prisoner );
+    REQUIRE( prisoner->pos_abs_omt() == tower );
+    CHECK_FALSE( prisoner->assigned_camp );
+    CHECK_FALSE( prisoner->is_player_ally() );
+    REQUIRE( prisoner->get_wielded_item() );
+    CHECK( prisoner->get_wielded_item()->uid().get_value() == gear_id );
+    g->place_player_overmap( tower, false );
+    g->load_npcs();
+    prisoner = g->find_npc( person_id );
+    REQUIRE( prisoner );
+    REQUIRE( prisoner->is_active() );
+    map &here = get_map();
+    for( const auto &p : here.points_in_radius( prisoner->pos_bub(), 1 ) ) {
+        if( here.passable( p ) && !get_creature_tracker().creature_at( here.get_abs( p ), true ) ) {
+            get_avatar().setpos( here, p, false );
+            break;
+        }
+    }
+    REQUIRE( rl_dist( get_avatar().pos_abs(), prisoner->pos_abs() ) == 1 );
+    REQUIRE( get_talker_for( *prisoner )->get_topics( false ).back() == "TALK_MI-GO_PRISONER1" );
+#if defined(TILES)
+    software_render_fixture renderer;
+    REQUIRE( renderer.available() );
+    renderer_recovery_test_support::setup_software_ui();
+    semantic_surface_manager manager( "camp-rescue" );
+    semantic_surface_manager_session session( manager );
+    bool rescued = false;
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & frame ) {
+        REQUIRE( frame.kind == "dialogue" );
+        REQUIRE_FALSE( rescued );
+        const auto choice = std::find_if( frame.valid_actions.begin(), frame.valid_actions.end(),
+        []( const semantic_action_descriptor & a ) {
+            return a.enabled && a.id == "dialogue.choose" &&
+                   a.label.find( "Come with me" ) != std::string::npos;
+        } );
+        REQUIRE( choice != frame.valid_actions.end() );
+        INFO( choice->label );
+        REQUIRE( manager.submit_request( { frame.run_id, frame.surface_id, frame.frame_id,
+                                           "rescue", choice->id, choice->stable_id, {} } ) );
+        rescued = true;
+    } );
+    get_avatar().talk_to( get_talker_for( *prisoner ) );
+    REQUIRE( rescued );
+#else
+    talk_function::follow( *prisoner );
+#endif
+    CHECK( prisoner->chatbin.first_topic == "TALK_FRIEND_CAMP_RESIDENT" );
+    CHECK( prisoner->is_following() );
+    CHECK( g->get_follower_list().count( person_id ) == 1 );
+    CHECK( prisoner->get_wielded_item()->uid().get_value() == gear_id );
+}
+} // namespace
+
+TEST_CASE( "a leased mi-go raid can take and release the same resident across real saves",
+           "[.][camp_radio_migo][isolated_process]" )
+{
+    camp_migo_raid( camp_raid_scene::rescue );
+}
+
+TEST_CASE( "returning in time leaves the same mi-go party in local play",
+           "[.][camp_radio_migo_local][isolated_process]" )
+{
+    camp_migo_raid( camp_raid_scene::local );
+}
+
+TEST_CASE( "a tower expedition cannot capture an absent resident",
+           "[.][camp_radio_migo_empty][isolated_process]" )
+{
+    camp_migo_raid( camp_raid_scene::empty );
+}
+
+TEST_CASE( "a mi-go operation lacking its actual bodies cannot take a captive",
+           "[.][camp_radio_migo_missing][isolated_process]" )
+{
+    camp_migo_raid( camp_raid_scene::missing );
 }
 
 TEST_CASE( "migo_signal_location_and_observer_persist_without_actor_knowledge",

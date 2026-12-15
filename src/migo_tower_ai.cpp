@@ -785,6 +785,9 @@ void operation_record::serialize( JsonOut &json ) const
     json.member( "source", source );
     json.member( "members", members );
     json.member( "sweep", sweep );
+    if( camp_response.deadline >= 0 ) {
+        json.member( "camp_response", camp_response );
+    }
     json.member( "overdue_after_active", overdue_after_active );
     json.member( "communicated_losses", communicated_losses );
     json.member( "party_at_departure", party_at_departure );
@@ -800,6 +803,7 @@ void operation_record::deserialize( const JsonObject &json )
     json.read( "source", source );
     json.read( "members", members );
     json.read( "sweep", sweep );
+    json.read( "camp_response", camp_response );
     json.read( "overdue_after_active", overdue_after_active );
     json.read( "communicated_losses", communicated_losses );
     json.read( "party_at_departure", party_at_departure );

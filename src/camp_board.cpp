@@ -7,6 +7,7 @@
 #include "avatar.h"
 #include "basecamp.h"
 #include "calendar.h"
+#include "camp_radio.h"
 #include "cata_utility.h"
 #include "coordinate_conversions.h"
 #include "faction_ui.h"
@@ -161,7 +162,7 @@ bool travelling( const npc &person )
 bool can_dispatch( const basecamp &camp, const npc &worker, bool preselected )
 {
     if( worker.is_dead() || worker.is_hallucination() || worker.has_companion_mission() ||
-        travelling( worker ) ) {
+        travelling( worker ) || camp_radio::on_squad( worker ) ) {
         return false;
     }
     if( !g->get_follower_list().count( worker.getID() ) ) {

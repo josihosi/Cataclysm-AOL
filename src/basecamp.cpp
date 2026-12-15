@@ -4278,6 +4278,9 @@ void basecamp::unload_camp_map()
 
 void basecamp::set_owner( faction_id new_owner )
 {
+    if( owner != new_owner ) {
+        watch_started = -1;
+    }
     // Absolutely no safety checks, factions don't exist until you've encountered
     // them but we sometimes set the owner before that
     owner = new_owner;

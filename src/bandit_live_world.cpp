@@ -12170,6 +12170,9 @@ void hostile_operation_state::serialize( JsonOut &json ) const
     json.member( "shakedown_receiver_is_avatar", shakedown_receiver_is_avatar );
     json.member( "shakedown_contact_by_shout", shakedown_contact_by_shout );
     json.member( "shakedown_waiting_local", shakedown_waiting_local );
+    if( camp_response.deadline >= 0 ) {
+        json.member( "camp_response", camp_response );
+    }
     json.member( "defender_observation_started_minutes", defender_observation_started_minutes );
     std::vector<int> raw_defenders;
     std::vector<int> raw_deaths;
@@ -12273,6 +12276,7 @@ void hostile_operation_state::deserialize( const JsonObject &jo )
     jo.read( "shakedown_receiver_is_avatar", candidate.shakedown_receiver_is_avatar );
     jo.read( "shakedown_contact_by_shout", candidate.shakedown_contact_by_shout );
     jo.read( "shakedown_waiting_local", candidate.shakedown_waiting_local );
+    jo.read( "camp_response", candidate.camp_response );
     jo.read( "defender_observation_started_minutes", candidate.defender_observation_started_minutes );
     std::vector<int> raw_defenders;
     std::vector<int> raw_deaths;

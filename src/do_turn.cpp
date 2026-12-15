@@ -65,6 +65,8 @@
 #include "physical_light.h"
 #include "raid_sweep.h"
 #include "basecamp.h"
+#include "camp_radio.h"
+#include "camp_raid.h"
 #include "bionics.h"
 #include "cached_options.h"
 #include "calendar.h"
@@ -2310,6 +2312,7 @@ bool live_bandit_local_handoff_position_is_motor_addressable(
 namespace
 {
 bool live_bandit_member_can_take_homeward_step( const npc &member );
+bool live_bandit_abstract_member_can_act( const npc &member );
 bool live_bandit_abstract_scout_member_can_travel( const npc &member );
 int live_bandit_scout_destination_index( const bandit_live_world::active_outing_state &outing )
 {
@@ -4940,13 +4943,123 @@ static std::optional<std::vector<tripoint_abs_omt>> live_bandit_shared_route(
     return result.routes.front();
 }
 
+// A stale or incomplete party must not get a fresh attack later just because
+// an actor becomes available again. Leave its recovery to the usual owner.
+bool expire_missing_camp_party( camp_raid::response &alarm )
+{
+    if( !alarm.pending() || to_turn<int>( calendar::turn ) < alarm.deadline ) {
+        return false;
+    }
+    alarm.deadline = 0;
+    if( basecamp *camp = camp_raid::target( alarm.center );
+        camp && camp->watch_started == alarm.watch_started ) {
+        camp_radio::record( *camp, _( "The watch lost sight of the raiders." ) );
+    }
+    return true;
+}
+
+// This is the end of the existing approach, before either the shakedown
+// waits for a loaded map or the cannibals acquire local combat ownership.
+bool live_bandit_camp_contact( bandit_live_world::site_record &site,
+                               const bandit_live_world::simulation_advance_cursor &cursor, bool &changed )
+{
+    using namespace bandit_live_world;
+    hostile_operation_state &op = site.active_hostile_operation;
+    const active_outing_state &outing = op.reservation;
+    const bool cannibals = op.operation_kind == hostile_operation_kind::raid;
+    const hostile_site_profile profile = site.profile == hostile_site_profile::none ?
+                                         profile_for_site_kind( site.site_kind ) : site.profile;
+    if( !op.is_active() || outing.shared_route.empty() ||
+        op.phase != hostile_operation_phase::approaching || op.legacy_unpinned ||
+        op.camp_response.deadline == 0 || outing.camp_id != site.site_id ||
+        ( cannibals ? profile != hostile_site_profile::cannibal_camp :
+          op.operation_kind != hostile_operation_kind::shakedown ||
+          profile != hostile_site_profile::camp_style ) ) {
+        return false;
+    }
+    const auto approach = outing.shared_route.back();
+    basecamp *camp = camp_raid::target( outing.target_omt );
+    if( ( !op.camp_response.pending() && !camp ) || approach.z() != outing.target_omt.z() ||
+        square_dist( approach, outing.target_omt ) > 1 ) {
+        changed |= expire_missing_camp_party( op.camp_response );
+        return false;
+    }
+    std::vector<npc *> party;
+    bool local = overmap_party_travel::omt_intersects_loaded_map( outing.target_omt );
+    for( const character_id id : outing.member_ids ) {
+        if( outing.member_is_resolved( id ) ) {
+            continue;
+        }
+        const auto body = overmap_buffer.find_npc( id );
+        if( body && body->pos_abs_omt() != approach ) {
+            return false; // Another member has yet to finish the approach.
+        }
+        if( !body || body.get() != g->find_npc( id ) ||
+            body->is_hallucination() || body->is_fake() || body->is_player_ally() ||
+            ( !body->is_active() && !live_bandit_abstract_member_can_act( *body ) ) ||
+            !live_bandit_projection_copies_match( *body, {} ) ||
+            std::find( party.begin(), party.end(), body.get() ) != party.end() ) {
+            changed |= expire_missing_camp_party( op.camp_response );
+            return true;
+        }
+        party.push_back( body.get() );
+        local |= body->is_active();
+    }
+    if( party.empty() ) {
+        return false;
+    }
+    const camp_raid::threat kind = cannibals ? camp_raid::threat::cannibals :
+                                   camp_raid::threat::bandits;
+    const int before = op.camp_response.deadline;
+    const camp_raid::action decision = camp_raid::observe( op.camp_response, camp, kind, approach,
+                                       to_turn<int>( calendar::turn ), local );
+    changed |= before != op.camp_response.deadline;
+    if( decision == camp_raid::action::native ) {
+        return false;
+    }
+    if( decision == camp_raid::action::wait ) {
+        return true;
+    }
+    // Commit the authenticated return first. The ordinary return service owns
+    // route repair and physical movement, including when a road has since closed.
+    const auto withdraw = [&]( site_record & next ) {
+        return transition_hostile_operation_phase( next, cursor,
+                hostile_operation_phase::approaching, hostile_operation_phase::returning_home,
+                live_bandit_current_minutes(), "camp watch ended the hostile approach" );
+    };
+    if( commit_live_bandit_local_progress( site,
+                                           withdraw ) != hostile_operation_transition_result::applied ) {
+        return true;
+    }
+    changed = true;
+    hostile_operation_state &returned = site.active_hostile_operation;
+    returned.camp_response.deadline = 0;
+    returned.shakedown_waiting_local = false;
+    const camp_raid::aftermath result = decision == camp_raid::action::resolve ?
+                                        camp_raid::raid( *camp, kind, party ) : camp_raid::aftermath{};
+    if( cannibals ) {
+        returned.sweep_outcome = "incomplete_sweep";
+        site.raid_sources.finish( returned.reservation.target_omt, returned.reservation.generation,
+                                  returned.sweep_source_evidence, returned.sweep_outcome );
+    } else {
+        returned.shakedown_pending_branch = result.stolen_value > 0 ? "robbed" :
+                                            result.fought ? "fight" : "search_unresolved";
+        returned.shakedown_pending_demanded_value = 0;
+        returned.shakedown_pending_surrendered_value = result.stolen_value;
+        returned.shakedown_pending_reachable_value = result.stolen_value;
+        returned.shakedown_pending_basecamp_scene = true;
+    }
+    return true;
+}
+
 bool advance_live_bandit_hostile_approaches()
 {
     bandit_live_world::world_state &state = overmap_buffer.global_state.bandit_live_world;
     const int current_minutes = live_bandit_current_minutes();
     bool changed = false;
     for( bandit_live_world::site_record &site : state.sites ) {
-        if( !live_bandit_site_party_active( site ) ) {
+        if( !live_bandit_site_party_active( site ) &&
+            !site.active_hostile_operation.camp_response.pending() ) {
             continue;
         }
         changed |= live_bandit_reconcile_hostile_approach_deaths( site, current_minutes );
@@ -4980,6 +5093,11 @@ bool advance_live_bandit_hostile_approaches()
         }
         const tripoint_abs_omt approach = travelling_to_rally ? operation.rally_omt :
                                          reservation.shared_route.back();
+        if( operation.camp_response.pending() ) {
+            // A reload outside the party's activation radius need not have
+            // loaded the existing overmap holding these NPCs yet.
+            overmap_buffer.get_existing_om_global( approach );
+        }
 
         const std::optional<bandit_live_world::simulation_advance_cursor> cursor =
             bandit_live_world::current_external_simulation_cursor( site );
@@ -5071,7 +5189,11 @@ bool advance_live_bandit_hostile_approaches()
                                                         route.end() - 1 ) ) );
             travel_orders.push_back( { member_npc, route, already_travelling } );
         }
-        if( !valid_party || capable_members == 0 ) {
+        if( !valid_party || capable_members == 0 || !all_at_target ) {
+            changed |= expire_missing_camp_party( operation.camp_response );
+        }
+        if( !valid_party || capable_members == 0 ||
+            ( !live_bandit_site_party_active( site ) && !all_at_target ) ) {
             discard_unavailable_coarse_interval();
             continue;
         }
@@ -5197,11 +5319,21 @@ bool advance_live_bandit_hostile_approaches()
                     return bandit_live_world::record_hostile_operation_approach_progress( next, *cursor,
                             current_minutes );
                 } );
+                // Notice the last paid approach step now. The player can leave
+                // the activation radius before the next five-minute update.
+                const auto arrived = bandit_live_world::current_external_simulation_cursor( site );
+                if( arrived && live_bandit_camp_contact( site, *arrived, changed ) ) {
+                    discard_unavailable_coarse_interval();
+                }
             }
             continue;
         }
         if( travelling_to_rally ) {
             continue; // The rally service owns the transition after both bodies arrive.
+        }
+        if( live_bandit_camp_contact( site, *cursor, changed ) ) {
+            discard_unavailable_coarse_interval();
+            continue;
         }
         if( operation.operation_kind == bandit_live_world::hostile_operation_kind::shakedown ) {
             // Reaching an overmap destination is not a locally simulated
@@ -7798,6 +7930,9 @@ bool live_bandit_establish_shakedown_communication( bandit_live_world::site_reco
         }
     }
     auto &contact = candidate.active_hostile_operation;
+    if( contact.camp_response.pending() ) {
+        contact.camp_response.deadline = 0;
+    }
     contact.shakedown_contact_established = true;
     contact.shakedown_receiver_id = receiver->getID();
     contact.shakedown_receiver_is_avatar = receiver->is_avatar();
@@ -19840,13 +19975,19 @@ bool live_bandit_member_can_take_homeward_step( const npc &member )
            !member.has_effect( effect_narcosis );
 }
 
-bool live_bandit_abstract_scout_member_can_travel( const npc &member )
+bool live_bandit_abstract_member_can_act( const npc &member )
 {
     return !member.is_dead() && !member.pending_home_death &&
            !member.in_sleep_state() && !member.duty_incapacitated() &&
            member.get_attitude() != NPCATT_FLEE && member.get_attitude() != NPCATT_FLEE_TEMP &&
-           !member.has_effect( effect_npc_run_away ) && !member.has_effect( effect_npc_flee_player ) &&
-           !member.faction_alarm_requires_response();
+           !member.has_effect( effect_npc_run_away ) && !member.has_effect( effect_npc_flee_player );
+}
+
+bool live_bandit_abstract_scout_member_can_travel( const npc &member )
+{
+    // An alarm interrupts travel. It doesn't disqualify an able raider
+    // who is already at the camp where the alarm was raised.
+    return live_bandit_abstract_member_can_act( member ) && !member.faction_alarm_requires_response();
 }
 
 int live_bandit_scout_cadence_moves( const npc &member, const int elapsed_minutes )
@@ -24780,6 +24921,7 @@ void overmap_npc_move()
     }
     auto travel_candidates = overmap_buffer.get_npcs_near_omt( u.pos_abs_omt(), 40 );
     radio_meeting::append_travel_candidates( u, travel_candidates );
+    camp_radio::service_squads( travel_candidates );
     // Geographic eligibility belongs to the party, not to individual partners.
     // Append its exact surviving bodies before applying the ordinary native
     // preflight below. There is no separate unbounded retained-party bypass.
@@ -24814,7 +24956,7 @@ void overmap_npc_move()
         if( !npc_to_add->is_dead() ) {
             radio_meeting::service_traveler( *npc_to_add );
         }
-        if( ( radio_meeting::has_camp_order( *npc_to_add ) ||
+        if( ( camp_radio::on_squad( *npc_to_add ) || radio_meeting::has_camp_order( *npc_to_add ) ||
               radio_meeting::has_traveler_order( *npc_to_add ) ) &&
             ( npc_to_add->is_active() || !live_bandit_abstract_scout_member_can_travel( *npc_to_add ) ) ) {
             continue;

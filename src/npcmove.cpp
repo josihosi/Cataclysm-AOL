@@ -38,6 +38,7 @@
 #include "bandit_live_world.h"
 #include "bandit_live_world_probe.h"
 #include "basecamp.h"
+#include "camp_radio.h"
 #include "behavior.h"
 #include "bionics.h"
 #include "body_part_set.h"
@@ -4247,6 +4248,11 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             action = npc_player_activity;
         }
     }
+    // A dispatched resident keeps their post, but must not take a job or
+    // replace the radio route with a walk back to the bulletin board.
+    if( action == npc_undecided && camp_radio::on_squad( *this ) ) {
+        action = is_travelling() ? npc_goto_destination : npc_pause;
+    }
     if( action == npc_undecided ) {
         // an interrupted activity can cause this situation. stops allied NPCs
         // zooming off like random NPCs
@@ -6009,7 +6015,8 @@ npc_action npc::address_needs( float danger )
         return npc_noop;
     }
 
-    if( ( !activity || activity.id() == ACT_PULP ) && !radio_meeting::has_camp_order( *this ) ) {
+    if( ( !activity || activity.id() == ACT_PULP ) && !radio_meeting::has_camp_order( *this ) &&
+        !camp_radio::on_squad( *this ) ) {
         if( can_do_pulp() ) {
             if( !activity ) {
                 assign_activity( pulp_activity_actor( *pulp_location ) );
@@ -9134,7 +9141,7 @@ bool npc::has_omt_destination() const
 
 void npc::reach_omt_destination()
 {
-    if( radio_meeting::handle_traveler_arrival( *this ) ||
+    if( camp_radio::arrive( *this ) || radio_meeting::handle_traveler_arrival( *this ) ||
         radio_meeting::handle_camp_arrival( *this ) ) {
         return;
     }
@@ -9203,7 +9210,8 @@ void npc::reach_omt_destination()
 
 void npc::set_omt_destination()
 {
-    if( radio_meeting::has_traveler_order( *this ) || radio_meeting::has_camp_order( *this ) ) {
+    if( camp_radio::on_squad( *this ) || radio_meeting::has_traveler_order( *this ) ||
+        radio_meeting::has_camp_order( *this ) ) {
         return;
     }
     /* TODO: Make NPCs' movement more intelligent.
@@ -11037,7 +11045,8 @@ bool npc::has_active_operation_duty() const
     if( is_dead() ) {
         return false;
     }
-    if( radio_meeting::has_camp_order( *this ) || radio_meeting::has_traveler_order( *this ) ) {
+    if( camp_radio::on_squad( *this ) || radio_meeting::has_camp_order( *this ) ||
+        radio_meeting::has_traveler_order( *this ) ) {
         return true;
     }
     const auto *site = bandit_live_world::active_operation_duty_site_for(

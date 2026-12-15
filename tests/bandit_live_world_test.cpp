@@ -66,6 +66,14 @@
 #include "activity_item_handling.h"
 #include "recipe.h"
 #include "basecamp.h"
+#include "camp_board.h"
+#include "camp_radio.h"
+#include "clzones.h"
+#include "item_group.h"
+#include "player_activity.h"
+#if defined(TILES)
+#include "sdl_renderer_recovery.h"
+#endif
 #include "do_turn.h"
 #include "faction.h"
 #include "faction_camp.h"
@@ -121,6 +129,19 @@
 #include "weather_type.h"
 #include "weakpoint.h"
 #include "worldfactory.h"
+
+#if defined(TILES)
+static const activity_id ACT_TRAVELLING( "ACT_TRAVELLING" );
+#endif
+static const efftype_id effect_narcosis( "narcosis" );
+static const efftype_id effect_sleep( "sleep" );
+static const faction_id faction_no_faction( "no_faction" );
+static const item_group_id Item_spawn_data_charged_two_way_radio( "charged_two_way_radio" );
+static const itype_id itype_debug_backpack( "debug_backpack" );
+static const itype_id itype_hammer( "hammer" );
+static const itype_id itype_pockknife( "pockknife" );
+static const ter_str_id ter_t_floor( "t_floor" );
+static const zone_type_id zone_type_CAMP_STORAGE( "CAMP_STORAGE" );
 
 // Harness fixtures use the process-local CRT environment on both hosts.
 static int set_test_env( const char *name, const char *value, int overwrite )
@@ -58980,6 +59001,402 @@ TEST_CASE( "third party interruption preserves camp intent and real attacks rele
     CHECK( ( scene.site().last_shakedown_outcome.empty() ||
              scene.site().last_shakedown_outcome == "fight_unresolved" ) );
 }
+
+namespace
+{
+struct camp_watch_scene : r066_visit_scene {
+    character_id resident;
+
+    explicit camp_watch_scene( bool cannibals = false ) : r066_visit_scene( true, cannibals ) {
+        npc &watch = camp_receiver();
+        resident = watch.getID();
+        get_avatar().camps.insert( target );
+        camp().set_owner( faction_your_followers );
+        camp().define_camp( target, "faction_base_bare_bones_NPC_camp_0", false );
+        camp().set_name( "Orchard" );
+        watch.set_mission( NPC_MISSION_CAMP_RESIDENT );
+        g->add_npc_follower( watch.getID() );
+        camp().add_assignee( watch.getID() );
+        owned_member_ids.push_back( watch.getID() );
+        int x = 12;
+        for( npc *actor : {
+                 collector, escort, &watch
+             } ) {
+            g->remove_npc( actor->getID() );
+            actor->spawn_at_precise( project_to<coords::ms>( target ) + point( x++, 12 ) );
+            REQUIRE_FALSE( actor->is_active() );
+        }
+        REQUIRE( camp_board::can_dispatch( camp(), watch ) );
+        bandit_live_world::active_outing_state &outing = site().active_hostile_operation.reservation;
+        outing.shared_route = { site().anchor, target };
+        REQUIRE( outing.target_omt == target );
+        zone_manager::get_manager().clear();
+    }
+
+    ~camp_watch_scene() {
+        get_avatar().camps.erase( target );
+        g->remove_npc_follower( resident );
+        zone_manager::get_manager().clear();
+    }
+
+    basecamp &camp() {
+        return *camp_board::at_center( target );
+    }
+
+    void advance( time_duration duration ) {
+        calendar::turn += duration;
+        advance_live_bandit_hostile_approaches_for_test();
+    }
+
+    void reload( bool save_world = false ) {
+        if( save_world ) {
+            const character_id first = collector->getID();
+            const character_id second = escort->getID();
+            const std::string world_name = world_generator->active_world->world_name;
+            REQUIRE( g->save() );
+            REQUIRE( turn_handler::cleanup_at_end() );
+            world_generator->set_active_world( nullptr );
+            REQUIRE( g->load( world_name ) );
+            REQUIRE( camp_board::at_center( target ) );
+            collector = g->find_npc( first );
+            escort = g->find_npc( second );
+            recipient = g->find_npc( resident );
+            REQUIRE( collector );
+            REQUIRE( escort );
+            REQUIRE( recipient );
+            REQUIRE_FALSE( overmap_buffer.global_state.bandit_live_world.sites.empty() );
+            REQUIRE( site().site_id == "r066-visit" );
+            return;
+        }
+        overmap_buffer.global_state.bandit_live_world = round_trip_world(
+                    overmap_buffer.global_state.bandit_live_world );
+        std::ostringstream bytes;
+        JsonOut js( bytes );
+        camp().serialize( js );
+        basecamp copy;
+        copy.deserialize( json_loader::from_string( bytes.str() ).get_object() );
+        overmap_buffer.remove_camp( target.xy() );
+        overmap_buffer.add_camp( copy );
+    }
+
+    void station() {
+        avatar &you = get_avatar();
+        you.set_wielded_item( item_group::item_from( Item_spawn_data_charged_two_way_radio,
+                              calendar::turn ) );
+        item_location installed = you.get_wielded_item();
+        REQUIRE( camp_radio::tune( installed, 9 ) );
+        camp().installed_radio = cata::make_value<item>( installed.detach() );
+    }
+};
+} // namespace
+
+TEST_CASE( "an away raid waits on the real party then resolves once across reload",
+           "[camp_radio][camp_raid][bandit_live_world]" )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    const bool cannibals = GENERATE( false, true );
+    camp_watch_scene scene( cannibals );
+    npc &watch = *scene.recipient;
+    const int hp = watch.get_part_hp_cur( body_part_torso );
+    const int enemy_hp = scene.collector->get_part_hp_cur( body_part_torso );
+    const auto phase = [&]() {
+        return scene.site().active_hostile_operation.phase;
+    };
+    const auto deadline = [&]() {
+        return scene.site().active_hostile_operation.camp_response.deadline;
+    };
+    CAPTURE( cannibals, scene.target );
+    for( npc *actor : {
+             scene.collector, scene.escort
+         } ) {
+        REQUIRE_FALSE( actor->in_sleep_state() );
+        REQUIRE_FALSE( actor->duty_incapacitated() );
+    }
+    scene.advance( 5_minutes );
+    REQUIRE( deadline() == to_turn<int>( calendar::turn + 15_minutes ) );
+    REQUIRE( scene.camp().watch_log.size() == 1 );
+    CHECK( scene.camp().watch_log.front().find( "Orchard" ) != std::string::npos );
+    const int until = deadline();
+    scene.reload();
+    scene.advance( 14_minutes );
+    CHECK( deadline() == until );
+    CHECK( scene.camp().watch_log.size() == 1 );
+    CHECK( watch.get_part_hp_cur( body_part_torso ) == hp );
+    REQUIRE( phase() == bandit_live_world::hostile_operation_phase::approaching );
+    SECTION( "the residents fight and the same party withdraws" ) {
+        scene.advance( 1_minutes );
+        REQUIRE( phase() == bandit_live_world::hostile_operation_phase::returning_home );
+        const int remaining = watch.get_part_hp_cur( body_part_torso );
+        CHECK( remaining < hp );
+        CHECK( remaining > 0 );
+        REQUIRE( scene.camp().watch_log.size() == 2 );
+        CHECK( scene.camp().watch_log.front().find( watch.get_name() ) != std::string::npos );
+        scene.reload();
+        scene.advance( 1_hours );
+        CHECK( watch.get_part_hp_cur( body_part_torso ) == remaining );
+        CHECK( scene.camp().watch_log.size() == 2 );
+        CHECK( deadline() == 0 );
+    }
+    SECTION( "a guard holds the line" ) {
+        watch.set_mission( NPC_MISSION_GUARD );
+        scene.advance( 1_minutes );
+        CHECK( watch.get_part_hp_cur( body_part_torso ) == hp );
+        CHECK( scene.collector->get_part_hp_cur( body_part_torso ) < enemy_hp );
+        CHECK( scene.camp().watch_log.size() == 2 );
+    }
+    SECTION( "an empty camp invents no victims" ) {
+        scene.camp().remove_assignee( watch.getID() );
+        scene.advance( 1_minutes );
+        CHECK( phase() == bandit_live_world::hostile_operation_phase::returning_home );
+        CHECK( watch.get_part_hp_cur( body_part_torso ) == hp );
+        REQUIRE( scene.camp().watch_log.size() == 2 );
+        CHECK( scene.camp().watch_log.front().find( watch.get_name() ) == std::string::npos );
+    }
+    SECTION( "an incapacitated attacker cannot spend an expired response window later" ) {
+        scene.collector->add_effect( effect_narcosis, 1_hours );
+        REQUIRE( scene.collector->duty_incapacitated() );
+        scene.advance( 1_minutes );
+        CHECK( deadline() == 0 );
+        CHECK( watch.get_part_hp_cur( body_part_torso ) == hp );
+        REQUIRE( scene.camp().watch_log.size() == 2 );
+        CHECK( scene.camp().watch_log.front().find( "lost sight" ) != std::string::npos );
+        scene.collector->remove_effect( effect_narcosis );
+        scene.collector->remove_effect( effect_sleep );
+        scene.advance( 1_hours );
+        CHECK( watch.get_part_hp_cur( body_part_torso ) == hp );
+        CHECK( scene.camp().watch_log.size() == 2 );
+    }
+    SECTION( "ownership changed even though the same coordinates are in use again" ) {
+        scene.camp().set_owner( faction_no_faction );
+        scene.camp().set_owner( faction_your_followers );
+        scene.advance( 1_minutes );
+        CHECK( phase() == bandit_live_world::hostile_operation_phase::returning_home );
+        CHECK( watch.get_part_hp_cur( body_part_torso ) == hp );
+        CHECK( scene.camp().watch_log.size() == 1 );
+    }
+    SECTION( "return before the deadline transfers to local contact" ) {
+        g->place_player_overmap( scene.target, false );
+        get_avatar().setpos( project_to<coords::ms>( scene.target ) + point( 11, 12 ), false );
+        g->load_npcs();
+        REQUIRE( scene.collector->is_active() );
+        scene.rebuild();
+        scene.advance( 1_turns );
+        CHECK( phase() == bandit_live_world::hostile_operation_phase::committed_contact );
+        CHECK( scene.site().active_hostile_operation.reservation.owner ==
+               bandit_live_world::simulation_owner::local );
+        scene.advance( 5_minutes );
+        CHECK( watch.get_part_hp_cur( body_part_torso ) == hp );
+        CHECK( scene.camp().watch_log.size() == 1 );
+    }
+}
+
+TEST_CASE( "the overmap turn notices an arrived party and settles even outside its active radius",
+           "[.][camp_radio_approach][isolated_process]" )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    camp_watch_scene scene;
+    const character_id watch = scene.recipient->getID();
+    const int hp = scene.recipient->get_part_hp_cur( body_part_torso );
+    const tripoint_abs_omt &target = scene.target;
+    const tripoint_abs_omt start = target + point::south;
+    for( npc *actor : {
+             scene.collector, scene.escort
+         } ) {
+        actor->travel_overmap( start );
+        REQUIRE( actor->pos_abs_omt() == start );
+    }
+    const auto advance = []() {
+        calendar::turn += time_between_npc_OM_moves;
+        process_overmap_npc_move_for_test();
+    };
+    const auto operation = [&]() -> const bandit_live_world::hostile_operation_state & {
+        return scene.site().active_hostile_operation;
+    };
+    advance();
+    CHECK_FALSE( operation().camp_response.pending() );
+    CHECK( scene.camp().watch_log.empty() );
+    for( int i = 0; i < 5 && !operation().camp_response.pending(); ++i ) {
+        advance();
+    }
+    CHECK( scene.collector->pos_abs_omt() == target );
+    CHECK( scene.escort->pos_abs_omt() == target );
+    REQUIRE( operation().camp_response.pending() );
+    REQUIRE( scene.camp().watch_log.size() == 1 );
+    const tripoint_abs_omt far = target - point( 54, 0 );
+    g->place_player_overmap( far, false );
+    get_avatar().setpos( project_to<coords::ms>( far ) + point( 12, 12 ), false );
+    advance();
+    REQUIRE_FALSE( operation().reservation.activation.active );
+    advance();
+    REQUIRE( g->find_npc( watch ) );
+    CHECK( g->find_npc( watch )->get_part_hp_cur( body_part_torso ) == hp );
+    advance();
+    CHECK( operation().phase == bandit_live_world::hostile_operation_phase::returning_home );
+    const int remaining = g->find_npc( watch )->get_part_hp_cur( body_part_torso );
+    CHECK( remaining < hp );
+    advance();
+    CHECK( g->find_npc( watch )->get_part_hp_cur( body_part_torso ) == remaining );
+    CHECK( scene.camp().watch_log.size() == 2 );
+}
+
+static void check_camp_robbery( bool save_world )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    camp_watch_scene scene;
+    REQUIRE( scene.collector->wear_item( item( itype_debug_backpack ) ) );
+    const tripoint_omt_ms shelf( 12, 12, 0 );
+    const tripoint_abs_ms pos = project_to<coords::ms>( scene.target ) + point( 12, 12 );
+    zone_manager::get_manager().add( "Storage", zone_type_CAMP_STORAGE, scene.camp().get_owner(),
+                                     false, true, pos, pos, nullptr, false );
+    std::int64_t uid = 0;
+    int value = 0;
+    {
+        // Generate the disposable camp floor before the raid. The watch and
+        // the checks below must work with that existing storage after reload.
+        tinymap floor;
+        floor.load( scene.target, false );
+        floor.ter_set( shelf, ter_t_floor );
+        floor.furn_set( shelf, furn_str_id::NULL_ID().id() );
+        floor.i_clear( shelf );
+        item &protected_item = floor.add_item_or_charges( shelf, item( itype_hammer ) );
+        protected_item.mission_id = 1;
+        item &stock = floor.add_item_or_charges( shelf, item( itype_pockknife ) );
+        stock.set_owner( get_avatar() );
+        REQUIRE( floor.i_at( shelf ).size() == 2 );
+        uid = stock.uid().get_value();
+        value = stock.price( true );
+    }
+    REQUIRE( value > 0 );
+    const auto stolen = [&]() {
+        return scene.collector->has_item_with( [&]( const item & it ) {
+            return it.uid().get_value() == uid;
+        } );
+    };
+    const auto check_shelf = [&]() {
+        const auto part = project_remain<coords::sm>( pos );
+        const submap *sm = MAPBUFFER.lookup_submap_existing( part.quotient_tripoint );
+        REQUIRE( sm );
+        const auto &stock = sm->get_items( part.remainder );
+        REQUIRE( stock.size() == 1 );
+        CHECK( stock.begin()->mission_id == 1 );
+        CHECK_FALSE( scene.escort->has_item_with( [&]( const item & it ) {
+            return it.uid().get_value() == uid;
+        } ) );
+    };
+    scene.advance( 5_minutes );
+    CHECK_FALSE( stolen() );
+    scene.reload( save_world );
+    REQUIRE( scene.site().active_hostile_operation.camp_response.pending() );
+    scene.advance( 15_minutes );
+    const bandit_live_world::hostile_operation_state &op = scene.site().active_hostile_operation;
+    REQUIRE( op.shakedown_pending_branch == "robbed" );
+    CHECK( op.shakedown_pending_surrendered_value == value );
+    CHECK( stolen() );
+    check_shelf();
+    scene.reload( save_world );
+    scene.advance( 30_minutes );
+    CHECK( stolen() );
+    check_shelf();
+    CHECK( scene.camp().watch_log.size() == 2 );
+}
+
+TEST_CASE( "an away shakedown moves one owned package from real storage to one collector",
+           "[camp_radio][camp_raid][bandit_live_world]" )
+{
+    check_camp_robbery( false );
+}
+
+TEST_CASE( "save the world on both sides of a robbery and conserve the package",
+           "[.][camp_radio_robbery][isolated_process]" )
+{
+    check_camp_robbery( true );
+}
+
+#if defined(TILES)
+TEST_CASE( "a camp call interrupts native wait and travel once only on a listening receiver",
+           "[.][camp_radio_warning_ui][isolated_process]" )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    const std::string listen = GENERATE( "wait", "travel", "off", "wrong", "empty", "no receiver",
+                                         "out of range", "no station" );
+    CAPTURE( listen );
+    camp_watch_scene scene;
+    avatar &you = get_avatar();
+    if( listen != "no station" ) {
+        scene.station();
+    }
+    if( listen != "no receiver" ) {
+        you.set_wielded_item( item_group::item_from( Item_spawn_data_charged_two_way_radio,
+                              calendar::turn ) );
+        item_location receiver = you.get_wielded_item();
+        REQUIRE( camp_radio::tune( receiver, listen == "wrong" ? 5 : 9 ) );
+        if( listen == "off" ) {
+            REQUIRE( camp_radio::tune( receiver, 0 ) );
+        } else if( listen == "empty" ) {
+            receiver->magazine_current()->ammo_unset();
+        }
+    }
+    if( listen == "out of range" ) {
+        you.setpos( project_to<coords::ms>( scene.target - point( 41, 0 ) ), false );
+    }
+    const bool audible = listen == "wait" || listen == "travel";
+    REQUIRE( camp_radio::audible( scene.camp() ) == audible );
+    software_render_fixture renderer;
+    REQUIRE( renderer.available() );
+    renderer_recovery_test_support::setup_software_ui();
+    semantic_surface_manager manager( "camp-warning" );
+    semantic_surface_manager_session session( manager );
+    restore_on_out_of_scope<bool> mode( test_mode );
+    test_mode = false;
+    int interrupts = 0;
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & f ) {
+        REQUIRE( f.kind == "prompt" );
+        REQUIRE( ++interrupts == 1 );
+        REQUIRE( f.payload.at( "text" ).find( "Orchard" ) != std::string::npos );
+        const auto stop = std::find_if( f.valid_actions.begin(), f.valid_actions.end(),
+        []( const semantic_action_descriptor & a ) {
+            return a.enabled && a.id == "prompt.choose" && a.label == "YES";
+        } );
+        REQUIRE( stop != f.valid_actions.end() );
+        REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id, "camp-stop",
+                                           "prompt.choose", stop->stable_id, {} } ) );
+    } );
+    if( listen == "travel" ) {
+        you.omt_path = { scene.target };
+        you.set_destination( { you.pos_bub() + point::east },
+                             player_activity( ACT_TRAVELLING ) );
+        REQUIRE( you.has_distant_destination() );
+    } else {
+        you.assign_activity( wait_activity_actor( 1_hours ) );
+        REQUIRE_FALSE( you.activity.is_null() );
+    }
+    Messages::clear_messages();
+    scene.advance( 5_minutes );
+    scene.advance( 5_minutes );
+    scene.reload();
+    scene.advance( 5_minutes );
+    const auto heard = Messages::recent_messages( 100 );
+    if( audible ) {
+        for( const auto &entry : heard ) {
+            if( entry.second.find( "channel 09" ) != std::string::npos ) {
+                CAPTURE( entry.second );
+                CHECK( entry.second.find( "We need help before" ) != std::string::npos );
+            }
+        }
+    }
+    CHECK( std::count_if( heard.begin(), heard.end(), []( const auto & entry ) {
+        return entry.second.find( "channel 09" ) != std::string::npos &&
+               entry.second.find( "Orchard" ) != std::string::npos;
+    } ) == ( audible ? 1 : 0 ) );
+    CHECK( interrupts == ( audible ? 1 : 0 ) );
+    CHECK_FALSE( you.has_destination() );
+    CHECK( you.activity.is_null() == audible );
+    CHECK( scene.camp().watch_log.size() == 1 );
+    manager.set_descriptor_observer( {} );
+    you.cancel_activity();
+    you.abort_automove();
+}
+#endif
 
 TEST_CASE( "overmap visit waits across serialization until actual local admission once",
            "[bandit_live_world][encounter_066][waiting_066]" )

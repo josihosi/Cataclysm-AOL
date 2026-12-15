@@ -145,9 +145,7 @@ unsigned int site_channel_index( const std::string &site_id, time_point now )
 
 bool has_powered_radio( const npc &who )
 {
-    return who.has_item_with( []( const item & it ) {
-        return it.typeId() == itype_two_way_radio && !it.is_broken() && it.ammo_remaining() > 0;
-    } );
+    return who.has_item_with( radio_contacts::powered );
 }
 
 std::optional<int> saved_integer( const npc &who, const std::string &key, int minimum, int maximum )
@@ -194,11 +192,17 @@ bool can_answer( const npc &who )
     return !who.is_dead_state() && !who.in_sleep_state() && !who.is_mute();
 }
 
-bool in_range( const tripoint_abs_omt &center, const tripoint_abs_omt &position )
+} // namespace
+
+bool radio_contacts::powered( const item &it )
+{
+    return it.typeId() == itype_two_way_radio && !it.is_broken() && it.ammo_remaining() > 0;
+}
+
+bool radio_contacts::in_range( const tripoint_abs_omt &center, const tripoint_abs_omt &position )
 {
     return square_dist( center.xy(), position.xy() ) <= radio_range_omt;
 }
-} // namespace
 
 bool radio_contacts::is_lone_traveler( const npc &who )
 {

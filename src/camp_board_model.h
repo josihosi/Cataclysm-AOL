@@ -22,7 +22,7 @@ namespace camp_board
 
 constexpr int tab_count = static_cast<int>( tab::count );
 enum class command {
-    mission, person, duty, zone, coverage, review, inventory, rename, facility, progress
+    mission, person, duty, zone, coverage, review, inventory, rename, install_radio, facility, progress
 };
 
 struct member {

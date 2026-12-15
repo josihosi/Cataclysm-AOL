@@ -904,7 +904,10 @@ void overmap::unserialize( const JsonObject &jsobj )
             for( JsonObject camp_json : camps_json ) {
                 basecamp new_camp;
                 new_camp.deserialize( camp_json );
-                add_camp( new_camp.camp_omt_pos().xy(), new_camp );
+                // Item copies mint new UIDs. Keep the installed set and battery
+                // identified by this save when handing the camp to its overmap.
+                const point_abs_omt pos = new_camp.camp_omt_pos().xy();
+                add_camp( pos, std::move( new_camp ) );
             }
         } else if( name == "overmap_special_placements" ) {
             JsonArray special_placements_json = om_member;

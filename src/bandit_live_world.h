@@ -3,6 +3,7 @@
 #include "raid_sweep.h"
 #include "bandit_dry_run.h"
 #include "bandit_pursuit_handoff.h"
+#include "camp_raid.h"
 #include "overmap_party_travel.h"
 
 #include <array>
@@ -1161,6 +1162,7 @@ struct hostile_operation_state {
     hostile_operation_kind operation_kind = hostile_operation_kind::none;
     hostile_operation_phase phase = hostile_operation_phase::assembling;
     active_outing_state reservation;
+    camp_raid::response camp_response;
     // -1 retains legacy/unrelated policy; a freshly authorized response pins
     // its explicit preferred or fallback decision through assembly/reload.
     int response_home_reserve = -1;

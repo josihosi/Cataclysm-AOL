@@ -4660,7 +4660,12 @@ shared_ptr_fast<npc> overmap::find_npc_by_unique_id( const std::string &id ) con
 
 void overmap::add_camp( const point_abs_omt &p, const basecamp &camp )
 {
-    auto it = camps.emplace( p, camp );
+    add_camp( p, basecamp( camp ) );
+}
+
+void overmap::add_camp( const point_abs_omt &p, basecamp &&camp )
+{
+    auto it = camps.try_emplace( p, std::move( camp ) );
     if( !it.second ) {
         debugmsg( "Tried to add a basecamp %s at %s when basecamp %s is already present", camp.camp_name(),
                   p.to_string(), it.first->second.camp_name() );

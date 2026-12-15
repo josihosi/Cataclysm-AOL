@@ -5095,6 +5095,18 @@ void basecamp::serialize( JsonOut &json ) const
         json.member( "dumping_spot", dumping_spot );
         json.member( "liquid_dumping_spots", liquid_dumping_spots );
         json.member( "camp_requests", camp_requests );
+        if( installed_radio ) {
+            json.member( "installed_radio", *installed_radio );
+        }
+        if( radio_squad ) {
+            json.member( "radio_squad", *radio_squad );
+        }
+        if( !watch_log.empty() ) {
+            json.member( "watch_log", watch_log );
+        }
+        if( watch_started >= 0 ) {
+            json.member( "watch_started", watch_started );
+        }
         json.member( "locker_policy", locker_policy );
         json.member( "patrol_shift_exclusion_start", patrol_shift_exclusion_start );
         json.member( "patrol_shift_excluded_workers", patrol_shift_excluded_workers );
@@ -5194,6 +5206,14 @@ void basecamp::deserialize( const JsonObject &data )
     data.read( "dumping_spot", dumping_spot );
     data.read( "liquid_dumping_spots", liquid_dumping_spots );
     data.read( "camp_requests", camp_requests );
+    installed_radio.reset();
+    radio_squad.reset();
+    watch_log.clear();
+    watch_started = -1;
+    data.read( "watch_started", watch_started );
+    data.read( "installed_radio", installed_radio );
+    data.read( "radio_squad", radio_squad );
+    data.read( "watch_log", watch_log );
     data.read( "locker_policy", locker_policy );
     patrol_shift_exclusion_start = calendar::before_time_starts;
     patrol_shift_excluded_workers.clear();

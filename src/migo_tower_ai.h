@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "camp_raid.h"
 #include "coordinates.h"
 #include "damage.h"
 #include "raid_sweep.h"
@@ -202,6 +203,7 @@ struct operation_record {
     signal_record source;
     std::vector<operation_member> members;
     raid_sweep::progress sweep;
+    camp_raid::response camp_response;
     std::int64_t overdue_after_active = 0;
     std::vector<std::string> communicated_losses;
     std::vector<combat_profile> party_at_departure;

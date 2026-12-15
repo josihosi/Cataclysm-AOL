@@ -573,7 +573,8 @@ std::optional<camp_routes> plan_camp_routes( const camp_members &actors,
             routes.emplace_back();
             continue;
         }
-        const int sight = scout_observation::overmap_sight_points( *who );
+        const int sight = policy == route_policy::proposal ? traveler_sight_points( *who, policy ) :
+                          scout_observation::overmap_sight_points( *who );
         auto route = safe_radio_route( *who, origin, destination, sight, &danger, policy );
         if( route.empty() ) {
             return std::nullopt;
@@ -2472,6 +2473,44 @@ std::string radio_meeting::settle_handoff( avatar &player, npc &speaker, bool gi
     speaker.op_of_u.trust -= 2;
     speaker.op_of_u.anger += 1;
     return _( "I came all this way for nothing?" );
+}
+
+bool radio_meeting::route_squad( const std::vector<npc *> &crew,
+                                 const tripoint_abs_omt &destination, const tripoint_abs_omt &home, bool depart )
+{
+    const auto policy = depart ? route_policy::outbound_camp : route_policy::proposal;
+    auto routes = plan_camp_routes( crew, destination, std::nullopt, policy );
+    const auto viable = []( const std::optional<camp_routes> &leg ) {
+        return leg && std::all_of( leg->begin(), leg->end(), []( const auto & route ) {
+            return !route.empty() && route.size() <= radio_contacts::radio_range_omt + 1;
+        } );
+    };
+    if( crew.empty() || !viable( routes ) ||
+        !viable( plan_camp_routes( crew, home, destination, policy ) ) ) {
+        return false;
+    }
+    if( depart ) {
+        send_camp_members( crew, destination, std::move( *routes ) );
+        for( npc *who : crew ) {
+            who->path.clear();
+            who->clear_ai_guard_pos();
+            who->clear_committed_goal();
+        }
+    }
+    return true;
+}
+
+void radio_meeting::maintain_squad_route( npc &who, const tripoint_abs_omt &target, bool returning )
+{
+    if( who.pos_abs_omt() == target ) {
+        if( !who.is_guarding() || who.has_omt_destination() ) {
+            hold_camp_member( who );
+        }
+    } else if( returning ) {
+        service_camp_route( who, target );
+    } else {
+        service_outbound_camp_route( who, target );
+    }
 }
 
 bool radio_meeting::has_traveler_order( const npc &who )

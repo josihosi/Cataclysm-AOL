@@ -14,11 +14,14 @@
 #include "type_id.h"
 
 class npc;
+class item;
 
 namespace radio_contacts
 {
 inline constexpr int channel_count = 40;
 inline constexpr int radio_range_omt = 40;
+bool powered( const item &it );
+bool in_range( const tripoint_abs_omt &center, const tripoint_abs_omt &position );
 
 enum class human_role { traveler, bandit, cannibal };
 

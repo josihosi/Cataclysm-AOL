@@ -13,6 +13,7 @@
 #include "basecamp.h"
 #include "calendar.h"
 #include "camp_board.h"
+#include "camp_radio.h"
 #include "cata_scope_helpers.h"
 #include "cata_utility.h"
 #include "clzones.h"
@@ -541,6 +542,8 @@ content read( basecamp &camp )
                            view.kcal, view.food_days );
         view.page( tab::stores ).push_back( stock );
     }
+
+    camp_radio::add_board_rows( view, camp );
 
     // Distinguish names across the whole camp. Two people with the same
     // name may be on different crews, or one may be home while one is out.

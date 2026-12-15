@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -20,6 +21,7 @@
 #include "camp_board.h"
 #include "camp_board_model.h"
 #include "camp_board_view.h"
+#include "camp_radio.h"
 #include "camp_work.h"
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
@@ -33,6 +35,7 @@
 #include "coordinate_conversions.h"
 #include "craft_command.h"
 #include "craft_reservation.h"
+#include "do_turn.h"
 #include "enums.h"
 #include "faction.h"
 #include "faction_camp.h"
@@ -48,6 +51,7 @@
 #include "item_group.h"
 #include "item_location.h"
 #include "item_uid.h"
+#include "itype.h"
 #include "json.h"
 #include "json_loader.h"
 #include "map.h"
@@ -63,6 +67,7 @@
 #include "npc.h"
 #include "npc_inspection.h"
 #include "npctalk.h"
+#include "options_helpers.h"
 #include "output.h"
 #include "overmap.h"
 #include "overmap_ui.h"
@@ -70,6 +75,7 @@
 #include "player_activity.h"
 #include "player_helpers.h"
 #include "pocket_type.h"
+#include "radio_contacts.h"
 #include "recipe.h"
 #include "requirements.h"
 #include "rng.h"
@@ -83,6 +89,7 @@
 #include "veh_type.h"
 #include "vehicle.h"
 #include "vpart_position.h"
+#include "worldfactory.h"
 
 static const activity_id ACT_CAMP_PATROL( "ACT_CAMP_PATROL" );
 static const activity_id ACT_FETCH_REQUIRED( "ACT_FETCH_REQUIRED" );
@@ -153,6 +160,7 @@ static const itype_id itype_test_reserve_pseudo_kiln_charged(
 static const itype_id itype_test_textbook_fabrication( "test_textbook_fabrication" );
 #endif
 static const itype_id itype_tinder( "tinder" );
+static const itype_id itype_two_way_radio( "two_way_radio" );
 static const itype_id itype_water_clean( "water_clean" );
 static const mtype_id mon_feral_human_pipe( "mon_feral_human_pipe" );
 static const recipe_id
@@ -297,6 +305,377 @@ void start( npc &worker, const tripoint_abs_omt &pos, const mission_id &mission,
     worker.companion_mission_time_ret = calendar::turn + remaining;
 }
 } // namespace
+
+static item_location charged_handset()
+{
+    get_avatar().set_wielded_item( item_group::item_from( Item_spawn_data_charged_two_way_radio,
+                                   calendar::turn ) );
+    item_location radio = get_avatar().get_wielded_item();
+    REQUIRE( radio );
+    REQUIRE( radio_contacts::powered( *radio ) );
+    return radio;
+}
+
+TEST_CASE( "a camp installation keeps one actual set through a save", "[camp_board][camp_radio]" )
+{
+    settlement test;
+    avatar &you = get_avatar();
+    const auto other = test.pos + point_rel_omt( 2, 0 );
+    get_map().add_camp( other, "second camp" );
+    basecamp *second = camp_board::at_center( other );
+    REQUIRE( second );
+    second->set_owner( faction_your_followers );
+    second->define_camp( other, "faction_base_bare_bones_NPC_camp_0", false );
+    const std::string untouched = saved( *second );
+    basecamp &home = test.camp();
+    const std::string legacy = saved( home );
+    const camp_board::access entry = test.entry();
+    REQUIRE( entry.resolve() == &home );
+    you.set_wielded_item( item( itype_hammer ) );
+    CHECK_FALSE( camp_radio::install( entry, you.get_wielded_item(), 3 ) );
+    you.set_wielded_item( item( itype_two_way_radio ) );
+    CHECK_FALSE( camp_radio::install( entry, you.get_wielded_item(), 3 ) );
+    CHECK_FALSE( home.installed_radio );
+    item_location radio = charged_handset();
+    const std::int64_t id = radio->uid().get_value();
+    const std::int64_t cell = radio->magazine_current()->uid().get_value();
+    const int charges = radio->ammo_remaining();
+    camp_board::access remote = entry;
+    remote.radio = true;
+    CHECK_FALSE( camp_radio::install( remote, radio, 3 ) );
+    remote = entry;
+    remote.board.reset();
+    CHECK_FALSE( camp_radio::install( remote, radio, 3 ) );
+    remote = entry;
+    remote.center = other;
+    CHECK_FALSE( camp_radio::install( remote, radio, 3 ) );
+    CHECK_FALSE( camp_radio::install( entry, radio, 41 ) );
+    you.setpos( get_map(), test.mid + point( 4, 0 ) );
+    CHECK_FALSE( camp_radio::install( entry, radio, 3 ) );
+    you.setpos( get_map(), test.mid );
+    REQUIRE( camp_radio::install( entry, radio, 3 ) );
+    REQUIRE( home.installed_radio );
+    CHECK_FALSE( you.get_wielded_item() );
+    CHECK( home.installed_radio->uid().get_value() == id );
+    CHECK( home.installed_radio->magazine_current()->uid().get_value() == cell );
+    CHECK_FALSE( camp_radio::audible( home ) );
+    item_location receiver = charged_handset();
+    CHECK_FALSE( camp_radio::install( entry, receiver, 4 ) );
+    CHECK( receiver.held_by( you ) );
+    CHECK( camp_radio::tune( receiver, 3 ) );
+    CHECK( camp_radio::audible( home ) );
+    CHECK_FALSE( camp_radio::audible( *second ) );
+    CHECK( saved( *second ) == untouched );
+    calendar::turn += 1_days;
+    basecamp restored;
+    restored.deserialize( json_loader::from_string( saved( home ) ).get_object() );
+    REQUIRE( restored.installed_radio );
+    CHECK( restored.installed_radio->uid().get_value() == id );
+    CHECK( restored.installed_radio->magazine_current()->uid().get_value() == cell );
+    CHECK( restored.installed_radio->ammo_remaining() == charges );
+    CHECK( camp_radio::channel( *restored.installed_radio ) == 3 );
+    CHECK( camp_radio::audible( restored ) );
+    restored.deserialize( json_loader::from_string( legacy ).get_object() );
+    CHECK_FALSE( restored.installed_radio );
+    CHECK_FALSE( restored.radio_squad );
+    CHECK( restored.watch_log.empty() );
+
+    // Both stations can be in reach. Neither the other channel nor a contact
+    // combining the right station with the wrong speaker authorizes a call.
+    npc &at_home = test.post( point::north );
+    at_home.set_attitude( NPCATT_NULL );
+    const point offset( 4 * SEEX, 0 );
+    npc &away = test.post( offset + point::north );
+    away.set_attitude( NPCATT_NULL );
+    home.remove_assignee( away.getID() );
+    second->add_assignee( away.getID() );
+    you.setpos( get_map(), test.mid + offset );
+    get_map().furn_set( test.mid + offset + point::south, furn_f_bulletin );
+    second->set_bb_pos( get_map().get_abs( test.mid + offset + point::south ) );
+    remote.board = second->get_bb_pos();
+    REQUIRE( remote.resolve() == second );
+    REQUIRE( camp_radio::install( remote, receiver, 4 ) );
+    receiver = charged_handset();
+    REQUIRE( camp_radio::tune( receiver, 3 ) );
+    const auto stations = camp_radio::stations();
+    REQUIRE( stations.size() == 2 );
+    const auto &origin = stations.front().center == test.pos ? stations.front() : stations.back();
+    const auto &outpost = stations.front().center == other ? stations.front() : stations.back();
+    CHECK( origin.resolve() == &at_home );
+    CHECK_FALSE( outpost.resolve() );
+    REQUIRE( camp_radio::tune( receiver, 4 ) );
+    CHECK( outpost.resolve() == &away );
+    CHECK_FALSE( origin.resolve() );
+    auto crossed = outpost;
+    crossed.speaker = at_home.getID();
+    CHECK_FALSE( crossed.resolve() );
+    camp_radio::call wrong( crossed );
+    CHECK( wrong.respond( "send one here" )->find( "lost" ) != std::string::npos );
+    wrong.confirm( true );
+    CHECK_FALSE( home.radio_squad );
+    CHECK_FALSE( second->radio_squad );
+}
+
+TEST_CASE( "radio orders must keep a guard and match the actual assignment at confirmation",
+           "[camp_board][camp_radio]" )
+{
+    settlement test;
+    REQUIRE( camp_radio::install( test.entry(), charged_handset(), 17 ) );
+    item_location receiver = charged_handset();
+    REQUIRE( camp_radio::tune( receiver, 17 ) );
+    basecamp &camp = test.camp();
+    npc &first = test.post( point::north );
+    npc &second = test.post( point::east );
+    npc &busy = test.post( point::north_east );
+    npc &absent = test.post( point::west );
+    for( npc *who : {
+             &first, &second, &busy, &absent
+         } ) {
+        who->set_attitude( NPCATT_NULL );
+    }
+    busy.assign_activity( zone_sort_activity_actor() );
+    start( absent, test.pos, { Camp_Gather_Materials, "", {}, base_camps::base_dir }, 1_hours,
+           1_hours );
+    const auto stations = camp_radio::stations();
+    REQUIRE( stations.size() == 1 );
+    const auto &contact = stations.front();
+    REQUIRE( contact.resolve() );
+    auto other = contact;
+    other.center += point( 3, 0 );
+    CHECK_FALSE( other.resolve() );
+    other = contact;
+    other.frequency = 16;
+    CHECK_FALSE( other.resolve() );
+    other = contact;
+    ++other.installation;
+    CHECK_FALSE( other.resolve() );
+    const tripoint_abs_omt destination = test.pos + point( 2, 0 );
+    const oter_id old = overmap_buffer.ter( destination );
+    const om_vision_level vision = overmap_buffer.seen( destination );
+    on_out_of_scope restore( [&]() {
+        overmap_buffer.ter_set( destination, old );
+        overmap_buffer.set_seen( destination, vision );
+    } );
+    overmap_buffer.ter_set( destination, oter_id( "river_center" ) );
+    overmap_buffer.set_seen( destination, om_vision_level::full );
+    camp_radio::call voice( contact );
+    CHECK( voice.respond( "send two" )->find( "unguarded" ) != std::string::npos );
+    CHECK( voice.respond( "one" )->find( "Where" ) != std::string::npos );
+    CHECK( voice.select( destination ).find( "route" ) != std::string::npos );
+    CHECK( voice.proposal().empty() );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    overmap_buffer.ter_set( destination, oter_id( "field" ) );
+    voice.select( destination );
+    CHECK( voice.proposal().empty() );
+    voice.respond( "one" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    CHECK_FALSE( first.is_travelling() );
+    CHECK_FALSE( second.is_travelling() );
+    CHECK( voice.respond( "squad status" )->find( "No squad" ) != std::string::npos );
+    CHECK( voice.proposal().empty() );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    voice.select( destination );
+    voice.respond( "one" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    voice.respond( "don't send anyone" );
+    CHECK( voice.proposal().empty() );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    voice.select( destination );
+    voice.respond( "one" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    voice.select( tripoint_abs_omt::invalid );
+    CHECK( voice.proposal().empty() );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    voice.select( destination );
+    voice.respond( "one" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    REQUIRE( camp_radio::tune( receiver, 18 ) );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    REQUIRE( camp_radio::tune( receiver, 17 ) );
+    // The safe path preview is only a proposal. A change to the actual
+    // destination must invalidate it before anyone gets a travel order.
+    voice.select( destination );
+    voice.respond( "one" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    overmap_buffer.ter_set( destination, oter_id( "river_center" ) );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    CHECK_FALSE( first.is_travelling() );
+    CHECK_FALSE( second.is_travelling() );
+    overmap_buffer.ter_set( destination, oter_id( "field" ) );
+    voice.select( destination );
+    voice.respond( "one" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    second.assign_activity( zone_sort_activity_actor() );
+    voice.confirm( true );
+    CHECK_FALSE( camp.radio_squad );
+    CHECK_FALSE( first.is_travelling() );
+    CHECK_FALSE( second.is_travelling() );
+    CHECK( busy.has_activity() );
+    CHECK( absent.has_companion_mission() );
+}
+
+TEST_CASE( "the guard remains at camp when a delayed dispatch is recalled",
+           "[camp_board][camp_radio]" )
+{
+    settlement test;
+    REQUIRE( camp_radio::install( test.entry(), charged_handset(), 7 ) );
+    REQUIRE( camp_radio::tune( charged_handset(), 7 ) );
+    npc &guard = test.post( point::north );
+    guard.set_attitude( NPCATT_NULL );
+    guard.set_mission( NPC_MISSION_GUARD );
+    npc &volunteer = test.post( point::east );
+    volunteer.set_attitude( NPCATT_NULL );
+    const tripoint_abs_omt destination = test.pos + point( 2, 0 );
+    const oter_id old = overmap_buffer.ter( destination );
+    on_out_of_scope restore( [&]() {
+        overmap_buffer.ter_set( destination, old );
+    } );
+    overmap_buffer.ter_set( destination, oter_id( "field" ) );
+    get_avatar().setpos( get_map(), test.mid + point( 4 * SEEX, 0 ) );
+    REQUIRE( get_avatar().pos_abs_omt() == destination );
+    const auto stations = camp_radio::stations();
+    REQUIRE( stations.size() == 1 );
+    camp_radio::call voice( stations.front() );
+    CHECK( voice.respond( "send zero to me" )->find( "one number" ) != std::string::npos );
+    CHECK( voice.proposal().empty() );
+    voice.respond( "1" );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    voice.confirm( true );
+    basecamp &camp = test.camp();
+    REQUIRE( camp.radio_squad );
+    CHECK( camp.radio_squad->contains( volunteer.getID() ) );
+    CHECK_FALSE( camp.radio_squad->contains( guard.getID() ) );
+    CHECK( volunteer.is_travelling() );
+    CHECK( guard.is_guarding() );
+    CHECK( volunteer.has_active_operation_duty() );
+    CHECK_FALSE( camp_board::can_dispatch( camp, volunteer ) );
+    const std::string status = *voice.respond( "squad status" );
+    CHECK( status.find( volunteer.get_name() ) != std::string::npos );
+    CHECK( status.find( destination.to_string() ) != std::string::npos );
+    // No motor steps have been paid. Timing out cannot credit an arrival.
+    calendar::turn = camp.radio_squad->deadline;
+    process_overmap_npc_move_for_test();
+    REQUIRE( camp.radio_squad );
+    CHECK( camp.radio_squad->returning );
+    CHECK_FALSE( camp.radio_squad->waiting );
+    CHECK( volunteer.pos_abs_omt() == test.pos );
+    CHECK( voice.greeting().find( "couldn't gather" ) != std::string::npos );
+    calendar::turn += 5_minutes;
+    process_overmap_npc_move_for_test();
+    CHECK_FALSE( camp.radio_squad );
+    CHECK( volunteer.mission == NPC_MISSION_CAMP_RESIDENT );
+    CHECK( guard.is_guarding() );
+    CHECK( camp_board::can_dispatch( camp, volunteer ) );
+}
+
+TEST_CASE( "dispatched residents move on the overmap and resume their posts after the watch",
+           "[.][camp_radio_travel][isolated_process]" )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    settlement test;
+    set_time( std::max( calendar::turn, calendar::start_of_game ) + 1_hours );
+    const tripoint_abs_ms original = get_avatar().pos_abs();
+    REQUIRE( camp_radio::install( test.entry(), charged_handset(), 6 ) );
+    const std::int64_t installed = test.camp().installed_radio->uid().get_value();
+    REQUIRE( camp_radio::tune( charged_handset(), 6 ) );
+    for( const point &delta : {
+             point::north, point::east, point::north_east
+         } ) {
+        npc &person = test.post( delta );
+        person.set_attitude( NPCATT_NULL );
+        person.job.set_task_priority( ACT_MOVE_LOOT, 4 );
+    }
+    const tripoint_abs_omt destination = test.pos + point( 3, 0 );
+    for( int x = 0; x <= 14; ++x ) {
+        overmap_buffer.ter_set( test.pos + point( x, 0 ), oter_id( "field" ) );
+    }
+    overmap_buffer.set_seen( destination, om_vision_level::full );
+    const tripoint_abs_omt away = test.pos + point( 13, 0 );
+    g->place_player_overmap( away, false );
+    get_avatar().setpos( project_to<coords::ms>( away ) + point( 12, 12 ), false );
+    on_out_of_scope restore( [&]() {
+        g->place_player_overmap( test.pos, false );
+        get_avatar().setpos( original, false );
+    } );
+    const auto stations = camp_radio::stations();
+    REQUIRE( stations.size() == 1 );
+    camp_radio::call voice( stations.front() );
+    voice.select( destination );
+    const auto reply = voice.respond( "2" );
+    REQUIRE( reply );
+    INFO( *reply );
+    REQUIRE_FALSE( voice.proposal().empty() );
+    const std::string departing = voice.confirm( true );
+    INFO( departing );
+    REQUIRE( test.camp().radio_squad );
+    const auto party = test.camp().radio_squad->members;
+    REQUIRE( party.size() == 2 );
+    CHECK_FALSE( test.camp().radio_squad->contains( stations.front().speaker ) );
+    for( const character_id id : party ) {
+        const npc &member = *g->find_npc( id );
+        CHECK( member.goal == destination );
+        CHECK( member.pos_abs_omt() == test.pos );
+        CHECK_FALSE( camp_board::can_dispatch( test.camp(), member ) );
+        CHECK( departing.find( member.get_name() ) != std::string::npos );
+    }
+    voice.select( destination + point::east );
+    voice.respond( "1" );
+    voice.confirm( true );
+    REQUIRE( test.camp().radio_squad );
+    CHECK( test.camp().radio_squad->members == party );
+    CHECK( test.camp().radio_squad->destination == destination );
+    const auto advance = []() {
+        calendar::turn += 5_minutes;
+        process_overmap_npc_move_for_test();
+    };
+    advance();
+    const std::string world_name = world_generator->active_world->world_name;
+    REQUIRE( g->save() );
+    REQUIRE( turn_handler::cleanup_at_end() );
+    world_generator->set_active_world( nullptr );
+    REQUIRE( g->load( world_name ) );
+    REQUIRE( camp_board::at_center( test.pos ) );
+    REQUIRE( test.camp().installed_radio );
+    CHECK( test.camp().installed_radio->uid().get_value() == installed );
+    CHECK( camp_radio::audible( test.camp() ) );
+    REQUIRE( test.camp().radio_squad );
+    CHECK( test.camp().radio_squad->members == party );
+    CHECK( test.camp().radio_squad->destination == destination );
+    for( int i = 0; i < 12 && !test.camp().radio_squad->waiting; ++i ) {
+        advance();
+        REQUIRE( test.camp().radio_squad );
+    }
+    REQUIRE( test.camp().radio_squad->waiting );
+    for( const character_id id : party ) {
+        CHECK( g->find_npc( id )->pos_abs_omt() == destination );
+        CHECK( g->find_npc( id )->is_guarding() );
+    }
+    basecamp reload;
+    reload.deserialize( json_loader::from_string( saved( test.camp() ) ).get_object() );
+    REQUIRE( reload.radio_squad );
+    CHECK( reload.radio_squad->members == party );
+    CHECK( reload.radio_squad->deadline == test.camp().radio_squad->deadline );
+    CHECK( reload.radio_squad->waiting );
+    calendar::turn = reload.radio_squad->deadline - 5_minutes;
+    for( int i = 0; i < 12 && test.camp().radio_squad; ++i ) {
+        advance();
+    }
+    REQUIRE_FALSE( test.camp().radio_squad );
+    for( const character_id id : party ) {
+        const npc &member = *g->find_npc( id );
+        CHECK( member.pos_abs_omt() == test.pos );
+        CHECK( member.assigned_camp == test.pos );
+        CHECK( member.mission == NPC_MISSION_CAMP_RESIDENT );
+        CHECK( member.job.get_priority_of_job( ACT_MOVE_LOOT ) == 4 );
+        CHECK( camp_board::can_dispatch( test.camp(), member ) );
+    }
+}
 
 TEST_CASE( "camp_board_keeps_the_seven_sections_and_all_existing_actions", "[camp][camp_board]" )
 {
@@ -4253,6 +4632,287 @@ void choose_camp_action( semantic_surface_manager &manager, const semantic_surfa
                                        std::to_string( ++sequence ), action, choice->stable_id, {} } ) );
 }
 } // namespace
+
+TEST_CASE( "install at the bulletin board then call the same station from the radio dial",
+           "[.][camp_radio_ui][isolated_process]" )
+{
+    const override_option disable_llm( "LLM_INTENT_ENABLE", "false" );
+    // The existing runner fixture replaces every network transport locally.
+    const override_option backend( "LLM_INTENT_BACKEND", "ollama" );
+    const override_option model( "LLM_INTENT_OLLAMA_MODEL", "synthetic" );
+#if defined(_WIN32)
+    const override_option python( "LLM_INTENT_PYTHON", "tests/.build/chat/npc_chat_providers.exe" );
+#else
+    const override_option python( "LLM_INTENT_PYTHON", "tests/npc_chat_providers.py" );
+#endif
+    settlement test;
+    avatar &you = get_avatar();
+    npc &first = test.post( point::east );
+    npc &second = test.post( point::north );
+    first.set_attitude( NPCATT_NULL );
+    second.set_attitude( NPCATT_NULL );
+    first.name = "Robin Brook";
+    second.name = "Harper Hill";
+    basecamp &camp = test.camp();
+    software_render_fixture renderer;
+    REQUIRE( renderer.available() );
+    renderer_recovery_test_support::setup_software_ui();
+    restore_on_out_of_scope<bool> overmap_tiles( use_tiles_overmap );
+    use_tiles_overmap = false;
+    semantic_surface_manager manager( "camp-radio-board" );
+    semantic_surface_manager_session session( manager );
+    restore_on_out_of_scope<bool> mode( test_mode );
+    test_mode = false;
+    int sequence = 0;
+    std::int64_t donated = 0;
+    item_location spare;
+    for( const std::string attempt : {
+             "wrong", "empty", "decline", "cancel", "install"
+         } ) {
+        if( attempt == "wrong" ) {
+            you.set_wielded_item( item( itype_hammer ) );
+        } else if( attempt == "empty" ) {
+            you.set_wielded_item( item( itype_two_way_radio ) );
+        } else if( attempt == "decline" ) {
+            REQUIRE( camp_radio::tune( charged_handset(), 13 ) );
+        } else if( attempt == "cancel" ) {
+            you.worn.wear_item( you, item( itype_backpack ), false, false );
+            spare = you.i_add( item_group::item_from( Item_spawn_data_charged_two_way_radio,
+                               calendar::turn ) );
+            REQUIRE( camp_radio::tune( spare, 27 ) );
+            donated = spare->uid().get_value();
+        }
+        REQUIRE( you.get_wielded_item() );
+        const std::int64_t offered = you.get_wielded_item()->uid().get_value();
+        const bool confirm = attempt == "install";
+        int step = 0;
+        manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & f ) {
+            CAPTURE( step, attempt, f.kind );
+            if( step == 0 ) {
+                choose_camp_action( manager, f, sequence, "camp.tab", "7" );
+            } else if( step < 3 ) {
+                choose_camp_action( manager, f, sequence, step == 1 ? "camp.select" : "camp.confirm",
+                                    "camp_radio" );
+            } else if( step == 3 && f.kind == "menu" ) {
+                if( confirm ) {
+                    choose_camp_action( manager, f, sequence, "menu.choose", "listening on channel 27" );
+                    return;
+                }
+                REQUIRE( attempt == "cancel" );
+                choose_camp_action( manager, f, sequence, "menu.cancel" );
+            } else if( step == 3 ) {
+                REQUIRE( f.kind == "prompt" );
+                CHECK_FALSE( camp.installed_radio );
+                if( attempt == "wrong" || attempt == "empty" ) {
+                    CHECK( f.payload.at( "text" ).find( "charged battery" ) != std::string::npos );
+                    choose_camp_action( manager, f, sequence, "prompt.cancel" );
+                } else {
+                    CHECK( f.payload.at( "text" ).find( "Orchard" ) != std::string::npos );
+                    CHECK( f.payload.at( "text" ).find( confirm ? "channel 27" : "channel 13" ) != std::string::npos );
+                    choose_camp_action( manager, f, sequence, "prompt.choose", confirm ? "YES" : "NO" );
+                }
+            } else {
+                REQUIRE( step == 4 );
+                CHECK( static_cast<bool>( camp.installed_radio ) == confirm );
+                choose_camp_action( manager, f, sequence, "camp.close" );
+            }
+            ++step;
+        } );
+        iexamine::bulletin_board( you, test.mid + point::south );
+        manager.set_descriptor_observer( {} );
+        REQUIRE( step == 5 );
+        REQUIRE( you.get_wielded_item() );
+        CHECK( you.get_wielded_item()->uid().get_value() == offered );
+        if( attempt == "cancel" ) {
+            REQUIRE( spare );
+            CHECK( spare->uid().get_value() == donated );
+        }
+    }
+    REQUIRE( camp.installed_radio );
+    CHECK( camp.installed_radio->uid().get_value() == donated );
+    CHECK_FALSE( spare );
+    item_location receiver = you.get_wielded_item();
+    CHECK( camp_radio::channel( *receiver ) == 13 );
+    const int channel = camp_radio::channel( *camp.installed_radio );
+    REQUIRE( channel > 0 );
+    const tripoint_bub_ms location = test.mid + point( SEEX * 4, 0 );
+    you.setpos( get_map(), location );
+    const tripoint_abs_omt here = you.pos_abs_omt();
+    const tripoint_abs_omt destination = here + point::east;
+    for( int x = 0; x <= 3; ++x ) {
+        overmap_buffer.ter_set( test.pos + point( x, 0 ), oter_id( "field" ) );
+    }
+    overmap_buffer.set_seen( destination, om_vision_level::full );
+    REQUIRE( camp_radio::stations().size() == 1 );
+    int step = 0;
+    int greeting = 0;
+    const auto timeout = std::chrono::steady_clock::now() + std::chrono::seconds( 30 );
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & f ) {
+        CAPTURE( step, f.kind );
+        REQUIRE( std::chrono::steady_clock::now() < timeout );
+        const auto send = [&]( const std::string & action, const std::string &text = "" ) {
+            std::map<std::string, std::string> params;
+            if( !text.empty() ) {
+                params["text"] = text;
+            }
+            REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id,
+                                               std::to_string( ++sequence ), action, std::nullopt, params } ) );
+        };
+        if( f.kind == "menu" ) {
+            choose_camp_action( manager, f, sequence, "menu.choose", "Orchard" );
+            return;
+        }
+        if( f.kind == "radio_chat" ) {
+            if( f.payload.at( "status" ) == "waiting_for_reply" ) {
+                return;
+            }
+            INFO( f.payload.at( "latest_reply" ) );
+            CHECK( f.payload.at( "status" ) == "ready" );
+            if( greeting < 2 ) {
+                if( greeting++ == 0 ) {
+                    CHECK( f.payload.at( "latest_reply" ).find( "squad" ) != std::string::npos );
+                    send( "radio_chat.draft", "Good morning." );
+                } else {
+                    send( "radio_chat.send" );
+                }
+                return;
+            }
+        }
+        REQUIRE( step <= 17 );
+        if( step < 15 ) {
+            CHECK_FALSE( camp.radio_squad );
+        }
+        switch( step++ ) {
+            case 0:
+                REQUIRE( f.kind == "radio_dial" );
+                choose_camp_action( manager, f, sequence, "radio_dial.tune", std::to_string( channel ) );
+                break;
+            case 1:
+                REQUIRE( f.kind == "radio_chat" );
+                CHECK( f.payload.at( "latest_reply" ).find( "ollama heard you." ) != std::string::npos );
+                send( "radio_chat.draft", "Send help here" );
+                break;
+            case 2:
+            case 4:
+            case 6:
+            case 13:
+                send( "radio_chat.send" );
+                break;
+            case 3:
+                CHECK( f.payload.at( "latest_reply" ).find( "How many" ) != std::string::npos );
+                send( "radio_chat.draft", "two" );
+                break;
+            case 5:
+                CHECK( f.payload.at( "latest_reply" ).find( "unguarded" ) != std::string::npos );
+                send( "radio_chat.draft", "1" );
+                break;
+            case 7:
+                CHECK( f.payload.at( "latest_reply" ).find( here.to_string() ) != std::string::npos );
+                send( "radio_chat.review_offer" );
+                break;
+            case 8:
+                choose_camp_action( manager, f, sequence, "prompt.choose", "NO" );
+                break;
+            case 9:
+                CHECK_FALSE( first.is_travelling() );
+                CHECK_FALSE( second.is_travelling() );
+                send( "radio_chat.map" );
+                break;
+            case 10:
+                REQUIRE( f.kind == "overmap" );
+                choose_camp_action( manager, f, sequence, "overmap.move_cursor", "east" );
+                break;
+            case 11:
+                CHECK( f.payload.at( "cursor_position" ) == destination.to_string() );
+                choose_camp_action( manager, f, sequence, "overmap.select", f.payload.at( "selected_stable_id" ) );
+                break;
+            case 12:
+                CHECK( f.payload.at( "latest_reply" ).find( "How many" ) != std::string::npos );
+                send( "radio_chat.draft", "one" );
+                break;
+            case 14:
+                CHECK( f.payload.at( "latest_reply" ).find( destination.to_string() ) != std::string::npos );
+                send( "radio_chat.review_offer" );
+                break;
+            case 15:
+                REQUIRE_FALSE( camp.radio_squad );
+                CHECK( f.payload.at( "text" ).find( "Orchard" ) != std::string::npos );
+                choose_camp_action( manager, f, sequence, "prompt.choose", "YES" );
+                break;
+            case 16:
+                REQUIRE( camp.radio_squad );
+                CHECK( camp.radio_squad->destination == destination );
+                CHECK( first.is_travelling() != second.is_travelling() );
+                send( "radio_chat.close" );
+                break;
+            case 17:
+                REQUIRE( f.kind == "radio_dial" );
+                send( "radio_dial.close" );
+                break;
+        }
+    } );
+    receiver->type->invoke( &you, receiver, location, "RADIO_SCAN_CHANNELS" );
+    manager.set_descriptor_observer( {} );
+    CHECK( step == 18 );
+    CHECK( camp_radio::audible( camp ) );
+    CHECK( camp_board::read( camp ).find( tab::overview, "watch_log" ) );
+    manager.set_descriptor_observer( [&]( const semantic_surface_descriptor & f ) {
+        REQUIRE( f.kind == "radio_dial" );
+        REQUIRE( step <= 19 );
+        CHECK( f.payload.at( "tuned_channel" ) == ( step == 18 ? std::to_string( channel ) : "" ) );
+        REQUIRE( manager.submit_request( { f.run_id, f.surface_id, f.frame_id, std::to_string( ++sequence ),
+                                           step++ == 18 ? "radio_dial.off" : "radio_dial.close", std::nullopt, {} } ) );
+    } );
+    receiver->type->invoke( &you, receiver, location, "RADIO_SCAN_CHANNELS" );
+    manager.set_descriptor_observer( {} );
+    CHECK( step == 20 );
+    CHECK_FALSE( camp_radio::audible( camp ) );
+    // The local tile motor, not a coarse overmap hop, owns a loaded volunteer.
+    REQUIRE( camp.radio_squad );
+    npc *volunteer = g->find_npc( camp.radio_squad->members.front() );
+    REQUIRE( volunteer );
+    REQUIRE( volunteer->is_active() );
+    const tripoint_abs_ms origin = volunteer->pos_abs();
+    get_map().build_map_cache( 0 );
+    for( int i = 0; i < 12 && volunteer->pos_abs() == origin; ++i ) {
+        volunteer->set_moves( 100 );
+        volunteer->move();
+    }
+    CHECK( rl_dist( volunteer->pos_abs(), origin ) == 1 );
+    CHECK( volunteer->goal == destination );
+    CHECK( volunteer->is_travelling() );
+    const auto walk_to = [&]( const tripoint_abs_omt & where ) {
+        int longest_step = 0;
+        for( int i = 0; i < 180 && volunteer->is_travelling(); ++i ) {
+            const tripoint_abs_ms before = volunteer->pos_abs();
+            calendar::turn += 1_turns;
+            volunteer->set_moves( 100 );
+            volunteer->move();
+            longest_step = std::max( longest_step, rl_dist( before, volunteer->pos_abs() ) );
+        }
+        CAPTURE( where, volunteer->pos_abs(), volunteer->goal, volunteer->omt_path.size() );
+        REQUIRE( longest_step == 1 );
+        REQUIRE( volunteer->pos_abs_omt() == where );
+        REQUIRE( volunteer->is_guarding() );
+    };
+    walk_to( destination );
+    calendar::turn += 5_minutes;
+    process_overmap_npc_move_for_test();
+    REQUIRE( camp.radio_squad );
+    REQUIRE( camp.radio_squad->waiting );
+    CHECK_FALSE( camp_board::can_dispatch( camp, *volunteer ) );
+    calendar::turn = camp.radio_squad->deadline;
+    process_overmap_npc_move_for_test();
+    REQUIRE( camp.radio_squad );
+    REQUIRE( camp.radio_squad->returning );
+    REQUIRE( volunteer->is_travelling() );
+    walk_to( test.pos );
+    calendar::turn += 5_minutes;
+    process_overmap_npc_move_for_test();
+    CHECK_FALSE( camp.radio_squad );
+    CHECK( volunteer->mission == NPC_MISSION_CAMP_RESIDENT );
+    CHECK( camp_board::can_dispatch( camp, *volunteer ) );
+}
 
 TEST_CASE( "camp_board_mission_pickers_cannot_commit_a_replacement_or_lost_contact",
            "[.][camp_board_pending_ui][isolated_process]" )

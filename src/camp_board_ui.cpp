@@ -13,6 +13,7 @@
 #include "basecamp.h"
 #include "camp_board_model.h"
 #include "camp_board_view.h"
+#include "camp_radio.h"
 #include "cata_scope_helpers.h"
 #include "character_id.h"
 #include "clzones.h"
@@ -310,6 +311,9 @@ static void dispatch( const access &entry, basecamp &camp, const content &live, 
             break;
         case command::rename:
             camp.query_new_name();
+            break;
+        case command::install_radio:
+            camp_radio::offer_installation( entry );
             break;
         case command::zone:
             edit_zones( r.zone );

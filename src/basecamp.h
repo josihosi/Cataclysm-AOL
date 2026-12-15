@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "calendar.h"
+#include "camp_radio.h"
 #include "character_id.h"
 #include "coordinates.h"
 #include "craft_command.h"
@@ -33,6 +34,7 @@
 #include "translation.h"
 #include "type_id.h"
 #include "units_fwd.h"
+#include "value_ptr.h"
 
 class Character;
 class JsonObject;
@@ -642,6 +644,10 @@ class basecamp
         }
 
         std::string board_name() const;
+        cata::value_ptr<item> installed_radio;
+        std::optional<camp_radio::squad> radio_squad;
+        std::vector<std::string> watch_log;
+        int watch_started = -1;
         std::vector<point_rel_omt> directions; // NOLINT(cata-serialize)
         std::vector<std::vector<ui_mission_id>> hidden_missions;
         std::vector<tripoint_abs_omt> fortifications;

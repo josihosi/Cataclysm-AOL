@@ -16,6 +16,7 @@
 #include "cata_imgui.h"
 #include "avatar.h"
 #include "calendar.h"
+#include "camp_radio.h"
 #include "cata_scope_helpers.h"
 #include "catacharset.h"
 #include "character.h"
@@ -24,12 +25,15 @@
 #include "imgui/imgui_internal.h"
 #include "imgui/imgui_stdlib.h"
 #include "input_context.h"
+#include "item.h"
+#include "item_location.h"
 #include "json.h"
 #include "migo_tower_native.h"
 #include "mission.h"
 #include "npc.h"
 #include "npc_chat_actions.h"
 #include "output.h"
+#include "overmap_ui.h"
 #include "point.h"
 #include "radio_contacts.h"
 #include "radio_dialogue.h"
@@ -119,7 +123,8 @@ class radio_chat : public cataimgui::window
         radio_chat( int channel, std::string name, const tripoint_abs_omt &transmitter,
                     const std::vector<tripoint_abs_omt> &receivers,
                     const std::vector<radio_contacts::human_contact> &human_receivers,
-                    const std::string &known_name = {}, std::function<npc *()> reachable = {} ) :
+                    const std::string &known_name = {}, std::function<npc *()> reachable = {},
+                    const camp_radio::contact *station = nullptr ) :
             cataimgui::window( reachable ? string_format( _( "Radio · %s" ), known_name ) :
                                string_format( _( "Radio · Channel %02d" ), channel ),
                                ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoScrollbar ),
@@ -143,6 +148,12 @@ class radio_chat : public cataimgui::window
             ctxt.register_action( "PAGE_DOWN" );
             ctxt.register_action( "QUIT" );
             ctxt.register_action( "HELP_KEYBINDINGS" );
+            if( station ) {
+                draft_ctxt.register_action( "RADIO_CHAT_MAP" );
+                draft_ctxt.register_action( "RADIO_CHAT_AGREE" );
+                camp_call.emplace( *station );
+                transcript.push_back( { camp_call->greeting(), false, check_name } );
+            }
             for( const contact &who : humans ) {
                 const std::string key = contact_key( who );
                 if( const std::string name = radio_memory::known_name( key, key ); !name.empty() ) {
@@ -349,8 +360,10 @@ class radio_chat : public cataimgui::window
             ImGui::BeginChild( "##radio_controls", ImVec2( 0.0f, footer_height ),
                                ImGuiChildFlags_Borders,
                                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
-            const std::string map_label = button_label( _( "Map" ), "RADIO_CHAT_MAP" );
-            const std::string agree_label = button_label( _( "Agree to meeting" ), "RADIO_CHAT_AGREE" );
+            const std::string map_label = button_label( camp_call ? _( "Destination" ) : _( "Map" ),
+                                          "RADIO_CHAT_MAP" );
+            const std::string agree_label = button_label( camp_call ? _( "Confirm dispatch" ) :
+                                            _( "Agree to meeting" ), "RADIO_CHAT_AGREE" );
             const float width = ImGui::GetContentRegionAvail().x;
             const int button_count = ( storm_is_warned() || ( shared && !storm ) ) ? 3 : 2;
             const float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -361,13 +374,13 @@ class radio_chat : public cataimgui::window
                                                   label_width + 2.0f * line ) );
             const float right_button_x = ImGui::GetCursorPosX() + width - buttons_width;
             const float middle_x = ImGui::GetCursorPosX() + buttons_width + gap;
-            if( check_contact ) {
+            if( check_contact && !camp_call ) {
                 ImGui::TextDisabled( "%s", check_name.c_str() );
             } else if( storm ) {
                 draw_button( footer_button::listen, button_label( _( "Break contact" ), "RADIO_CHAT_LISTEN" ),
                              ImVec2( buttons_width, button_height ) );
             } else {
-                ImGui::BeginDisabled( !can_review_offer() && !has_agreed_meeting() );
+                ImGui::BeginDisabled( !can_review_offer() && ( camp_call || !has_agreed_meeting() ) );
                 draw_button( footer_button::agree, agree_label, ImVec2( buttons_width, button_height ) );
                 ImGui::EndDisabled();
             }
@@ -426,6 +439,7 @@ class radio_chat : public cataimgui::window
         bool shared;
         const std::function<npc *()> check_contact;
         const std::string check_name;
+        std::optional<camp_radio::call> camp_call;
         std::string check_key;
         std::optional<std::string> requested_report;
         std::optional<tripoint_abs_omt> requested_camp;
@@ -490,6 +504,9 @@ class radio_chat : public cataimgui::window
         bool can_review_offer() const {
             if( storm || ending_due || awaiting_reply() ) {
                 return false;
+            }
+            if( camp_call ) {
+                return !camp_call->proposal().empty() && !has_draft();
             }
             if( !shared ) {
                 return pending_offer && human_contact;
@@ -607,7 +624,10 @@ class radio_chat : public cataimgui::window
                 { "radio_chat.draft", "", _( "Set radio draft" ), can_transmit() },
                 { "radio_chat.send", "", _( "Send radio draft" ), can_transmit() && has_draft() && !storm_is_warned() },
                 { "radio_chat.map", "", _( "Map" ), !ending_due },
-                { "radio_chat.review_offer", "", _( "Review meeting offer" ), can_review_offer() },
+                {
+                    "radio_chat.review_offer", "", camp_call ? _( "Confirm dispatch" ) :
+                    _( "Review meeting offer" ), can_review_offer()
+                },
                 { "radio_chat.close", "", _( "Close conversation" ), !ending_due }
             };
             if( shared && !storm ) {
@@ -848,9 +868,23 @@ class radio_chat : public cataimgui::window
                         check_key = radio_memory::two_way_key( get_avatar().getID(), human_speaker, local_scope );
                         requested_report = npc_chat::actions::radio_camp_answer( *who, draft );
                         requested_camp = who->assigned_camp;
-                        human_reply = radio_dialogue::request_check_in( *who, check_key, draft,
-                                      requested_report.has_value() );
+                        std::optional<std::string> native;
+                        if( camp_call ) {
+                            transmit_on_channel();
+                            native = camp_call->respond( draft );
+                            // Never send the camp conversation to a remote runner.
+                            if( !native && !local_scope ) {
+                                native = requested_report.value_or( camp_call->greeting() );
+                            }
+                        }
+                        if( !native ) {
+                            human_reply = radio_dialogue::request_check_in( *who, check_key, draft,
+                                          requested_report.has_value() );
+                        }
                         transcript.push_back( { draft, true } );
+                        if( native ) {
+                            transcript.push_back( { *native, false, check_name } );
+                        }
                         draft.clear();
                         caret = 0;
                         pending_scroll = 0;
@@ -861,10 +895,7 @@ class radio_chat : public cataimgui::window
                     focus_draft();
                     return;
                 }
-                get_avatar().set_value( transmission_key( frequency ), 1 );
-                for( const tripoint_abs_omt &anchor : migo_receivers ) {
-                    migo_tower::receive_radio( anchor, source, to_turn<int>( calendar::turn ) );
-                }
+                transmit_on_channel();
                 const auto signal = radio_storm::audible_signal( get_avatar(), source );
                 const std::string addressee = named_addressee( draft, "player" );
                 const bool starts_storm = signal && signal->channel == frequency &&
@@ -928,6 +959,13 @@ class radio_chat : public cataimgui::window
             }
             human_reply = radio_dialogue::request_reply( *speaker, *human_contact, frequency, draft,
                           last_spoke, std::nullopt, pending_offer ? &*pending_offer : nullptr );
+        }
+
+        void transmit_on_channel() {
+            get_avatar().set_value( transmission_key( frequency ), 1 );
+            for( const tripoint_abs_omt &anchor : migo_receivers ) {
+                migo_tower::receive_radio( anchor, source, to_turn<int>( calendar::turn ) );
+            }
         }
 
         void finish_reply() {
@@ -1163,6 +1201,32 @@ class radio_chat : public cataimgui::window
         }
 
         void activate( footer_button button ) {
+            if( camp_call ) {
+                if( !session_current() || awaiting_reply() || !check_contact() ||
+                    ( button != footer_button::map && ( button != footer_button::agree || !can_review_offer() ) ) ) {
+                    return;
+                }
+                cataimgui::client::clear_text_focus();
+                refresh_chat_after_modal();
+                std::string speech;
+                if( button == footer_button::map ) {
+                    restore_on_out_of_scope<bool> restore_visibility( hide_ui );
+                    hide_ui = true;
+                    const tripoint_abs_omt destination = ui::omap::choose_point( _( "Where should the squad go?" ) );
+                    if( !destination.is_invalid() ) {
+                        transmit_on_channel();
+                        transcript.push_back( { destination.to_string(), true } );
+                    }
+                    speech = camp_call->select( destination );
+                } else {
+                    const bool yes = query_yn( "%s", camp_call->proposal() );
+                    speech = camp_call->confirm( yes && session_current() && check_contact() );
+                }
+                transcript.push_back( { speech, false, check_name } );
+                scroll_to_latest = true;
+                focus_draft();
+                return;
+            }
             if( check_contact && button != footer_button::map ) {
                 return;
             }
@@ -1278,15 +1342,26 @@ class radio_chat : public cataimgui::window
 class radio_dial : public cataimgui::window
 {
     public:
-        explicit radio_dial( const Character &player ) :
+        explicit radio_dial( const Character &player, item_location receiver ) :
             cataimgui::window( _( "Scan channels" ),
                                ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_AlwaysAutoResize ),
             player_name( player.get_name() ), location( player.pos_abs_omt() ),
-            contacts( radio_contacts::scan_nearby( location ) ) {
+            contacts( radio_contacts::scan_nearby( location ) ),
+            handset( receiver && receiver.held_by( player ) && radio_contacts::powered( *receiver ) ?
+                     std::move( receiver ) : item_location() ) {
             ctxt.register_cardinal();
             ctxt.register_action( "CONFIRM", to_translation( "Tune" ) );
             ctxt.register_action( "QUIT", to_translation( "Close" ) );
             ctxt.register_action( "HELP_KEYBINDINGS" );
+            if( handset ) {
+                ctxt.register_action( "RADIO_MONITOR_OFF" );
+                stations = camp_radio::stations();
+                const int saved = camp_radio::channel( *handset );
+                if( saved ) {
+                    tuned_channel = saved;
+                    selected = point( ( saved - 1 ) / channels_per_column, ( saved - 1 ) % channels_per_column );
+                }
+            }
         }
 
         void show() {
@@ -1296,6 +1371,7 @@ class radio_dial : public cataimgui::window
             std::optional<semantic_surface_scope> semantic_scope;
             bool semantic_close = false;
             bool semantic_tune = false;
+            bool semantic_off = false;
             while( get_is_open() ) {
                 ui_manager::redraw();
                 if( !get_is_open() ) {
@@ -1310,6 +1386,10 @@ class radio_dial : public cataimgui::window
                         }
                         if( request.action_id == "radio_dial.close" && !request.stable_id ) {
                             semantic_close = true;
+                            return { true };
+                        }
+                        if( request.action_id == "radio_dial.off" && !request.stable_id && handset && tuned_channel ) {
+                            semantic_off = true;
                             return { true };
                         }
                         if( request.action_id != "radio_dial.tune" || !request.stable_id ) {
@@ -1338,9 +1418,16 @@ class radio_dial : public cataimgui::window
                 if( semantic_close || action == "QUIT" ) {
                     break;
                 }
-                if( semantic_tune || action == "CONFIRM" ) {
+                if( std::exchange( semantic_off, false ) || action == "RADIO_MONITOR_OFF" ) {
+                    if( camp_radio::tune( handset, 0 ) ) {
+                        tuned_channel.reset();
+                    }
+                } else if( semantic_tune || action == "CONFIRM" ) {
                     semantic_tune = false;
                     tuned_channel = selected_channel();
+                    if( handset ) {
+                        camp_radio::tune( handset, *tuned_channel );
+                    }
                     if( semantic_scope ) {
                         // Recreate the dial with the post-conversation status
                         // before it can receipt a close or accept another tune.
@@ -1348,10 +1435,7 @@ class radio_dial : public cataimgui::window
                     }
                     restore_on_out_of_scope<bool> restore_visibility( hide_ui );
                     hide_ui = true;
-                    radio_chat chat( *tuned_channel, player_name, location,
-                                     contacts.migo_receivers[*tuned_channel - 1],
-                                     contacts.humans[*tuned_channel - 1] );
-                    chat.show();
+                    call_channel( *tuned_channel );
                     semantic_scope.reset();
                     if( get_avatar().is_dead_state() ) {
                         break;
@@ -1384,6 +1468,7 @@ class radio_dial : public cataimgui::window
                         const int channel = column * channels_per_column + row + 1;
                         // Reserve twelve characters beside the channel for scan activity.
                         const std::string label = string_format( "%02d  %-9s%s", channel,
+                                                  has_station( channel ) ? _( "Camp" ) :
                                                   contacts.voices.test( channel - 1 ) ? _( "Voice" ) : "",
                                                   get_avatar().maybe_get_value( transmission_key( channel ) ) ? "★" : " " );
                         if( ImGui::Selectable( label.c_str(), selected == point( column, row ) ) ) {
@@ -1397,7 +1482,9 @@ class radio_dial : public cataimgui::window
             const char *voice_format = _( "Voice on channel %02d." );
             const char *quiet_format = _( "Channel %02d is quiet." );
             const char *all_quiet = _( "All channels are quiet." );
+            const char *listening = _( "Listening on channel %02d after closing." );
             const float status_width = std::max( {
+                handset ? ImGui::CalcTextSize( string_format( listening, radio_contacts::channel_count ).c_str() ).x : 0.0f,
                 ImGui::CalcTextSize( string_format( voice_format, radio_contacts::channel_count ).c_str() ).x,
                 ImGui::CalcTextSize( string_format( quiet_format, radio_contacts::channel_count ).c_str() ).x,
                 ImGui::CalcTextSize( all_quiet ).x
@@ -1406,10 +1493,12 @@ class radio_dial : public cataimgui::window
             // Reserve the full status row before tuning so the footer stays in place.
             ImGui::Dummy( ImVec2( status_width, blank_line.y ) );
             std::string status;
-            if( tuned_channel ) {
+            if( handset && tuned_channel ) {
+                status = string_format( listening, *tuned_channel );
+            } else if( tuned_channel ) {
                 status = string_format( contacts.voices.test( *tuned_channel - 1 ) ? voice_format : quiet_format,
                                         *tuned_channel );
-            } else if( contacts.voices.none() ) {
+            } else if( contacts.voices.none() && stations.empty() ) {
                 status = all_quiet;
             }
             if( !status.empty() ) {
@@ -1419,6 +1508,10 @@ class radio_dial : public cataimgui::window
             ImGui::PopFont();
             cataimgui::TextKeybinding( ctxt, "CONFIRM", _( "Tune" ), true, 1 );
             ImGui::SameLine();
+            if( handset && tuned_channel ) {
+                cataimgui::TextKeybinding( ctxt, "RADIO_MONITOR_OFF", _( "Stop listening" ), true, 1 );
+                ImGui::SameLine();
+            }
             cataimgui::TextKeybinding( ctxt, "QUIT", _( "Close" ), true, 1 );
         }
 
@@ -1426,9 +1519,52 @@ class radio_dial : public cataimgui::window
         const std::string player_name;
         const tripoint_abs_omt location;
         const radio_contacts::scan_result contacts;
+        const item_location handset;
+        std::vector<camp_radio::contact> stations;
         input_context ctxt{ "RADIO_DIAL" };
         point selected = point::zero;
         std::optional<int> tuned_channel;
+
+        bool has_station( int frequency ) const {
+            return std::any_of( stations.begin(), stations.end(), [frequency]( const auto & station ) {
+                return station.frequency == frequency;
+            } );
+        }
+
+        void call_channel( int frequency ) {
+            const auto &towers = contacts.migo_receivers[frequency - 1];
+            std::vector<camp_radio::contact> available;
+            for( const camp_radio::contact &station : stations ) {
+                if( station.frequency == frequency && station.resolve() ) {
+                    available.push_back( station );
+                }
+            }
+            int choice = 0;
+            if( !available.empty() && ( available.size() > 1 || contacts.voices.test( frequency - 1 ) ) ) {
+                uilist pick;
+                pick.title = _( "Who are you calling?" );
+                for( const camp_radio::contact &station : available ) {
+                    pick.addentry( station.name + " " + station.center.to_string() );
+                }
+                pick.addentry( _( "Open channel" ) );
+                pick.query();
+                if( pick.ret < 0 ) {
+                    return;
+                }
+                choice = pick.ret;
+            }
+            if( static_cast<size_t>( choice ) < available.size() ) {
+                const auto &station = available[choice];
+                radio_chat chat( frequency, player_name, location, towers, {}, station.name, [&]() {
+                    return handset && handset.held_by( get_avatar() ) && camp_radio::channel( *handset ) == frequency ?
+                           station.resolve() : nullptr;
+                }, &station );
+                chat.show();
+            } else {
+                radio_chat chat( frequency, player_name, location, towers, contacts.humans[frequency - 1] );
+                chat.show();
+            }
+        }
 
         int selected_channel() const {
             return selected.x * channels_per_column + selected.y + 1;
@@ -1448,8 +1584,12 @@ class radio_dial : public cataimgui::window
                 const bool voice = contacts.voices.test( channel - 1 );
                 const bool transmitted = get_avatar().maybe_get_value( transmission_key( channel ) ) != nullptr;
                 actions.push_back( { "radio_dial.tune", std::to_string( channel ),
-                                     string_format( voice ? _( "Channel %02d · Voice%s" ) : _( "Channel %02d · Quiet%s" ),
+                                     string_format( has_station( channel ) ? _( "Channel %02d · Camp%s" ) :
+                                                    voice ? _( "Channel %02d · Voice%s" ) : _( "Channel %02d · Quiet%s" ),
                                                     channel, transmitted ? " ★" : "" ), true } );
+            }
+            if( handset && tuned_channel ) {
+                actions.push_back( { "radio_dial.off", "", _( "Stop listening" ), true } );
             }
             actions.push_back( { "radio_dial.close", "", _( "Close dial" ), true } );
             return actions;
@@ -1467,22 +1607,29 @@ void radio_ui::check_in( const std::string &name, const std::function<npc *()> &
     call.show();
 }
 
-std::optional<int> radio_ui::scan_channels( Character *p, item_location &, const tripoint_bub_ms & )
+static void open_dial( Character &player, item_location receiver )
+{
+    if( !player.is_avatar() ) {
+        return;
+    }
+    std::optional<semantic_surface_manager_session> semantic_session;
+    if( !active_semantic_surface_manager() && openclaw_harness_semantic_session_active() ) {
+        semantic_session.emplace( openclaw_harness_semantic_surface_manager() );
+    }
+    radio_dial dial( player, std::move( receiver ) );
+    dial.show();
+}
+
+std::optional<int> radio_ui::scan_channels( Character *p, item_location &it,
+        const tripoint_bub_ms & )
 {
     if( p ) {
-        scan_channels( *p );
+        open_dial( *p, it );
     }
     return std::nullopt;
 }
 
 void radio_ui::scan_channels( Character &player )
 {
-    if( player.is_avatar() ) {
-        std::optional<semantic_surface_manager_session> semantic_session;
-        if( !active_semantic_surface_manager() && openclaw_harness_semantic_session_active() ) {
-            semantic_session.emplace( openclaw_harness_semantic_surface_manager() );
-        }
-        radio_dial dial( player );
-        dial.show();
-    }
+    open_dial( player, {} );
 }

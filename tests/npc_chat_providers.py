@@ -24,6 +24,9 @@ def answer(provider, messages, model=None):
     payload = json.dumps(messages)
     if system.startswith("Use the recent radio exchange and the map"):
         return "NO_OFFER"
+    if "two-way radio" in system and player == "Good morning.":
+        # Companion check-ins use the short radio prompt without an actor card.
+        return provider + " heard you."
     if "two-way radio" in system and player == "How is order one going?":
         return "We already finished the order."
     if "two-way radio" in system and player == "Please approve order 1.":

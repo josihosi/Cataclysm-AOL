@@ -4,6 +4,7 @@
 
 #include <vector>
 
+#include "coordinates.h"
 #include "memory_fast.h"
 
 class avatar;
@@ -47,6 +48,10 @@ bool camp_members_share_cover( const npc &first, const npc &second );
 bool note_camp_member_attacked( npc &who, const Character &attacker );
 void service_camp_combat( avatar &player );
 void service_camp_outings();
+// Validate the whole crew before issuing the existing radio travel orders.
+bool route_squad( const std::vector<npc *> &crew, const tripoint_abs_omt &destination,
+                  const tripoint_abs_omt &home, bool depart );
+void maintain_squad_route( npc &who, const tripoint_abs_omt &target, bool returning );
 void append_travel_candidates( const avatar &player, std::vector<shared_ptr_fast<npc>> &candidates );
 bool confirmed_camp_member_death( const character_id &id );
 bool move_between_floors( npc &who, int funded_moves = 0 );

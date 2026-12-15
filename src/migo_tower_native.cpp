@@ -16,6 +16,8 @@
 
 #include "active_time.h"
 #include "calendar.h"
+#include "camp_radio.h"
+#include "camp_raid.h"
 #include "do_turn.h"
 #include "avatar.h"
 #include "field_type.h"
@@ -41,6 +43,13 @@
 #include "overmapbuffer.h"
 #include "pathfinding.h"
 #include "scout_observation.h"
+#include "translations.h"
+#include "type_id.h"
+
+static const efftype_id effect_downed( "downed" );
+static const efftype_id effect_narcosis( "narcosis" );
+static const efftype_id effect_onfire( "onfire" );
+static const efftype_id effect_stunned( "stunned" );
 
 namespace migo_tower
 {
@@ -1685,6 +1694,16 @@ bool begin_response( const std::string &id, int now_turn )
 }
 namespace
 {
+bool can_advance_on_operation( monster &body )
+{
+    Creature *target = body.attack_target();
+    return body.friendly == 0 && body.attitude() != MATT_FLEE &&
+           !body.has_effect( effect_narcosis ) && !body.has_effect( effect_stunned ) &&
+           !body.has_effect( effect_downed ) && !body.has_effect( effect_onfire ) &&
+           !( target && !target->is_dead_state() &&
+              body.attitude_to( *target ) == Creature::Attitude::HOSTILE );
+}
+
 bool operation_has_native_engagement( const monster &body )
 {
     const int now = to_turn<int>( calendar::turn );
@@ -1856,11 +1875,7 @@ coarse_step_read prepare_coarse_step( monster &body, int active_turns, int curre
         result.step.reason = "home_rally_allowance_exhausted";
         return result;
     }
-    Creature *target = body.attack_target();
-    if( body.friendly != 0 || body.attitude() == MATT_FLEE ||
-        body.has_effect( efftype_id( "narcosis" ) ) || body.has_effect( efftype_id( "stunned" ) ) ||
-        body.has_effect( efftype_id( "downed" ) ) || body.has_effect( efftype_id( "onfire" ) ) ||
-        ( target && !target->is_dead_state() && body.attitude_to( *target ) == Creature::Attitude::HOSTILE ) ) {
+    if( !can_advance_on_operation( body ) ) {
         return result;
     }
     result.step.reason = "coarse_waiting";
@@ -2146,13 +2161,7 @@ physical_navigation::step_read prepare_step( monster &body, migo_population::rep
     }
     retire_route( body );
     if( auto *recalled = recall_participant( body, owner ) ) {
-        Creature *target = body.attack_target();
-        if( body.friendly != 0 || body.attitude() == MATT_FLEE ||
-            body.has_effect( efftype_id( "narcosis" ) ) ||
-            body.has_effect( efftype_id( "stunned" ) ) ||
-            body.has_effect( efftype_id( "downed" ) ) ||
-            body.has_effect( efftype_id( "onfire" ) ) ||
-            ( target && !target->is_dead_state() && body.attitude_to( *target ) == Creature::Attitude::HOSTILE ) ) {
+        if( !can_advance_on_operation( body ) ) {
             result.reason = "home_rally_native_priority";
             return result;
         }
@@ -2432,6 +2441,9 @@ void refresh_activation( int now_turn )
                 changed.insert( home.id );
             }
             const auto *site = overmap_buffer.global_state.migo_towers.find( home.id );
+            if( site && site->operation && site->operation->camp_response.pending() ) {
+                world.settlement_sites.insert( home.id );
+            }
             if( site && site->operation && !site->operation->resolved &&
                 !site->operation->members.empty() &&
                 std::all_of( site->operation->members.begin(), site->operation->members.end(),
@@ -2526,7 +2538,8 @@ void retarget_radio_response( site_state &site, const migo_population::site_reco
 {
     auto &operation = *site.operation;
     const auto &signal = *site.radio_signal;
-    if( operation.source.kind != "radio" || operation.source.source_omt == signal.source_omt ) {
+    if( operation.camp_response.pending() || operation.source.kind != "radio" ||
+        operation.source.source_omt == signal.source_omt ) {
         return;
     }
     std::vector<const monster *> party;
@@ -2560,6 +2573,87 @@ void retarget_radio_response( site_state &site, const migo_population::site_reco
         intent->coarse_work_position.reset();
         intent->coarse_route.clear();
     }
+}
+
+// A signal or a remembered position alone cannot take a prisoner. Count only
+// dispatched, currently authenticated bodies that made it to this source.
+bool service_camp_approach( operation_record &operation, migo_population::site_record &home,
+                            int now_turn )
+{
+    camp_raid::response &alarm = operation.camp_response;
+    const tripoint_abs_omt source = operation.source.source_omt;
+    if( alarm.deadline == 0 || !home.seed_committed || operation.generation == 0 ||
+        operation.sweep.generation != operation.generation || operation.sweep.source != source ) {
+        return false;
+    }
+    const bool local = overmap_party_travel::omt_intersects_loaded_map( source );
+    if( alarm.pending() && !local && now_turn < alarm.deadline &&
+        !overmap_party_travel::omt_intersects_loaded_map( alarm.center ) ) {
+        return true;
+    }
+    const auto at_source = [&]( const operation_member & participant ) {
+        const auto *member = home.find( participant.member_id );
+        return working_participant( participant, member ) && member->current_position &&
+               project_to<coords::omt>( *member->current_position ) == source;
+    };
+    if( !alarm.pending() && ( !operation.sweep.pending() ||
+                              std::none_of( operation.members.begin(), operation.members.end(), at_source ) ) ) {
+        return false;
+    }
+    basecamp *camp = camp_raid::target( source );
+    if( !camp && !alarm.pending() ) {
+        return false;
+    }
+    std::vector<monster *> party;
+    int present = 0;
+    for( const operation_member &participant : operation.members ) {
+        const auto *member = home.find( participant.member_id );
+        if( !working_participant( participant, member ) ||
+            member->assignment != migo_population::duty::dispatched ) {
+            continue;
+        }
+        monster *body = confirmed_body( home, *member );
+        if( !body || !owns_intent( *body, member->owner ) ||
+            body->migo_intent()->generation != operation.generation ||
+            body->migo_intent()->phase == member_phase::returning ||
+            std::find( party.begin(), party.end(), body ) != party.end() ) {
+            continue;
+        }
+        if( member->owner != migo_population::representation::abstract ||
+            operation_has_native_engagement( *body ) ) {
+            alarm.deadline = 0;
+            return false;
+        }
+        party.push_back( body );
+        if( project_to<coords::omt>( body->pos_abs() ) == source && !body->is_hallucination() &&
+            body->can_see() && can_advance_on_operation( *body ) ) {
+            ++present;
+        }
+    }
+    if( !present && !alarm.pending() ) {
+        return false;
+    }
+    const camp_raid::action decision = camp_raid::observe( alarm, camp, camp_raid::threat::migos,
+                                       source, now_turn, local );
+    if( decision == camp_raid::action::native ) {
+        return false;
+    }
+    if( decision == camp_raid::action::wait ) {
+        return true;
+    }
+    alarm.deadline = 0;
+    for( monster *body : party ) {
+        body->migo_intent()->retreat();
+        home.returning( body->population_identity() );
+    }
+    if( decision == camp_raid::action::resolve ) {
+        if( present ) {
+            camp_raid::abduct( *camp, present, home.anchor );
+        } else {
+            camp_radio::record( *camp, _( "The watch lost sight of the mi-gos." ) );
+        }
+    }
+    return false;
 }
 
 void service_radio_responses( int now_turn )
@@ -2619,10 +2713,18 @@ void service_operations( int now_turn, int active_elapsed )
         }
         auto &operation = *site.operation;
         const int previous_world = operation.sweep.last_world;
+        const bool time_advanced = active_elapsed > 0 && now_turn > previous_world;
+        if( time_advanced ? service_camp_approach( operation, *population, now_turn ) :
+            operation.camp_response.pending() ) {
+            // Hold the sweep at its current objective. The native motor can
+            // still move the first arrival clear of the boundary for its peers.
+            operation.advance( now_turn, 0 );
+            world.settlement_sites.insert( site.site_id );
+            continue;
+        }
         const int admitted = std::min( active_elapsed, operation.activity.active_delta_turns );
-        const bool can_probe = active_elapsed > 0 && party_in_range( operation, *population ) &&
-                               now_turn > previous_world;
-        if( active_elapsed > 0 && operation.activity.active && now_turn > previous_world ) {
+        const bool can_probe = time_advanced && party_in_range( operation, *population );
+        if( time_advanced && operation.activity.active ) {
             operation.advance( now_turn, admitted );
         }
         scout_observation::site_reader reader;
@@ -2827,7 +2929,10 @@ void service_operations( int now_turn, int active_elapsed )
         if( all_settled && ( knowledge_complete || overdue || all_dead ) ) {
             operation.resolved = true;
             if( auto *history = site.find_source( operation.source.source_omt ) ) {
-                history->finish( operation.generation, site.active_elapsed, operation.sweep.outcome(),
+                const bool withdrew = operation.camp_response.watch_started >= 0 &&
+                                      operation.sweep.pending().has_value();
+                history->finish( operation.generation, site.active_elapsed,
+                                 withdrew ? "incomplete_sweep" : operation.sweep.outcome(),
                                  operation.communicated_losses, !knowledge_complete,
                                  operation.party_at_departure );
             }

@@ -930,8 +930,17 @@ void talk_function::drop_items_in_place( npc &p )
     }
 }
 
+static void release_camp_captive( npc &p )
+{
+    if( p.chatbin.first_topic == "TALK_MI-GO_PRISONER1" && p.maybe_get_value( "camp_captive_topic" ) ) {
+        p.chatbin.first_topic = p.get_value( "camp_captive_topic" ).str();
+        p.remove_value( "camp_captive_topic" );
+    }
+}
+
 void talk_function::follow( npc &p )
 {
+    release_camp_captive( p );
     p.cancel_llm_give( "intent.superseded" );
     g->add_npc_follower( p.getID() );
     p.set_attitude( NPCATT_FOLLOW );
@@ -1002,6 +1011,7 @@ void talk_function::hostile( npc &p )
 
 void talk_function::flee( npc &p )
 {
+    release_camp_captive( p );
     add_msg( _( "%s turns to flee!" ), p.get_name() );
     p.set_attitude( NPCATT_FLEE );
 }

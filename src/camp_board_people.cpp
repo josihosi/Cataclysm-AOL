@@ -10,6 +10,7 @@
 #include "basecamp.h"
 #include "calendar.h"
 #include "camp_board.h"
+#include "camp_radio.h"
 #include "character_id.h"
 #include "faction.h"
 #include "game.h"
@@ -64,7 +65,8 @@ static bool can_order( const npc &person )
 
 static bool idle_for_order( const npc &person )
 {
-    return !travelling( person ) && !person.has_activity() && person.activity.is_null();
+    return !camp_radio::on_squad( person ) && !travelling( person ) &&
+           !person.has_activity() && person.activity.is_null();
 }
 
 bool can_station( const basecamp &camp, const npc &person )
@@ -77,6 +79,10 @@ bool can_station( const basecamp &camp, const npc &person )
 
 std::string status_of( const basecamp &camp, const npc &person )
 {
+    if( camp.radio_squad && camp.radio_squad->contains( person.getID() ) ) {
+        return camp.radio_squad->returning ? _( "Squad • returning" ) :
+               string_format( _( "Squad • %s" ), camp.radio_squad->destination.to_string() );
+    }
     if( person.has_companion_mission() ) {
         return ready( person ) ? _( "Awaiting return" ) : _( "On a mission" );
     }
@@ -317,6 +323,9 @@ void person_actions( const access &entry, const row &selection, bool station, bo
     if( !available ) {
         actions.text += "\n" + std::string(
                             _( "They must be present, willing and able to hear you for orders." ) );
+    } else if( camp_radio::on_squad( *person ) ) {
+        actions.text += "\n" + std::string(
+                            _( "They'll be available for orders after the squad returns." ) );
     } else if( !idle ) {
         actions.text += "\n" + std::string(
                             _( "Finish or stop the current task before giving a new one." ) );
