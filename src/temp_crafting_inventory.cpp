@@ -15,6 +15,7 @@
 #include "enums.h"
 #include "flag.h"
 #include "iexamine.h"
+#include "inventory.h"
 #include "itype.h"
 #include "map.h"
 #include "map_iterator.h"
