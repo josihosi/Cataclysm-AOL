@@ -108,8 +108,8 @@ extern const std::map<point_rel_omt, direction_data> all_directions;
 point_rel_omt direction_from_id( const std::string &id );
 
 constexpr point_rel_omt base_dir;
-const std::string prefix = "faction_base_";
-const std::string id = "FACTION_CAMP";
+static const std::string prefix = "faction_base_";
+static const std::string id = "FACTION_CAMP";
 const int prefix_len = 13;
 std::string faction_encode_short( const std::string &type );
 std::string faction_encode_abs( const expansion_data &e, int number );

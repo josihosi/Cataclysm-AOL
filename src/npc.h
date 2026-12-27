@@ -261,7 +261,7 @@ enum class combat_engagement : int {
     FREE_FIRE,
     NO_MOVE
 };
-const std::unordered_map<std::string, combat_engagement> combat_engagement_strs = { {
+static const std::unordered_map<std::string, combat_engagement> combat_engagement_strs = { {
         { "ENGAGE_NONE", combat_engagement::NONE },
         { "ENGAGE_CLOSE", combat_engagement::CLOSE },
         { "ENGAGE_WEAK", combat_engagement::WEAK },
@@ -289,7 +289,7 @@ enum class aim_rule : int {
     // If you can't aim, don't shoot
     STRICTLY_PRECISE
 };
-const std::unordered_map<std::string, aim_rule> aim_rule_strs = { {
+static const std::unordered_map<std::string, aim_rule> aim_rule_strs = { {
         { "AIM_WHEN_CONVENIENT", aim_rule::WHEN_CONVENIENT },
         { "AIM_SPRAY", aim_rule::SPRAY },
         { "AIM_PRECISE", aim_rule::PRECISE },
@@ -305,7 +305,7 @@ enum class cbm_recharge_rule : int {
     CBM_RECHARGE_LITTLE = 25,
     CBM_RECHARGE_NONE = 10
 };
-const std::unordered_map<std::string, cbm_recharge_rule> cbm_recharge_strs = { {
+static const std::unordered_map<std::string, cbm_recharge_rule> cbm_recharge_strs = { {
         { "CBM_RECHARGE_ALL", cbm_recharge_rule::CBM_RECHARGE_ALL },
         { "CBM_RECHARGE_MOST", cbm_recharge_rule::CBM_RECHARGE_MOST },
         { "CBM_RECHARGE_SOME", cbm_recharge_rule::CBM_RECHARGE_SOME },
@@ -322,7 +322,7 @@ enum class cbm_reserve_rule : int {
     CBM_RESERVE_LITTLE = 25,
     CBM_RESERVE_NONE = 0
 };
-const std::unordered_map<std::string, cbm_reserve_rule> cbm_reserve_strs = { {
+static const std::unordered_map<std::string, cbm_reserve_rule> cbm_reserve_strs = { {
         { "CBM_RESERVE_ALL", cbm_reserve_rule::CBM_RESERVE_ALL },
         { "CBM_RESERVE_MOST", cbm_reserve_rule::CBM_RESERVE_MOST },
         { "CBM_RESERVE_SOME", cbm_reserve_rule::CBM_RESERVE_SOME },
@@ -361,7 +361,7 @@ struct ally_rule_data {
     std::string rule_false_text;
 };
 
-const std::unordered_map<std::string, ally_rule_data> ally_rule_strs = { {
+static const std::unordered_map<std::string, ally_rule_data> ally_rule_strs = { {
         {
             "use_guns", {
                 ally_rule::use_guns,

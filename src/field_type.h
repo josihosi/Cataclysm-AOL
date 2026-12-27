@@ -129,7 +129,7 @@ struct field_intensity_level {
 };
 
 // NOLINTNEXTLINE(cata-static-int_id-constants)
-const field_type_id INVALID_FIELD_TYPE_ID = field_type_id( -1 );
+static const field_type_id INVALID_FIELD_TYPE_ID = field_type_id( -1 );
 extern const field_type_str_id fd_null;
 extern const field_type_str_id fd_acid;
 extern const field_type_str_id fd_acid_vent;

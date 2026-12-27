@@ -87,7 +87,7 @@ struct type {
     std::string suffix;
 };
 
-const std::array<std::string, 5> mapgen_suffixes = { {
+static const std::array<std::string, 5> mapgen_suffixes = { {
         "_straight", "_curved", "_end", "_tee", "_four_way"
     }
 };

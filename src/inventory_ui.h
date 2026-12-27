@@ -373,7 +373,7 @@ class inventory_holster_preset : public inventory_selector_preset
         Character *who = nullptr;
 };
 
-const inventory_selector_preset default_preset;
+static const inventory_selector_preset default_preset;
 
 /**
  * Collection of inventory_entry.

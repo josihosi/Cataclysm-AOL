@@ -52,7 +52,7 @@ struct vehicle_part;
 template <typename T> struct enum_traits;
 
 // For marking 'leaking' tanks/reactors/batteries
-const std::string leak_marker = "<color_red>*</color>";
+static const std::string leak_marker = "<color_red>*</color>";
 
 // the action done by this vehicle activity
 enum vehicle_action {

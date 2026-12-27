@@ -41,7 +41,7 @@ class const_talker;
 struct construction;
 
 inline const faction_id your_fac( "your_followers" );
-const std::string type_fac_hash_str = "__FAC__";
+static const std::string type_fac_hash_str = "__FAC__";
 
 extern const std::vector<zone_type_id> ignorable_zone_types;
 

@@ -179,7 +179,7 @@ enum class sleepiness_levels : int {
     MASSIVE_SLEEPINESS = 1000
 };
 using sleepiness_level_map = std::unordered_map<std::string, sleepiness_levels>;
-const sleepiness_level_map sleepiness_level_strs =
+static const sleepiness_level_map sleepiness_level_strs =
     std::initializer_list<sleepiness_level_map::value_type> {
     { "TIRED", sleepiness_levels::TIRED },
     { "DEAD_TIRED", sleepiness_levels::DEAD_TIRED },

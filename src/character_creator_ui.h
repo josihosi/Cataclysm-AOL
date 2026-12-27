@@ -10,15 +10,15 @@
 const int CHARACTER_CREATOR_TAB_COUNT = 7;
 const int CHARACTER_CREATOR_SUMMARY_LINES = 5;
 const ImGuiTableFlags_ CHARACTER_CREATOR_TABLE_FLAGS = ImGuiTableFlags_ScrollY;
-const translation CHARACTER_CREATOR_UILIST_ALL = to_translation( "ALL" );
-const translation CHARACTER_CREATOR_TRAITS_COSMETIC = to_translation( "COSMETIC" );
-const translation CHARACTER_CREATOR_TRAITS_POSITIVE = to_translation( "POSITIVE" );
-const translation CHARACTER_CREATOR_TRAITS_NEGATIVE = to_translation( "NEGATIVE" );
-const translation CHARACTER_CREATOR_TRAITS_NEUTRAL = to_translation( "NEUTRAL" );
-const translation CHARACTER_CREATOR_SCENARIOS_FORGIVING = to_translation( "FORGIVING" );
-const translation CHARACTER_CREATOR_SCENARIOS_STANDARD = to_translation( "STANDARD" );
-const translation CHARACTER_CREATOR_SCENARIOS_TOUGH = to_translation( "TOUGH" );
-const translation CHARACTER_CREATOR_SCENARIOS_CHALLENGE = to_translation( "CHALLENGE" );
+static const translation CHARACTER_CREATOR_UILIST_ALL = to_translation( "ALL" );
+static const translation CHARACTER_CREATOR_TRAITS_COSMETIC = to_translation( "COSMETIC" );
+static const translation CHARACTER_CREATOR_TRAITS_POSITIVE = to_translation( "POSITIVE" );
+static const translation CHARACTER_CREATOR_TRAITS_NEGATIVE = to_translation( "NEGATIVE" );
+static const translation CHARACTER_CREATOR_TRAITS_NEUTRAL = to_translation( "NEUTRAL" );
+static const translation CHARACTER_CREATOR_SCENARIOS_FORGIVING = to_translation( "FORGIVING" );
+static const translation CHARACTER_CREATOR_SCENARIOS_STANDARD = to_translation( "STANDARD" );
+static const translation CHARACTER_CREATOR_SCENARIOS_TOUGH = to_translation( "TOUGH" );
+static const translation CHARACTER_CREATOR_SCENARIOS_CHALLENGE = to_translation( "CHALLENGE" );
 
 enum character_creator_tab : int {
     CHARCREATOR_SCENARIO,

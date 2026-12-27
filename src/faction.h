@@ -54,7 +54,7 @@ enum class relationship : int {
     rel_types
 };
 
-const std::unordered_map<std::string, relationship> relation_strs = { {
+static const std::unordered_map<std::string, relationship> relation_strs = { {
         { "kill on sight", npc_factions::relationship::kill_on_sight },
         { "watch your back", npc_factions::relationship::watch_your_back },
         { "share my stuff", npc_factions::relationship::share_my_stuff },

@@ -151,7 +151,7 @@ constexpr float ACTIVE_EXERCISE = 8.0f;
 constexpr float EXTRA_EXERCISE = 10.0f;
 constexpr float COMBAT_EXERCISE = 500.0f;
 
-const std::map<std::string, float> activity_levels_map = {
+static const std::map<std::string, float> activity_levels_map = {
     { "SLEEP_EXERCISE", SLEEP_EXERCISE },
     { "NO_EXERCISE", NO_EXERCISE },
     { "LIGHT_EXERCISE", LIGHT_EXERCISE },
@@ -162,7 +162,7 @@ const std::map<std::string, float> activity_levels_map = {
     { "COMBAT_EXERCISE", COMBAT_EXERCISE }
 };
 
-const std::map<float, std::string> activity_levels_str_map = {
+static const std::map<float, std::string> activity_levels_str_map = {
     { SLEEP_EXERCISE, "SLEEP_EXERCISE" },
     { NO_EXERCISE, "NO_EXERCISE" },
     { LIGHT_EXERCISE, "LIGHT_EXERCISE" },
