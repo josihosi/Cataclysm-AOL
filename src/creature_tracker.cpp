@@ -27,8 +27,6 @@
 
 class Character;
 
-static const efftype_id effect_ridden( "ridden" );
-
 #define dbg(x) DebugLog((x),D_GAME) << __FILE__ << ":" << __LINE__ << ": "
 
 creature_tracker::creature_tracker() = default;
@@ -322,6 +320,7 @@ T *creature_tracker::creature_at( const tripoint_abs_ms &p, bool allow_hallucina
         // otherwise, keep looking for the rider.
         // creature_at<creature> or creature_at() with no template will still default to returning monster first,
         // which is ok for the occasions where that happens.
+        static const efftype_id effect_ridden( "ridden" );
         if( !mon_ptr->has_effect( effect_ridden ) || ( std::is_same_v<T, monster> ||
                 std::is_same_v<T, Creature> || std::is_same_v<T, const monster> ||
                 std::is_same_v<T, const Creature> ) ) {

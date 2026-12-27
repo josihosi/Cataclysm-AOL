@@ -938,7 +938,11 @@ receiver_result receive_signals( const std::vector<live_bandit_signal_observatio
     observation_buffer *capture = nullptr;
     if( observation && !observation->entered() ) {
         observation->entered_ = true;
-        observation->data_.reset( new( std::nothrow ) receiver_observation::implementation );
+        try {
+            observation->data_ = std::make_unique<receiver_observation::implementation>();
+        } catch( const std::bad_alloc & ) {
+            observation->data_.reset();
+        }
         if( observation->data_ ) {
             observation->data_->turn = now_turn;
             capture = observation->data_.get();

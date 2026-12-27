@@ -1,3 +1,4 @@
+#include "units_fwd.h"
 #include "units_utility.h"
 
 #include <clocale>

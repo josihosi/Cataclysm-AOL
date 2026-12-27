@@ -130,7 +130,7 @@ struct pathfinder {
 };
 } // namespace
 
-static pathfinder pf;
+static pathfinder route_finder;
 
 // Modifies `t` to point to a tile with `flag` in a 1-submap radius of `t`'s original value,
 // searching nearest points first (starting with `t` itself).
@@ -700,18 +700,18 @@ std::vector<tripoint_bub_ms> map::route( const tripoint_bub_ms &f,
     clip_to_bounds( min.x(), min.y(), min.z() );
     clip_to_bounds( max.x(), max.y(), max.z() );
 
-    pf.reset( min.z(), max.z() );
+    route_finder.reset( min.z(), max.z() );
 
-    pf.add_point( 0, 0, f, f );
+    route_finder.add_point( 0, 0, f, f );
 
     bool done = false;
     tripoint_bub_ms found_target;
 
     do {
-        tripoint_bub_ms cur( pf.get_next() );
+        tripoint_bub_ms cur( route_finder.get_next() );
 
         const int parent_index = flat_index( cur.xy() );
-        path_data_layer &layer = pf.get_layer( cur.z() );
+        path_data_layer &layer = route_finder.get_layer( cur.z() );
         if( layer.closed[parent_index] ) {
             continue;
         }
@@ -786,8 +786,8 @@ std::vector<tripoint_bub_ms> map::route( const tripoint_bub_ms &f,
                             // Use outer layer (cur.z()) for gscore -- the destination
                             // layer may contain stale data at parent_index.
                             int new_g = layer.gscore[parent_index] + 10;
-                            pf.add_point( new_g, new_g + 2 * rl_dist( below, t ),
-                                          cur, below );
+                            route_finder.add_point( new_g, new_g + 2 * rl_dist( below, t ),
+                                                    cur, below );
                         }
 
                         // Close p on the current z-level -- we won't walk on air
@@ -803,24 +803,24 @@ std::vector<tripoint_bub_ms> map::route( const tripoint_bub_ms &f,
                 if( valid_move( p, below, false, true ) ) {
                     if( !has_flag( ter_furn_flag::TFLAG_NO_FLOOR, below ) ) {
                         int new_g = layer.gscore[parent_index] + 10;
-                        pf.add_point( new_g, new_g + 2 * rl_dist( below, t ),
-                                      cur, below );
+                        route_finder.add_point( new_g, new_g + 2 * rl_dist( below, t ),
+                                                cur, below );
                     }
                 }
                 layer.closed[index] = true;
                 continue;
             }
 
-            pf.add_point( newg, newg + 2 * rl_dist( p, t ), cur, p );
+            route_finder.add_point( newg, newg + 2 * rl_dist( p, t ), cur, p );
         }
 
         for_each_vertical_step( *this, cur, settings, min.z(), max.z(),
         [&]( const tripoint_bub_ms & dest, const int step_cost ) {
             // cur's layer: the destination layer may hold stale gscore at parent_index
             const int new_g = layer.gscore[parent_index] + step_cost;
-            pf.add_point( new_g, new_g + 2 * rl_dist( dest, t ), cur, dest );
+            route_finder.add_point( new_g, new_g + 2 * rl_dist( dest, t ), cur, dest );
         } );
-    } while( !done && !pf.empty() );
+    } while( !done && !route_finder.empty() );
 
     if( done ) {
         ret.reserve( rl_dist( f, found_target ) * 2 );
@@ -828,7 +828,7 @@ std::vector<tripoint_bub_ms> map::route( const tripoint_bub_ms &f,
         // Just to limit max distance, in case something weird happens
         for( int fdist = max_length; fdist != 0; fdist-- ) {
             const int cur_index = flat_index( cur.xy() );
-            const path_data_layer &layer = pf.get_layer( cur.z() );
+            const path_data_layer &layer = route_finder.get_layer( cur.z() );
             const tripoint_bub_ms &par = layer.parent[cur_index];
             if( cur == f ) {
                 break;

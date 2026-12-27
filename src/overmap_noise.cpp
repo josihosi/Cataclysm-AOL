@@ -1,6 +1,7 @@
 #include <cmath>
 #include <algorithm>
 
+#include "coords_fwd.h"
 #include "overmap_noise.h"
 #include "simplexnoise.h"
 
