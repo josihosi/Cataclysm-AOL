@@ -8,4 +8,4 @@ FTLC_INPUTS := $(filter $(FTLC_EARLY),$(FTLC_INPUTS)) $(filter-out $(FTLC_EARLY)
 .PHONY: ftlc-terminal
 ftlc-terminal: $(FTLC_AUX)
 	@echo "FTLC inputs: $(words $(FTLC_MAIN)) game C++ sources and $(words $(FTLC_AUX)) auxiliary objects"
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -j4 --lib-frames -fno-omit-frame-pointer -o $(TARGET) $(FTLC_INPUTS) $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -j4 -Wno-error=unused-function --lib-frames -fno-omit-frame-pointer -o $(TARGET) $(FTLC_INPUTS) $(LDFLAGS)

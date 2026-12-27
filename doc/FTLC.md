@@ -28,7 +28,7 @@ bash build-scripts/ftlc-terminal.sh
 
 The Makefile overlay feeds FTLC the game's C++ sources alongside the FTLC-built third-party and allocator C objects. Two coordinate-heavy sources come first because lookup is order-dependent in this compiler. For the conventional two-step Make target, pass `cataclysm` to the same script. Both paths use the terminal release configuration with tiles, sound, translations, tests and precompiled headers off. Both write `cataclysm` in the checkout. The default target always invokes the whole-program compiler. Time that step separately from dependency preparation.
 
-FTLC's layout suggestions and discarded-result warnings remain visible but are nonfatal. Other project warning settings remain in force. The Linux diagnostic adapter uses x86-64 frame pointers and the existing addr2line path. Optimizations can omit inlined calls. Test with disposable data and check the program's exit status at each step.
+FTLC's layout suggestions and discarded-result warnings remain visible but are nonfatal. On the final whole-program target only, FTLC's unused-function warning is also nonfatal. It flags functions with no reachable caller in this executable, including those reached through `bandit_dry_run::evaluate` by `tests/bandit_playback.cpp`. The terminal executable excludes the test driver. Keep the warning visible and check its output when changing game code. Other project warning settings remain in force. The Linux diagnostic adapter uses x86-64 frame pointers and the existing addr2line path. Optimizations can omit inlined calls. Test with disposable data and check the program's exit status at each step.
 
 ```bash
 ./cataclysm --version
