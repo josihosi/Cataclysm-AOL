@@ -214,7 +214,6 @@ constexpr double thingie::eval( const_dialogue const &d ) const
             } else
             {
                 throw math::internal_error( "math called eval() on unexpected node without eval()" );
-                return 0.0;
             }
         },
     },

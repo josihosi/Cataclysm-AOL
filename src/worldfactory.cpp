@@ -2543,7 +2543,7 @@ void worldfactory::delete_world( const std::string &worldname, const bool delete
         // A retained compression dictionary can keep an ancestor nonempty.
         // Only directories with no remaining retained entries should vanish.
         if( std::filesystem::is_empty( *it ) && !remove_directory( *it ) ) {
-            throw std::runtime_error( "World reset could not remove directory " + it->u8string() );
+            throw std::runtime_error( "World reset could not remove directory " + from_u8string( it->u8string() ) );
         }
     }
     save_continuity::forget( worldpath.get_unrelative_path() );
