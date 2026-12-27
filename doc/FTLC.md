@@ -1,7 +1,7 @@
 # Experimental Linux terminal build with FTLC
 
 This branch tracks C++ compatibility work based on CAOL dev `78992eef6c6bba4c4f1d312e253c97c912ad8d78`.
-The compiler is [josihosi/ftlc at 5606f94](https://github.com/josihosi/ftlc/commit/5606f94974204ba6f4695343356701784e6c7a5b), based on FTLC 0.4.28. The version string alone cannot distinguish the patched build.
+The compiler is [josihosi/ftlc at 671928a](https://github.com/josihosi/ftlc/commit/671928a94ee6324186097760b51f771e0e5cd8a3), based on FTLC 0.4.28. The version string alone cannot distinguish the patched build.
 
 Use a disposable x86-64 Linux checkout with no personal saves, credentials or network access.
 The build was developed in the GCC 14 Bookworm image
@@ -11,7 +11,7 @@ FTLC object files contain source text and paths. Keep them private.
 
 ## Inputs
 
-* Build the pinned compiler using its [bootstrap instructions](https://github.com/josihosi/ftlc/blob/5606f94974204ba6f4695343356701784e6c7a5b/docs/build.md). The experiment used the official 0.4.28 x64 Linux seed (SHA-256 `aa745a5c199ed656c109e4dc41fb6d251168a2a8b29cbc4eab0aae382271665c`). The uncached stage 1 and stage 2 compilers both hashed to `d8160a65c04d464c88c077957fcde90289f6e7dd68405267a6f8f0db75b7b605`.
+* Build the pinned compiler using its [bootstrap instructions](https://github.com/josihosi/ftlc/blob/671928a94ee6324186097760b51f771e0e5cd8a3/docs/build.md). The experiment used the verified 0.4.28 x64 Linux seed (SHA-256 `aa745a5c199ed656c109e4dc41fb6d251168a2a8b29cbc4eab0aae382271665c`) to bootstrap [5606f94](https://github.com/josihosi/ftlc/commit/5606f94974204ba6f4695343356701784e6c7a5b) (binary SHA-256 `d8160a65c04d464c88c077957fcde90289f6e7dd68405267a6f8f0db75b7b605`). That compiler then built 671928a. The two uncached stages of 671928a both hashed to `a7428fa20a924f321866136a73817f9ad45c96056b89f77d4460aae9b5c0f8b2`. This revision fixes mixed C and C++ linkage when compiling ncurses with the game.
 * Place [zlib 1.3.1](https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz) and [ncurses 6.5](https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz) in the same archive directory. The dependency script verifies both SHA-256 values before extraction. It uses GCC for kernel header macros and g++ for ncurses configuration. FTLC builds the linked C libraries.
 
 ## Build
@@ -26,7 +26,7 @@ root=$PWD
 bash build-scripts/ftlc-terminal.sh
 ```
 
-The Makefile overlay feeds FTLC the game's C++ sources in Makefile order alongside the FTLC-built third-party and allocator C objects. For the conventional two-step Make target, pass `cataclysm` to the same script. Both paths use the terminal release configuration with tiles, sound, translations, tests and precompiled headers off. Both write `cataclysm` in the checkout. The default target always invokes the whole-program compiler. Time that step separately from dependency preparation.
+The Makefile overlay feeds FTLC the game's C++ sources alongside the FTLC-built third-party and allocator C objects. Two coordinate-heavy sources come first because lookup is order-dependent in this compiler. For the conventional two-step Make target, pass `cataclysm` to the same script. Both paths use the terminal release configuration with tiles, sound, translations, tests and precompiled headers off. Both write `cataclysm` in the checkout. The default target always invokes the whole-program compiler. Time that step separately from dependency preparation.
 
 FTLC's layout suggestions and discarded-result warnings remain visible but are nonfatal. Other project warning settings remain in force. The Linux diagnostic adapter uses x86-64 frame pointers and the existing addr2line path. Optimizations can omit inlined calls. Test with disposable data and check the program's exit status at each step.
 

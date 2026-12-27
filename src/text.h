@@ -30,7 +30,8 @@ struct Segment {
 
 struct Paragraph {
     std::vector<Segment> segs;
-    bool separator_before = false;
+    // Kept for separated() callers. The terminal renderer does not consume this hint.
+    [[maybe_unused]] bool separator_before = false;
 
     Paragraph( );
     explicit Paragraph( std::vector<Segment> &s );

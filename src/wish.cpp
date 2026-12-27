@@ -105,8 +105,6 @@ class wish_mutate_callback: public uilist_callback
 {
     public:
         cataimgui::scroll desc_scroll = cataimgui::scroll::none;
-        // Last menu entry
-        int lastlen = 0;
         // Feedback message
         std::string msg;
         bool started = false;
