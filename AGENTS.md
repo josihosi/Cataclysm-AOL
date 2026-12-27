@@ -14,8 +14,10 @@ Use that case to choose what to inspect. For a small change, one good example is
 ## Workspace and branches
 
 Use one ordinary checkout per host. `dev` is the shared development branch on Mac and
-Windows. Reserve `master` for releases. Preserve `dev_w` as legacy Windows history.
-Upstream ports and intentional backups have no active development role.
+Windows. Switch the clean checkout to the branch you need. Leave inactive work on its
+registered GitHub branch after pushing. Reserve `master` for releases. Preserve `dev_w`
+as legacy Windows history. Upstream ports and intentional backups have no active
+development role.
 
 1. Start with `git fetch origin`. Read the registry with `git show origin/dev:AGENTS.md`
    even on feature branches. Check `git status --short --branch` and `git worktree list`.
@@ -42,9 +44,9 @@ Upstream ports and intentional backups have no active development role.
 - `feature/npc-combat-ai` — Mac NPC integration agent, based on `dev` at `78992eef6c6b`.
   Integrate and retire after companion protection, danger response and concealment
   pass playtesting and regression checks.
-- `feature/camp-radio-encounters` — Mac camp radio agent, extra Mac checkout, based on
-  `dev` at `78992eef6c6b`. Integrate and retire after checking dispatch, offscreen
-  encounters and saved positions with NPC movement. The basic bulletin board is in `dev`.
+- `feature/camp-radio-encounters` — Mac camp radio agent, based on `dev` at `78992eef6c6b`.
+  Integrate and retire after checking dispatch, offscreen encounters and saved positions
+  with NPC movement. The basic bulletin board is in `dev`.
 - `fix/dialogue-actions` — Windows dialogue agent, planned branch from `dev` at
   `78992eef6c6b`. No remote branch yet. Keep the Mac WIP private. Windows dialogue
   publication awaits privacy approval. After approval, publish only reviewed changes,
