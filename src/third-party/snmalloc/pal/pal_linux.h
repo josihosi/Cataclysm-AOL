@@ -9,6 +9,9 @@
 #  include <sys/mman.h>
 #  include <sys/prctl.h>
 #  include <syscall.h>
+#  if defined(__FTLC__)
+#    include <linux-madvise.h>
+#  endif
 // __has_include does not reliably determine if we actually have linux/random.h
 // available
 #  if defined(SNMALLOC_HAS_LINUX_RANDOM_H)

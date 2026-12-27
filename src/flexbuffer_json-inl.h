@@ -377,7 +377,7 @@ bool JsonValue::read( std::pair<T, U> &p, bool throw_on_error ) const
 
 // array ~> vector, deque, list
 template < typename T, std::enable_if_t <
-               !std::is_same_v<void, typename T::value_type> > * >
+               !is_json_set<T>::value && !std::is_same_v<void, typename T::value_type> > * >
 auto JsonValue::read( T &v, bool throw_on_error ) const -> decltype( v.front(), true )
 {
     if( !test_array() ) {
@@ -595,7 +595,7 @@ bool JsonValue::read( T &m, bool throw_on_error ) const
 
 // array ~> vector, deque, list
 template < typename T, std::enable_if_t <
-               !std::is_same_v<void, typename T::value_type> > * >
+               !is_json_set<T>::value && !std::is_same_v<void, typename T::value_type> > * >
 auto JsonArray::read( T &v, bool throw_on_error ) const -> decltype( v.front(), true )
 {
     try {

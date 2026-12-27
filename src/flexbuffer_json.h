@@ -269,7 +269,7 @@ class JsonValue : Json
 
         // array ~> vector, deque, list
         template < typename T, std::enable_if_t <
-                       !std::is_same_v<void, typename T::value_type> > * = nullptr
+                       !is_json_set<T>::value && !std::is_same_v<void, typename T::value_type> > * = nullptr
                    >
         auto read( T &v, bool throw_on_error = false ) const -> decltype( v.front(), true );
 
@@ -452,7 +452,7 @@ class JsonArray : JsonWithPath
 
                  // array ~> vector, deque, list
                  template < typename T, std::enable_if_t <
-                                !std::is_same_v<void, typename T::value_type> > * = nullptr
+                                !is_json_set<T>::value && !std::is_same_v<void, typename T::value_type> > * = nullptr
                             >
                  auto read( T &v, bool throw_on_error = false ) const -> decltype( v.front(), true );
 

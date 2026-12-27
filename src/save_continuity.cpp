@@ -14,6 +14,7 @@
 #include "catacharset.h"
 #include "debug.h"
 #include "cata_scope_helpers.h"
+#include "char8_t-remediation/char8_t-remediation.h"
 #include "filesystem.h"
 #include "json.h"
 #include "json_loader.h"
@@ -51,7 +52,7 @@ std::string read_bytes( const fs::path &path )
 {
     std::ifstream stream( path, std::ios::binary );
     if( !stream ) {
-        throw std::runtime_error( "cannot read save protection file: " + path.u8string() );
+        throw std::runtime_error( "cannot read save protection file: " + from_u8string( path.u8string() ) );
     }
     std::ostringstream bytes;
     bytes << stream.rdbuf();
@@ -120,10 +121,10 @@ file_digests inventory( const fs::path &world )
         // replace that storage topology or omit its contents from a generation.
         if( entry.is_symlink() ) {
             throw std::runtime_error( "save protection cannot copy a linked world entry: " +
-                                      entry.path().u8string() );
+                                      from_u8string( entry.path().u8string() ) );
         }
         if( entry.is_regular_file() ) {
-            files.emplace( entry.path().lexically_relative( world ).generic_u8string(),
+            files.emplace( from_u8string( entry.path().lexically_relative( world ).generic_u8string() ),
                            digest( entry.path() ) );
         } else if( !entry.is_directory() ) {
             throw std::runtime_error( "unsupported world file in save protection" );
@@ -148,7 +149,7 @@ bool character_entry( const fs::path &relative, const std::string &character )
 {
     const std::string prefix = base64_encode( character ) + ".";
     for( const auto &component : relative ) {
-        const std::string name = component.u8string();
+        const std::string name = from_u8string( component.u8string() );
         if( name.compare( 0, prefix.size(), prefix ) == 0 ||
             name == base64_encode( character + "_diary" ) + ".json" ) {
             return true;
@@ -207,7 +208,7 @@ void write_retirement( JsonOut &json, const retirement_record &record )
     json.start_object();
     json.member( "character", record.character );
     json.member( "character_id", record.character_id );
-    json.member( "graveyard", record.graveyard.u8string() );
+    json.member( "graveyard", from_u8string( record.graveyard.u8string() ) );
     json.member( "files", record.files );
     json.member( "captured", record.captured );
     json.member( "archive_started", record.archive_started );
@@ -245,7 +246,7 @@ generation read_generation( const fs::path &directory, const fs::path &world )
 {
     JsonObject json = json_loader::from_string( read_bytes( directory /
                       "manifest.json" ) ).get_object();
-    if( json.get_string( "world" ) != world.filename().u8string() ) {
+    if( json.get_string( "world" ) != from_u8string( world.filename().u8string() ) ) {
         throw std::runtime_error( "save protection belongs to a different world" );
     }
     generation result;
@@ -475,7 +476,7 @@ void publish_generation( const fs::path &world, int turn, const std::string &cha
     std::ostringstream bytes;
     JsonOut json( bytes );
     json.start_object();
-    json.member( "world", world.filename().u8string() );
+    json.member( "world", from_u8string( world.filename().u8string() ) );
     json.member( "turn", turn );
     json.member( "character", character );
     json.member( "timestamp", read_bytes( world / fs::u8path( PATH_INFO::world_timestamp() ) ) );
@@ -738,7 +739,7 @@ void restore_prior( const fs::path &world )
     // Caller has not started deserialize. Evict dictionary and parsed-save
     // caches before replacing files; existing owned contexts remain alive.
     zzip::invalidate_world_cache( world );
-    json_loader::invalidate_save_cache( normalized( world ).filename().u8string() );
+    json_loader::invalidate_save_cache( from_u8string( normalized( world ).filename().u8string() ) );
     write_intent( paths.intent, digest( directory / "manifest.json" ) );
     fs::rename( paths.target, paths.failed );
     try {
@@ -782,7 +783,7 @@ bool prepare_load( const fs::path &world, bool &restored )
 void forget( const fs::path &world )
 {
     zzip::invalidate_world_cache( world );
-    json_loader::invalidate_save_cache( normalized( world ).filename().u8string() );
+    json_loader::invalidate_save_cache( from_u8string( normalized( world ).filename().u8string() ) );
     fs::remove_all( storage( world ) );
 }
 }

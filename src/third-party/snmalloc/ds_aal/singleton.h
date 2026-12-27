@@ -10,7 +10,7 @@ namespace snmalloc
    * initialised.  This singleton class is designed to not depend on the
    * runtime.
    */
-  template<class Object, void init(Object*) noexcept>
+  template<class Object, void (*init)(Object*) noexcept>
   class Singleton
   {
     enum class State

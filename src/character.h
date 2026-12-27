@@ -7,6 +7,7 @@
 #include <climits>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <list>
 #include <map>
 #include <optional>
@@ -177,12 +178,13 @@ enum class sleepiness_levels : int {
     EXHAUSTED = 575,
     MASSIVE_SLEEPINESS = 1000
 };
-const std::unordered_map<std::string, sleepiness_levels> sleepiness_level_strs = { {
-        { "TIRED", sleepiness_levels::TIRED },
-        { "DEAD_TIRED", sleepiness_levels::DEAD_TIRED },
-        { "EXHAUSTED", sleepiness_levels::EXHAUSTED },
-        { "MASSIVE_SLEEPINESS", sleepiness_levels::MASSIVE_SLEEPINESS }
-    }
+using sleepiness_level_map = std::unordered_map<std::string, sleepiness_levels>;
+const sleepiness_level_map sleepiness_level_strs =
+    std::initializer_list<sleepiness_level_map::value_type> {
+    { "TIRED", sleepiness_levels::TIRED },
+    { "DEAD_TIRED", sleepiness_levels::DEAD_TIRED },
+    { "EXHAUSTED", sleepiness_levels::EXHAUSTED },
+    { "MASSIVE_SLEEPINESS", sleepiness_levels::MASSIVE_SLEEPINESS }
 };
 
 constexpr inline bool operator>=( const sleepiness_levels &lhs, const sleepiness_levels &rhs )

@@ -23,6 +23,14 @@
 #include "memory_fast.h"
 #include "string_id.h"
 
+// Set-like containers use the insert-based JSON overloads.
+template<typename T, typename = void>
+struct is_json_set : std::false_type {};
+
+template<typename T>
+struct is_json_set<T, std::void_t<typename T::key_type, typename T::value_type>> :
+    std::is_same<typename T::key_type, typename T::value_type> {};
+
 /* Cataclysm-DDA homegrown JSON tools
  * copyright CC-BY-SA-3.0 2013 CleverRaven
  *
@@ -460,7 +468,7 @@ class TextJsonIn
 
         // array ~> vector, deque, list
         template < typename T, typename std::enable_if_t <
-                       !std::is_same_v<void, typename T::value_type> &&
+                       !is_json_set<T>::value && !std::is_same_v<void, typename T::value_type> &&
                        !is_string_like<T>::value
                        > * = nullptr >
         auto read( T &v, bool throw_on_error = false ) -> decltype( v.front(), true ) {
@@ -895,7 +903,7 @@ class JsonOut
         // containers with front() ~> array
         // vector, deque, forward_list, list
         template < typename T, typename std::enable_if_t <
-                       !std::is_same_v<void, typename T::value_type> &&
+                       !is_json_set<T>::value && !std::is_same_v<void, typename T::value_type> &&
                        !is_string_like<T>::value
                        > * = nullptr >
         auto write( const T &container ) -> decltype( container.front(), ( void )0 ) {

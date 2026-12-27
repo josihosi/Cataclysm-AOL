@@ -1138,6 +1138,11 @@ enum { long_short = sizeof(long) == sizeof(int) && FMT_BUILTIN_TYPES };
 using long_type = conditional_t<long_short, int, long long>;
 using ulong_type = conditional_t<long_short, unsigned, unsigned long long>;
 
+#if defined(__FTLC__)
+// Keep customization lookup in associated namespaces on FTLC.
+void format_as() = delete;
+#endif
+
 template <typename T>
 using format_as_result =
     remove_cvref_t<decltype(format_as(std::declval<const T&>()))>;

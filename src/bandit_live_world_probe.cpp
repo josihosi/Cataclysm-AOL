@@ -22,6 +22,7 @@
 #include <unistd.h>
 #endif
 
+#include "char8_t-remediation/char8_t-remediation.h"
 #include "json.h"
 #include "json_loader.h"
 #include "platform_win.h"
@@ -282,7 +283,7 @@ std::string world_tree_sha256( const std::string &world_path )
          !error && iterator != end; iterator.increment( error ) ) {
         const std::filesystem::path relative = iterator->path().lexically_relative( root );
         const bool excluded = std::any_of( relative.begin(), relative.end(), []( const auto & part ) {
-            const std::string value = part.u8string();
+            const std::string value = from_u8string( part.u8string() );
             return value == "harness_runs" || value == "cache" || value == "__pycache__" || value == ".git";
         } );
         if( excluded ) {
@@ -306,7 +307,7 @@ std::string world_tree_sha256( const std::string &world_path )
     static constexpr char domain[] = "caol-world-save:v1\0";
     digest.update( domain, sizeof( domain ) - 1 );
     for( const std::filesystem::path &path : files ) {
-        const std::string relative = path.lexically_relative( root ).generic_u8string();
+        const std::string relative = from_u8string( path.lexically_relative( root ).generic_u8string() );
         std::ifstream input( path, std::ios::binary );
         if( !input ) {
             return "";

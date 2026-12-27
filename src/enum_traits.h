@@ -118,7 +118,7 @@ inline bool operator!( E e )
     return !static_cast<I>( e );
 }
 
-template<typename E>
+template<typename E, std::enable_if_t<std::is_enum_v<E>, int> = 0>
 static E &operator++( E &e )
 {
     using I = std::underlying_type_t<E>;
@@ -129,7 +129,7 @@ static E &operator++( E &e )
     return e;
 }
 
-template<typename E>
+template<typename E, std::enable_if_t<std::is_enum_v<E>, int> = 0>
 static E &operator--( E &e )
 {
     using I = std::underlying_type_t<E>;
