@@ -25,8 +25,8 @@ template <typename E> struct enum_traits;
 template<typename T>
 class generic_factory;
 
-const weather_type_id WEATHER_NULL( "null" );
-const weather_type_id WEATHER_CLEAR( "clear" );
+static const weather_type_id WEATHER_NULL( "null" );
+static const weather_type_id WEATHER_CLEAR( "clear" );
 
 enum class precip_class : int {
     none,

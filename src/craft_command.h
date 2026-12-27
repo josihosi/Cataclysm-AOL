@@ -20,7 +20,7 @@ class read_only_visitable;
 class temp_crafting_inventory;
 template<typename T> struct enum_traits;
 
-const std::string flag_ALWAYS_START_ON_GROUND( "ALWAYS_START_ON_GROUND" );
+static const std::string flag_ALWAYS_START_ON_GROUND( "ALWAYS_START_ON_GROUND" );
 
 /**
 *   enum used by comp_selection to indicate where a component should be consumed from.

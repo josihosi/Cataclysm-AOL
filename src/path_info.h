@@ -8,13 +8,13 @@
 
 enum class holiday : int;
 
-const std::string SAVE_MASTER( "master.gsav" );
-const std::string SAVE_ARTIFACTS( "artifacts.gsav" );
-const std::string SAVE_DIMENSION_DATA( "dimension_data.gsav" );
-const std::string SAVE_EXTENSION( ".sav" );
-const std::string SAVE_EXTENSION_LOG( ".log" );
-const std::string SAVE_EXTENSION_WEATHER( ".weather" );
-const std::string SAVE_EXTENSION_SHORTCUTS( ".shortcuts" );
+static const std::string SAVE_MASTER( "master.gsav" );
+static const std::string SAVE_ARTIFACTS( "artifacts.gsav" );
+static const std::string SAVE_DIMENSION_DATA( "dimension_data.gsav" );
+static const std::string SAVE_EXTENSION( ".sav" );
+static const std::string SAVE_EXTENSION_LOG( ".log" );
+static const std::string SAVE_EXTENSION_WEATHER( ".weather" );
+static const std::string SAVE_EXTENSION_SHORTCUTS( ".shortcuts" );
 
 namespace PATH_INFO
 {

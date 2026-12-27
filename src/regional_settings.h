@@ -24,9 +24,9 @@ class JsonObject;
 class JsonValue;
 class mapgendata;
 
-const oter_str_id oter_ravine_floor( "ravine_floor" );
+static const oter_str_id oter_ravine_floor( "ravine_floor" );
 
-const region_settings_id DEFAULT_REGION( "default" );
+static const region_settings_id DEFAULT_REGION( "default" );
 
 class building_bin
 {

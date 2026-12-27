@@ -27,7 +27,7 @@ struct itype;
 template <typename T> class generic_factory;
 enum class bp_type;
 
-const matec_id tec_none( "tec_none" );
+static const matec_id tec_none( "tec_none" );
 
 class weapon_category
 {
