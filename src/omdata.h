@@ -163,7 +163,7 @@ inline auto format_as( type t )
 }
 
 /** For the purposes of iteration. */
-const std::array<type, 4> all = {{ type::north, type::east, type::south, type::west }};
+static const std::array<type, 4> all = {{ type::north, type::east, type::south, type::west }};
 const size_t size = all.size();
 
 /** Number of bits needed to store directions. */

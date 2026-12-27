@@ -92,7 +92,7 @@ static const std::array<std::string, 5> mapgen_suffixes = { {
     }
 };
 
-const std::array < type, 1 + om_direction::bits > all = { {
+static const std::array < type, 1 + om_direction::bits > all = { {
         { UTF8_getch( LINE_XXXX_S ), 4, unconnected,  0, "_isolated"  }, // 0  ----
         { UTF8_getch( LINE_XOXO_S ), 2, end_piece,    2, "_end_south" }, // 1  ---n
         { UTF8_getch( LINE_OXOX_S ), 2, end_piece,    1, "_end_west"  }, // 2  --e-
