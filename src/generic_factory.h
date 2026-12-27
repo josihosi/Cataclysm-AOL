@@ -714,7 +714,7 @@ struct supports_proportional : std::false_type { };
 
 template<typename T>
 struct supports_proportional<T, std::void_t<decltype( std::declval<T &>() *= std::declval<float>() )
->> : std::true_type {};
+>> : std::bool_constant<!std::is_enum_v<T>> {};
 
 template<typename T, typename = std::void_t<>>
 struct supports_proportional_handler : std::false_type {};

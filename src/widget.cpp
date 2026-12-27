@@ -1264,7 +1264,6 @@ std::string widget::color_text_function_string( const avatar &ava, unsigned int 
         case widget_var::carry_weight_value:
             desc = display::carry_weight_value_color( ava );
             break;
-            break;
         case widget_var::date_text:
             desc.first = display::date_string();
             break;

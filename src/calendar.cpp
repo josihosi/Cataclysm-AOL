@@ -163,7 +163,7 @@ static std::pair<units::angle, units::angle> sun_ra_declination(
     const rl_vec3d rot( eclip.x, eclip.y * cos( obliquity ), eclip.y * sin( obliquity ) );
     const units::angle right_ascension = atan2( rot.xy() );
     const units::angle declination = units::asin( rot.z );
-    return { right_ascension, declination };
+    return std::pair<units::angle, units::angle>( right_ascension, declination );
 }
 
 static units::angle sidereal_time_at( season_effective_time t, units::angle longitude,

@@ -4432,7 +4432,7 @@ std::vector<iteminfo> item::get_info( bool showtext ) const
 
 std::vector<iteminfo> item::get_info( bool showtext, int batch ) const
 {
-    return get_info( showtext ? &iteminfo_query::all : &iteminfo_query::notext, batch );
+    return get_info( showtext ? &( iteminfo_query::all ) : &iteminfo_query::notext, batch );
 }
 
 std::vector<iteminfo> item::get_info( const iteminfo_query *parts, int batch ) const
@@ -4441,7 +4441,7 @@ std::vector<iteminfo> item::get_info( const iteminfo_query *parts, int batch ) c
     const bool debug = g != nullptr && debug_mode;
 
     if( parts == nullptr ) {
-        parts = &iteminfo_query::all;
+        parts = &( iteminfo_query::all );
     }
 
     if( !is_null() ) {
@@ -4570,7 +4570,7 @@ std::string item::info( bool showtext, std::vector<iteminfo> &iteminfo ) const
 
 std::string item::info( bool showtext, std::vector<iteminfo> &iteminfo, int batch ) const
 {
-    return info( iteminfo, showtext ? &iteminfo_query::all : &iteminfo_query::notext, batch );
+    return info( iteminfo, showtext ? &( iteminfo_query::all ) : &iteminfo_query::notext, batch );
 }
 
 std::string item::info( std::vector<iteminfo> &info, const iteminfo_query *parts, int batch ) const

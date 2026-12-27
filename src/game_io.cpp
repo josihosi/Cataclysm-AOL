@@ -1231,7 +1231,7 @@ bool game::save()
         // save, including any persisted crossing acknowledgement above.
         bandit_live_world_probe::record_certification_save_receipt(
             to_turns<int>( calendar::turn - calendar::turn_zero ),
-            PATH_INFO::world_base_save_path().get_unrelative_path().u8string() );
+            from_u8string( PATH_INFO::world_base_save_path().get_unrelative_path().u8string() ) );
 #if defined(EMSCRIPTEN)
         // This will allow the window to be closed without a prompt, until do_turn()
         // is called.

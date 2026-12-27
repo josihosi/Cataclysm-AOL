@@ -524,11 +524,11 @@ namespace
 {
 bool should_skip_nonruntime_json_file( const cata_path &file )
 {
-    const std::string filename = file.get_unrelative_path().filename().generic_u8string();
+    const std::string filename = from_u8string( file.get_unrelative_path().filename().generic_u8string() );
     if( filename == "summary_registry.json" ) {
         return true;
     }
-    const std::string full_path = file.get_unrelative_path().generic_u8string();
+    const std::string full_path = from_u8string( file.get_unrelative_path().generic_u8string() );
     return full_path.find( "npcs/Backgrounds/Summaries_short/" ) != std::string::npos ||
            full_path.find( "npcs/Backgrounds/Summaries_extra/" ) != std::string::npos;
 }

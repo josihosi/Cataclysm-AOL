@@ -2532,7 +2532,7 @@ void worldfactory::delete_world( const std::string &worldname, const bool delete
             continue;
         }
         if( !remove_file( file ) ) {
-            throw std::runtime_error( "World reset could not remove " + file.get_unrelative_path().u8string() );
+            throw std::runtime_error( "World reset could not remove " + from_u8string( file.get_unrelative_path().u8string() ) );
         }
     }
 

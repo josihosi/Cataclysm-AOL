@@ -179,11 +179,16 @@ class flat_set : private Compare, Data
         }
 
         using Data::clear;
-        using Data::erase;
+        typename Data::iterator erase( const_iterator pos ) {
+            return Data::erase( pos );
+        }
+        typename Data::iterator erase( const_iterator first, const_iterator last ) {
+            return Data::erase( first, last );
+        }
         size_type erase( const value_type &value ) {
             auto at = find( value );
             if( at != end() ) {
-                erase( at );
+                Data::erase( at );
                 return 1;
             }
             return 0;

@@ -167,7 +167,7 @@ void relic::add_passive_effect( const enchantment &nench )
 template<typename T>
 void relic_procgen_data::enchantment_value_passive<T>::load( const JsonObject &jo )
 {
-    mandatory( jo, was_loaded, "type", type );
+    mandatory( jo, was_loaded, "type", this->type );
     optional( jo, was_loaded, "power_per_increment", power_per_increment, 1 );
     optional( jo, was_loaded, "increment", increment, 1 );
     optional( jo, was_loaded, "min_value", min_value, 0 );

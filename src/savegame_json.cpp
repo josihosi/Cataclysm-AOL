@@ -4901,7 +4901,8 @@ void serialize( const recipe_subset &value, JsonOut &jsout )
 void deserialize( recipe_subset &value, const JsonArray &ja )
 {
     value.clear();
-    for( std::string && recipe_id_string : ja ) {
+    for( const JsonValue &recipe_value : ja ) {
+        std::string recipe_id_string = recipe_value.get_string();
         recipe_id rid( std::move( recipe_id_string ) );
         if( !rid.is_valid() && rid != recipe_id::NULL_ID() ) {
             DebugLog( DebugLevel::D_WARNING, DebugClass::D_MAIN )

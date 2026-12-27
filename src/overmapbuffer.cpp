@@ -1050,7 +1050,7 @@ void overmapbuffer::bootstrap_predator_positions()
         const cata_path root = compressed ? PATH_INFO::current_dimension_save_path() /
                                zzip_overmap_directory : PATH_INFO::current_dimension_save_path();
         for( const auto &path : get_files_from_path( "o.", root, false, false ) ) {
-            const std::string name = path.get_unrelative_path().filename().u8string();
+            const std::string name = from_u8string( path.get_unrelative_path().filename().u8string() );
             int x = 0;
             int y = 0;
             char prefix = 0;
@@ -1502,7 +1502,7 @@ void overmapbuffer::bootstrap_migo_positions()
     // rebuild per loaded legacy world can find a committed migrated carrier.
     // This is not used by steady activation queries, and reads no submaps.
     for( const auto &path : get_files_from_path( "o.", root, false, false ) ) {
-        const std::string name = path.get_unrelative_path().filename().u8string();
+        const std::string name = from_u8string( path.get_unrelative_path().filename().u8string() );
         int x = 0;
         int y = 0;
         char prefix = 0;

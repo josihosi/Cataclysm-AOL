@@ -2366,9 +2366,8 @@ static void draw_throw_aim( const target_ui &ui, const Character &you, const cat
             { accuracy_grazing, '|', "magenta", translate_marker_context( "aim_confidence", "Graze" ) }
         }
     };
-    static const std::vector<confidence_rating> confidence_config_object = {{
-            { accuracy_grazing, '*', "white", translate_marker_context( "aim_confidence", "Hit" ) }
-        }
+    static const std::vector<confidence_rating> confidence_config_object = {
+        { accuracy_grazing, '*', "white", translate_marker_context( "aim_confidence", "Hit" ) }
     };
     const auto &confidence_config = target != nullptr ?
                                     confidence_config_critter : confidence_config_object;

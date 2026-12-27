@@ -89,7 +89,7 @@ class scores_ui_impl : public cataimgui::window
 
         int monster_kills = 0;
         int npc_kills = 0;
-        int total_kills = 0;
+        [[maybe_unused]] int total_kills = 0;
 
         cataimgui::scroll s = cataimgui::scroll::none;
 

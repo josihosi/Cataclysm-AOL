@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "flexbuffer_json.h"
+#include "std_hash_fs_path.h"
 
 class mmap_file;
-struct std_fs_path_hash;
 /**
  * A 'zstandard zip'. A basic implementation of an archive consisting of independently decompressable entries.
  * The archive is implemented as concatenated zstd frames with a flexbuffer footer describing the contents.

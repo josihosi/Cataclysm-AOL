@@ -793,7 +793,7 @@ class ecology_watch_session
             std::filesystem::path artifact_directory;
             if( run_directory != nullptr && run_directory[0] != '\0' ) {
                 artifact_directory = std::filesystem::u8path( run_directory );
-                identity.run_identity = artifact_directory.filename().generic_u8string();
+                identity.run_identity = from_u8string( artifact_directory.filename().generic_u8string() );
             } else {
                 artifact_directory = PATH_INFO::world_base_save_path().get_unrelative_path() /
                                      "screenshots";
@@ -832,7 +832,7 @@ class ecology_watch_session
                         ( candidate + ".tmp.png" );
                 remove_file( temporary_json_path );
                 remove_file( temporary_screenshot_path );
-                const bool json_written = write_to_file( temporary_json_path.generic_u8string(),
+                const bool json_written = write_to_file( from_u8string( temporary_json_path.generic_u8string() ),
                 [&bundle]( std::ostream & output ) {
                     output << bundle.payload;
                 }, "ecology incident" );
@@ -841,7 +841,7 @@ class ecology_watch_session
                     return false;
                 }
                 const bool screenshot_written = g->take_screenshot(
-                                                    temporary_screenshot_path.generic_u8string() );
+                                                    from_u8string( temporary_screenshot_path.generic_u8string() ) );
                 if( !screenshot_written ) {
                     remove_file( temporary_json_path );
                     remove_file( temporary_screenshot_path );

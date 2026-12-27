@@ -682,7 +682,7 @@ enum class background_summary_text_target : int {
 
 int summary_file_generation_priority( const std::filesystem::path &path )
 {
-    const std::string filename = path.filename().generic_u8string();
+    const std::string filename = from_u8string( path.filename().generic_u8string() );
     if( filename.rfind( "generated_", 0 ) == 0 ) {
         return 0;
     }
@@ -896,8 +896,8 @@ void load_background_summary_dir( const cata_path &summary_root,
         if( lhs_generation != rhs_generation ) {
             return lhs_generation < rhs_generation;
         }
-        const std::string lhs_stem = lhs.stem().generic_u8string();
-        const std::string rhs_stem = rhs.stem().generic_u8string();
+        const std::string lhs_stem = from_u8string( lhs.stem().generic_u8string() );
+        const std::string rhs_stem = from_u8string( rhs.stem().generic_u8string() );
         if( lhs_stem != rhs_stem ) {
             return lhs_stem < rhs_stem;
         }
@@ -944,7 +944,7 @@ std::vector<std::string> background_summary_root_keys( const std::vector<cata_pa
     std::vector<std::string> keys;
     keys.reserve( roots.size() );
     for( const cata_path &root : roots ) {
-        keys.push_back( root.get_unrelative_path().generic_u8string() );
+        keys.push_back( from_u8string( root.get_unrelative_path().generic_u8string() ) );
     }
     return keys;
 }
@@ -3157,9 +3157,9 @@ bool should_attempt_parse( const std::string &line )
     }
     cfg.api_model = get_option<std::string>( "LLM_INTENT_API_MODEL" );
     if( cfg.backend == "chatgpt" ) {
-        cfg.chatgpt_profile = std::filesystem::absolute(
+        cfg.chatgpt_profile = from_u8string( std::filesystem::absolute(
                                   std::filesystem::u8path( PATH_INFO::user_dir() ) /
-                                  "chatgpt-sign-in" ).u8string();
+                                  "chatgpt-sign-in" ).u8string() );
         cfg.chatgpt_model = get_option<std::string>( "LLM_INTENT_CHATGPT_MODEL" );
     }
     cfg.ollama_url = get_option<std::string>( "LLM_INTENT_OLLAMA_URL" );

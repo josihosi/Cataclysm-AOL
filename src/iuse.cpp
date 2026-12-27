@@ -6760,11 +6760,11 @@ std::optional<int> iuse::radiocar( Character *p, item_location &it, const tripoi
         return c.has_flag( flag_RADIOCARITEM );
     } );
     if( bomb_it == nullptr ) {
-        choice = uilist( _( "Using RC car:" ), {
+        choice = uilist( _( "Using RC car:" ), std::vector<std::string>{
             _( "Turn on" ), _( "Put a bomb to car" )
         } );
     } else {
-        choice = uilist( _( "Using RC car:" ), {
+        choice = uilist( _( "Using RC car:" ), std::vector<std::string>{
             _( "Turn on" ), bomb_it->tname()
         } );
     }

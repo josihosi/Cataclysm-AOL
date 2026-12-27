@@ -166,7 +166,7 @@ class cata_path
 };
 
 template <>
-struct fmt::formatter<cata_path> : formatter<std::string_view> {
+struct fmt::formatter<cata_path> : formatter<fmt::string_view> {
     auto format( const cata_path &path, fmt::format_context &ctx ) const -> decltype( ctx.out() );
 };
 

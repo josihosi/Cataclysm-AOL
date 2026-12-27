@@ -3192,14 +3192,14 @@ void monster::disable_special( const std::string &special_name )
 
 bool monster::special_available( std::string_view special_name ) const
 {
-    std::map<std::string, mon_special_attack>::const_iterator iter = special_attacks.find(
+    const auto iter = special_attacks.find(
                 special_name );
     return iter != special_attacks.end() && iter->second.enabled && iter->second.cooldown == 0;
 }
 
 bool monster::has_special( const std::string &special_name ) const
 {
-    std::map<std::string, mon_special_attack>::const_iterator iter = special_attacks.find(
+    const auto iter = special_attacks.find(
                 special_name );
     return iter != special_attacks.end() && iter->second.enabled;
 }

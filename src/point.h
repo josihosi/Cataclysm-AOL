@@ -403,8 +403,6 @@ struct hash<point> {
         x *= 0x94d049bb133111ebU;
         x ^= x >> 31;
         return x;
-
-        return x;
     }
 };
 } // namespace std

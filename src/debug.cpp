@@ -70,7 +70,12 @@
 #       include <unwind.h>
 #       include <dlfcn.h>
 #   else
-#       include <execinfo.h>
+#       if defined(__FTLC__) && defined(__linux__) && defined(__x86_64__)
+#           include "ftlc_trace.h"
+#           define CATA_FTLC_TRACE
+#       else
+#           include <execinfo.h>
+#       endif
 #       include <unistd.h>
 #   endif
 #endif
@@ -1487,8 +1492,20 @@ void debug_write_backtrace( std::ostream &out )
     // BACKTRACE is not supported under CYGWIN!
     ( void ) out;
 #   else
+#       if defined(CATA_FTLC_TRACE)
+    const int count = ftlc_trace::capture( bt, bt_cnt );
+    auto frames = ftlc_trace::describe( bt, count );
+    std::vector<char *> funcNames;
+    for( std::string &frame : frames ) {
+        funcNames.push_back( frame.data() );
+    }
+    if( !count ) {
+        out << "\n    Could not capture stack frames";
+    }
+#       else
     int count = backtrace( bt, bt_cnt );
     char **funcNames = backtrace_symbols( bt, count );
+#       endif
     for( int i = 0; i < count; ++i ) {
         write_demangled_frame( out, funcNames[i] );
     }
@@ -1616,7 +1633,9 @@ void debug_write_backtrace( std::ostream &out )
     if( !addresses.empty() ) {
         call_addr2line( last_binary_name, addresses );
     }
+#       if !defined(CATA_FTLC_TRACE)
     free( funcNames );  // NOLINT( bugprone-multi-level-implicit-pointer-conversion )
+#       endif
 #   endif
 #endif
 }

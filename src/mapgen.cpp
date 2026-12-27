@@ -1406,9 +1406,7 @@ class mapgen_value
 
             void check_consistent_with(
                 const value_source &o, const std::string &context ) const override {
-                if( const null_source *other = dynamic_cast<const null_source *>( &o ) ) {
-                    // OK
-                } else {
+                if( !dynamic_cast<const null_source *>( &o ) ) {
                     debugmsg( "inconsistent default types for %s", context );
                 }
             }

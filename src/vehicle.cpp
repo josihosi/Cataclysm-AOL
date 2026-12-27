@@ -860,8 +860,9 @@ bool vehicle::precollision_check( units::angle &angle, map &here, bool follow_pr
         if( stop ) {
             break;
         }
-        const optional_vpart_position ovp = here.veh_at( { elem, sm_pos.z() } );
-        if( here.impassable_ter_furn( { elem, sm_pos.z() } ) || ( ovp &&
+        const tripoint_bub_ms location( elem, sm_pos.z() );
+        const optional_vpart_position ovp = here.veh_at( location );
+        if( here.impassable_ter_furn( location ) || ( ovp &&
                 &ovp->vehicle() != this ) ) {
             stop = true;
             break;
@@ -875,8 +876,8 @@ bool vehicle::precollision_check( units::angle &angle, map &here, bool follow_pr
             }
         }
         bool its_a_pet = false;
-        if( creatures.creature_at( {elem, sm_pos.z()} ) ) {
-            npc *guy = creatures.creature_at<npc>( { elem, sm_pos.z() } );
+        if( creatures.creature_at( location ) ) {
+            npc *guy = creatures.creature_at<npc>( location );
             if( guy && !guy->in_vehicle ) {
                 stop = true;
                 break;

@@ -91,8 +91,7 @@ class tiny_bitset
         }
 
         friend void swap( tiny_bitset &lhs, tiny_bitset &rhs ) noexcept {
-            using namespace std;
-            swap( lhs.storage_, rhs.storage_ );
+            std::swap( lhs.storage_, rhs.storage_ );
         }
 
         // NOLINTNEXTLINE(cata-large-inline-function)

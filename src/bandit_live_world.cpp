@@ -6510,7 +6510,7 @@ local_handoff_commit_result start_local_pair_alternate_watch_reposition(
             outing.activation.elapsed_minutes( activation_timer::watch_progress,
                     outing.assessment.last_progress_minutes, current_minutes ) < 2 * 60 ) ) ||
         !interrupted_reposition_pin_is_current( outing ) ||
-        outing.casualty_ids.size() > 0 || outing.resolved_member_ids.size() > 0 ) {
+        !outing.casualty_ids.empty() || !outing.resolved_member_ids.empty() ) {
         return local_handoff_commit_result::rejected;
     }
 

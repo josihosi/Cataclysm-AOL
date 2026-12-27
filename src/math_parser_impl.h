@@ -205,7 +205,6 @@ constexpr double thingie::eval( const_dialogue const &d ) const
         []( ass_oper const & /* v */ ) -> double
         {
             throw math::runtime_error( "Cannot use assignment operators from eval context" );
-            return 0.0;
         },
         [&d]( auto const & v ) -> double
         {

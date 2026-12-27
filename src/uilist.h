@@ -544,7 +544,7 @@ class uilist // NOLINT(cata-xy)
         float extra_space_right;
         std::vector<int> fentries;
         std::map<input_event, int, std::function<bool( const input_event &, const input_event & )>>
-        keymap { input_event::compare_type_mod_code };
+        keymap = decltype( keymap )( input_event::compare_type_mod_code );
 
         weak_ptr_fast<uilist_impl> ui;
 
