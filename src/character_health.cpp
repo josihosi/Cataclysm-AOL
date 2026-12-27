@@ -2300,17 +2300,13 @@ void Character::invalidate_leak_level_cache()
 
 int Character::get_stamina() const
 {
-    if( is_npc() ) {
-        // No point in doing a bunch of checks on NPCs for now since they can't use stamina.
-        return get_stamina_max();
-    }
     return stamina;
 }
 
 int Character::get_stamina_max() const
 {
     if( is_npc() ) {
-        // No point in doing a bunch of checks on NPCs for now since they can't use stamina.
+        // Keep the existing NPC capacity independent of avatar cardio progression.
         return 10000;
     }
     // Since adding cardio, 'player_max_stamina' is really 'base max stamina' and gets further modified
@@ -2335,8 +2331,7 @@ void Character::set_stamina( int new_stamina )
 
 void Character::mod_stamina( int mod )
 {
-    // TODO: Make NPCs smart enough to use stamina
-    if( is_npc() || has_trait( trait_DEBUG_STAMINA ) ) {
+    if( has_trait( trait_DEBUG_STAMINA ) ) {
         return;
     }
 

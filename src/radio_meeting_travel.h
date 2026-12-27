@@ -9,6 +9,7 @@
 class avatar;
 class Character;
 class character_id;
+class map;
 class mission;
 class npc;
 class vehicle;
@@ -24,6 +25,9 @@ bool has_traveler_order( const npc &who );
 bool handle_traveler_arrival( npc &who );
 void service_traveler( npc &who );
 bool has_camp_order( const npc &who );
+// Only the accepted, still-current order may cross on its own waypoint.
+bool owns_travel_goal( const npc &who );
+bool step_out_of_bubble( npc &who, map &here );
 bool detour_outbound_camp_step( npc &who );
 bool handle_camp_arrival( npc &who );
 bool bandit_regrouping( const npc &speaker, int mission_uid );

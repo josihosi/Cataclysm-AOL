@@ -83,6 +83,9 @@ enum quit_status {
     QUIT_WATCH,     // Died, and watching aftermath
 };
 
+// Player input can save between advancing the clock and running the NPCs.
+enum class npc_turn_phase : unsigned char { complete, pending, restored };
+
 enum safe_mode_type {
     SAFE_MODE_OFF = 0, // Moving always allowed
     SAFE_MODE_ON = 1, // Moving allowed, but if a new monsters spawns, go to SAFE_MODE_STOP
@@ -669,6 +672,8 @@ class game
         /** Makes any nearby NPCs on the overmap active. */
         void load_npcs();
         void load_npcs( map *here );
+        // After strategic travel, keep continuous local owners and admit newcomers.
+        void reconcile_npcs_after_travel();
 
         /** NPCs who saw player interacting with their stuff (disassembling, cutting etc)
         * will notify the player that thievery was witnessed and make angry at the player. */
@@ -1259,6 +1264,7 @@ class game
         bool save_is_dirty; // NOLINT(cata-serialize)
         /** True if the game has just started or loaded, else false. */
         bool new_game = false; // NOLINT(cata-serialize)
+        npc_turn_phase npc_turn = npc_turn_phase::complete;
 
         tripoint_bub_ms ter_view_p; // NOLINT(cata-serialize)
         catacurses::window w_terrain; // NOLINT(cata-serialize)

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -72,6 +73,7 @@
 #include "pocket_type.h"
 #include "point.h"
 #include "projectile.h"
+#include "projectile_obstacle.h"
 #include "ret_val.h"
 #include "rng.h"
 #include "semantic_surface.h"
@@ -278,6 +280,14 @@ class target_ui
         aim_type get_selected_aim_type() const;
 
         int get_sight_dispersion() const;
+
+        ranged_aim_preview aim_preview( const item &weapon ) const {
+            return ranged_aim_preview( *you, dst, dst_critter, traj, &weapon );
+        }
+
+        const target_handler::trajectory &aim_path() const {
+            return traj;
+        }
 
     private:
         enum class Status : int {
@@ -1092,6 +1102,16 @@ void npc::pretend_fire( npc *source, int shots, item &gun )
     }
 }
 
+static void modify_gun_impact( const Character &shooter, damage_instance &impact )
+{
+    for( damage_unit &elem : impact.damage_units ) {
+        elem.amount = shooter.enchantment_cache->modify_value( enchant_vals::mod::RANGED_DAMAGE,
+            elem.amount );
+        elem.res_pen = shooter.enchantment_cache->modify_value( enchant_vals::mod::RANGED_ARMOR_PENETRATION,
+            elem.res_pen );
+    }
+}
+
 int Character::fire_gun( const tripoint_bub_ms &target, int shots )
 {
     map &here = get_map();
@@ -1231,11 +1251,7 @@ int Character::fire_gun( map &here, const tripoint_bub_ms &target, int shots, it
                                           itype_id::NULL_ID();
         projectile proj = make_gun_projectile( gun, *this );
 
-        for( damage_unit &elem : proj.impact.damage_units ) {
-            elem.amount = enchantment_cache->modify_value( enchant_vals::mod::RANGED_DAMAGE, elem.amount );
-            elem.res_pen = enchantment_cache->modify_value( enchant_vals::mod::RANGED_ARMOR_PENETRATION,
-                           elem.res_pen );
-        }
+        modify_gun_impact( *this, proj.impact );
 
         dispersion_sources dispersion = total_gun_dispersion( gun, recoil_total(), proj.shot_spread );
 
@@ -1555,15 +1571,22 @@ int Character::throwing_dispersion( const item &to_throw, Creature *critter,
     return std::max( 0, dispersion );
 }
 
+static std::optional<int> throw_assist_strength( const Character &guy )
+{
+    if( guy.is_mounted() ) {
+        const int strength = guy.mounted_creature->mech_str_addition();
+        if( strength != 0 ) {
+            return strength;
+        }
+    }
+    return std::nullopt;
+}
+
 static std::optional<int> character_throw_assist( const Character &guy )
 {
-    std::optional<int> throw_assist = std::nullopt;
-    if( guy.is_mounted() ) {
-        auto *mons = guy.mounted_creature.get();
-        if( mons->mech_str_addition() != 0 ) {
-            throw_assist = mons->mech_str_addition();
-            mons->use_mech_power( 3_kJ );
-        }
+    const std::optional<int> throw_assist = throw_assist_strength( guy );
+    if( throw_assist ) {
+        guy.mounted_creature->use_mech_power( 3_kJ );
     }
     return throw_assist;
 }
@@ -1578,24 +1601,46 @@ static float throwing_skill_adjusted( const Character &guy )
     return skill_level;
 }
 
-int Character::thrown_item_adjusted_damage( const item &thrown ) const
+static int throw_damage_bonus( const Character &who, const item &thrown,
+                               const std::optional<int> &throw_assist )
 {
-    const std::optional<int> throw_assist = character_throw_assist( *this );
-    const bool do_railgun = has_active_bionic( bio_railgun ) && thrown.made_of_any( ferric ) &&
+    const bool do_railgun = who.has_active_bionic( bio_railgun ) && thrown.made_of_any( ferric ) &&
                             !throw_assist;
 
     // The damage dealt due to item's weight, player's strength, and skill level
     // Up to str/2 or weight/100g (lower), so 10 str is 5 damage before multipliers
     // Railgun doubles the effective strength
     ///\ARM_STR increases throwing damage
-    double stats_mod = do_railgun ? get_str() : ( get_arm_str() / 2.0 );
+    double stats_mod = do_railgun ? who.get_str() : ( who.get_arm_str() / 2.0 );
     stats_mod = throw_assist ? *throw_assist / 2.0 : stats_mod;
     // modify strength impact based on skill level, clamped to [0.15 - 1]
     // mod = mod * [ ( ( skill / max_skill ) * 0.85 ) + 0.15 ]
     stats_mod *= ( std::min( static_cast<float>( MAX_SKILL ),
-                             get_skill_level( skill_throw ) ) /
+                             who.get_skill_level( skill_throw ) ) /
                    static_cast<double>( MAX_SKILL ) ) * 0.85 + 0.15;
     return stats_mod;
+}
+
+int Character::thrown_item_adjusted_damage( const item &thrown ) const
+{
+    return throw_damage_bonus( *this, thrown, character_throw_assist( *this ) );
+}
+
+static void modify_throw_impact( const Character &who, damage_instance &impact,
+                                 units::mass weight, int bonus )
+{
+    impact.add_damage( damage_bash, std::min( weight / 100.0_gram, static_cast<double>( bonus ) ) );
+    impact.add_damage( damage_bash,
+                       who.enchantment_cache->get_value_add( enchant_vals::mod::THROW_DAMAGE ) );
+    impact.mult_damage( 1 + who.enchantment_cache->get_value_multiply(
+                            enchant_vals::mod::THROW_DAMAGE ) );
+}
+
+static void apply_throw_penetration( damage_instance &impact, float skill_level )
+{
+    for( damage_unit &du : impact.damage_units ) {
+        du.res_pen += skill_level / 2.0f;
+    }
 }
 
 projectile Character::thrown_item_projectile( const item &thrown ) const
@@ -1622,10 +1667,7 @@ int Character::thrown_item_total_damage_raw( const item &thrown ) const
     }
     // Some minor (skill/2) armor piercing for skillful throws
     // Not as much as in melee, though
-    const float skill_level = throwing_skill_adjusted( *this );
-    for( damage_unit &du : proj.impact.damage_units ) {
-        du.res_pen += skill_level / 2.0f;
-    }
+    apply_throw_penetration( proj.impact, throwing_skill_adjusted( *this ) );
 
     int total_damage = 0;
     for( damage_unit &du : proj.impact.damage_units ) {
@@ -1663,12 +1705,7 @@ dealt_projectile_attack Character::throw_item( const tripoint_bub_ms &target, co
     const bool do_railgun = has_active_bionic( bio_railgun ) && thrown.made_of_any( ferric ) &&
                             !throw_assist;
 
-    impact.add_damage( damage_bash, std::min( weight / 100.0_gram,
-                       static_cast<double>( thrown_item_adjusted_damage( thrown ) ) ) );
-
-    impact.add_damage( damage_bash,
-                       enchantment_cache->get_value_add( enchant_vals::mod::THROW_DAMAGE ) );
-    impact.mult_damage( 1 + enchantment_cache->get_value_multiply( enchant_vals::mod::THROW_DAMAGE ) );
+    modify_throw_impact( *this, impact, weight, thrown_item_adjusted_damage( thrown ) );
     if( thrown.has_flag( flag_ACT_ON_RANGED_HIT ) ) {
         proj_effects.insert( ammo_effect_ACT_ON_RANGED_HIT );
         thrown.active = true;
@@ -1726,9 +1763,7 @@ dealt_projectile_attack Character::throw_item( const tripoint_bub_ms &target, co
 
     // Some minor (skill/2) armor piercing for skillful throws
     // Not as much as in melee, though
-    for( damage_unit &du : impact.damage_units ) {
-        du.res_pen += skill_level / 2.0f;
-    }
+    apply_throw_penetration( impact, skill_level );
     // handling for tangling thrown items
     if( thrown.has_flag( flag_TANGLE ) ) {
         proj_effects.insert( ammo_effect_TANGLE );
@@ -1921,6 +1956,48 @@ static int print_steadiness( const catacurses::window &w, int line_number, doubl
     return line_number;
 }
 
+ranged_aim_preview::ranged_aim_preview( const Character &shooter, const tripoint_bub_ms &dst,
+                                        const Creature *known, const target_handler::trajectory &path, const item *gun,
+                                        const item *thrown ) :
+    target( rl_dist( shooter.pos_bub(), dst ), known ? known->ranged_target_size() :
+            ( gun ? get_map().ranged_target_size( dst ) : 1.0 ),
+            get_map().ambient_light_at( dst ), shooter.sees( get_map(), dst ) )
+{
+    if( !known || path.empty() || path.back() != dst ) {
+        return;
+    }
+    const auto effects = gun ? gun->ammo_effects() : std::set<ammo_effect_str_id>();
+    const bool penetrates = gun && projectile_can_penetrate( firearm_projectile_speed, effects );
+    const auto edge = projectile_exposure_at( get_map(), shooter.pos_bub(), *known, path,
+        path.size() - 1, &shooter, penetrates );
+    exposed = edge.exposed_fraction();
+    if( edge.kind != projectile_exposure::obstacle::shoot ) {
+        return;
+    }
+    if( gun ) {
+        // Avoid make_gun_projectile here. It rolls recovery and drops.
+        const bool pellet = gun->has_ammo() && gun->ammo_data()->ammo->count > 1 &&
+                            rl_dist( shooter.pos_bub(), edge.approach ) > 1;
+        damage_instance impact = gun->gun_damage( true, pellet );
+        if( !pellet ) {
+            modify_gun_impact( shooter, impact );
+        }
+        exposed = edge.estimated_hit_fraction( impact, effects.count( ammo_effect_LASER ) );
+    } else if( thrown ) {
+        // Aiming must neither spend mech power nor roll random shatter damage.
+        damage_instance impact = thrown->base_damage_thrown();
+        // plthrow splits off one charge only after the player confirms.
+        units::mass weight = thrown->weight();
+        if( thrown->count_by_charges() && thrown->charges > 1 ) {
+            weight /= thrown->charges;
+        }
+        modify_throw_impact( shooter, impact, weight,
+                             throw_damage_bonus( shooter, *thrown, throw_assist_strength( shooter ) ) );
+        apply_throw_penetration( impact, throwing_skill_adjusted( shooter ) );
+        exposed = edge.estimated_hit_fraction( impact, false );
+    }
+}
+
 static double confidence_estimate( const Target_attributes &attributes,
                                    const dispersion_sources &dispersion )
 {
@@ -1933,7 +2010,15 @@ static double confidence_estimate( const Target_attributes &attributes,
         return 2 * attributes.size;
     }
     double max_lateral_offset = iso_tangent( attributes.range, units::from_arcmin( dispersion.max() ) );
-    return 1 / ( max_lateral_offset / attributes.size );
+    return max_lateral_offset > 0.0 ? attributes.size / max_lateral_offset :
+           ( attributes.size > 0.0 ? std::numeric_limits<double>::max() : 0.0 );
+}
+
+double ranged_aim_preview::chance( const dispersion_sources &dispersion, double aim_level ) const
+{
+    // Cap each cumulative quality band before applying the exposed share.
+    // Even a perfectly aimed shot can intersect the protected part.
+    return exposed * std::clamp( aim_level * confidence_estimate( target, dispersion ), 0.0, 1.0 );
 }
 
 static aim_type get_default_aim_type()
@@ -1996,6 +2081,7 @@ struct aim_type_prediction {
         std::string label;
         std::string color;
         int chance;
+        double cumulative;
     };
 
     std::string name;
@@ -2058,8 +2144,9 @@ static std::vector<aim_type_prediction> calculate_ranged_chances(
     const target_ui &ui, const Character &you,
     target_ui::TargetMode mode, const input_context &ctxt, const item &weapon,
     const dispersion_sources &dispersion, const std::vector<confidence_rating> &confidence_ratings,
-    const Target_attributes &target, const tripoint_bub_ms &pos, const item_location &load_loc )
+    const ranged_aim_preview &preview, const tripoint_bub_ms &pos, const item_location &load_loc )
 {
+    const Target_attributes &target = preview.target;
     std::vector<aim_type> aim_types { get_default_aim_type() };
     std::vector<aim_type_prediction> aim_outputs;
 
@@ -2120,15 +2207,15 @@ static std::vector<aim_type_prediction> calculate_ranged_chances(
         // this loop fills in the "confidence" values; the chances of great/good/graze outcomes
         prediction.confidence = confidence_estimate( target, current_dispersion );
         for( const confidence_rating &rating : confidence_ratings ) {
-            const int chance = std::min<int>( 100, 100 * rating.aim_level * prediction.confidence )
-                               - prediction.chance_to_hit;
+            const double cumulative = preview.chance( current_dispersion, rating.aim_level );
+            const int chance = static_cast<int>( 100 * cumulative ) - prediction.chance_to_hit;
             prediction.ratings.push_back( rating );
-            prediction.chances.push_back( {rating.label, rating.color, chance} );
+            prediction.chances.push_back( {rating.label, rating.color, chance, cumulative} );
             prediction.chance_to_hit += chance;
         }
 
         // Adds the "miss" outcome
-        prediction.chances.push_back( { _( "Miss" ), "light_gray", 100 - prediction.chance_to_hit } );
+        prediction.chances.push_back( { _( "Miss" ), "light_gray", 100 - prediction.chance_to_hit, 1.0 } );
 
         aim_outputs.push_back( prediction );
     }
@@ -2157,13 +2244,12 @@ static void print_confidence_rating_bar( const catacurses::window &w,
         aim_type_prediction prediction, int &line_number, int width, nc_color col )
 {
     RatingVector confidence_ratings;
-    std::transform( prediction.ratings.begin(), prediction.ratings.end(),
-                    std::back_inserter( confidence_ratings ),
-    [&]( const confidence_rating & config ) {
-        return std::make_tuple( config.aim_level, config.symbol, config.color );
-    } );
+    for( size_t i = 0; i < prediction.ratings.size(); ++i ) {
+        const confidence_rating &config = prediction.ratings[i];
+        confidence_ratings.emplace_back( prediction.chances[i].cumulative, config.symbol, config.color );
+    }
 
-    const std::string &confidence_bar = get_colored_bar( prediction.confidence, width, "",
+    const std::string &confidence_bar = get_colored_bar( 1.0, width, "",
                                         confidence_ratings.begin(), confidence_ratings.end() );
 
     print_colored_text( w, point( 1, line_number++ ), col, col, confidence_bar );
@@ -2230,18 +2316,11 @@ static int print_ranged_chance( const catacurses::window &w, int line_number,
             }
 
             if( display_numbers ) {
-                int last_chance = 0;
                 conf_iter = 0;
-                for( const confidence_rating &cr : narrow ? aim_chances.front().ratings : out.ratings ) {
-                    int chance = std::min<int>( 100, 100.0 * ( cr.aim_level ) * out.confidence ) - last_chance;
-                    last_chance += chance;
-                    t_confidence[conf_iter + ( aim_iter * 5 )] = string_format( "<color_%s>%3d%%</color>", cr.color,
-                            chance );
+                for( const aim_type_prediction::aim_confidence &band : out.chances ) {
+                    t_confidence[conf_iter + ( aim_iter * 5 )] = string_format( "<color_%s>%3d%%</color>",
+                        band.color, band.chance );
                     conf_iter++;
-                    if( conf_iter == 3 ) {
-                        t_confidence[conf_iter + ( aim_iter * 5 )] = string_format( "<color_%s>%3d%%</color>", "dark_gray",
-                                100 - last_chance );
-                    }
                 }
                 aim_iter++;
             } else {
@@ -2337,7 +2416,7 @@ static int print_aim( const target_ui &ui, Character &you, const catacurses::win
 
     const std::vector<aim_type_prediction> aim_chances = calculate_ranged_chances( ui, you,
             target_ui::TargetMode::Fire, ctxt, weapon, dispersion, confidence_config,
-            Target_attributes( you.pos_bub(), pos ), pos, load_loc );
+            ui.aim_preview( weapon ), pos, load_loc );
 
     int time = RAS_time( you, load_loc );
 
@@ -2356,10 +2435,6 @@ static void draw_throw_aim( const target_ui &ui, const Character &you, const cat
     }
 
     const dispersion_sources dispersion( you.throwing_dispersion( weapon, target, is_blind_throw ) );
-    const double range = rl_dist( you.pos_bub(), target_pos );
-
-    const double target_size = target != nullptr ? target->ranged_target_size() : 1.0f;
-
     static const std::vector<confidence_rating> confidence_config_critter = {{
             { accuracy_critical, '*', "green", translate_marker_context( "aim_confidence", "Great" ) },
             { accuracy_standard, '+', "light_gray", translate_marker_context( "aim_confidence", "Normal" ) },
@@ -2376,9 +2451,7 @@ static void draw_throw_aim( const target_ui &ui, const Character &you, const cat
     const target_ui::TargetMode throwing_target_mode = is_blind_throw ?
             target_ui::TargetMode::ThrowBlind :
             target_ui::TargetMode::Throw;
-    Target_attributes attributes( range, target_size,
-                                  here.ambient_light_at( target_pos ),
-                                  you.sees( here, target_pos ) );
+    const ranged_aim_preview attributes( you, target_pos, target, ui.aim_path(), nullptr, &weapon );
 
     const std::vector<aim_type_prediction> aim_chances = calculate_ranged_chances( ui, you,
             throwing_target_mode, ctxt, weapon, dispersion, confidence_config, attributes, target_pos,
@@ -2429,7 +2502,7 @@ std::vector<aim_type> Character::get_aim_types( const item &gun ) const
 static projectile make_gun_projectile( const item &gun, Character &guy )
 {
     projectile proj;
-    proj.speed  = 1000;
+    proj.speed = firearm_projectile_speed;
     proj.impact = gun.gun_damage();
     proj.shot_impact = gun.gun_damage( true, true );
 

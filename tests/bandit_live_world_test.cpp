@@ -86,6 +86,8 @@
 #include "mtype.h"
 #include "monster_helpers.h"
 #include "npc.h"
+#include "npc_combat_probe.h"
+#include "npc_tactics.h"
 #include "dialogue.h"
 #include "npctalk.h"
 #include "item_pocket.h"
@@ -108,6 +110,7 @@
 #include "rng.h"
 #include "semantic_surface.h"
 #include "npc_inspection.h"
+#include "npc_lab_trace.h"
 #include "output.h"
 #include "imgui/imgui.h"
 #include "sounds.h"
@@ -225,15 +228,6 @@ static bandit_live_world::structural_coarse_route_model test_road_coarse_model()
     return { 100, []( const tripoint_abs_omt & ) -> std::optional<int> {
             return 24;
         } };
-}
-
-// The shared native channel may prepend its canonical semantic envelope to
-// administrative rows. Unknown envelopes and malformed JSON still fail parsing.
-static JsonValue native_trace_value( const std::string &line )
-{
-    static const std::string prefix = "openclaw_harness_semantic_step: ";
-    const std::size_t offset = line.compare( 0, prefix.size(), prefix ) == 0 ? prefix.size() : 0;
-    return json_loader::from_string( line.substr( offset ) );
 }
 
 std::string live_bandit_homeward_boundary_discriminator_for_test();
@@ -1796,6 +1790,9 @@ TEST_CASE( "bound raid decision trace selects current survivors and exposes comp
     operation.operation_kind = bandit_live_world::hostile_operation_kind::shakedown;
     CHECK_FALSE( raid_decision_trace::reserved_local_actor( site, 8 ) );
     site.last_shakedown_outcome = "fight_unresolved";
+    // A prior outcome alone cannot authorize a trace for a new encounter.
+    CHECK_FALSE( raid_decision_trace::reserved_local_actor( site, 8 ) );
+    operation.shakedown_pending_branch = "fight";
     CHECK( raid_decision_trace::reserved_local_actor( site, 8 ) );
     site.last_shakedown_outcome = "paid";
     CHECK_FALSE( raid_decision_trace::reserved_local_actor( site, 8 ) );
@@ -55690,6 +55687,184 @@ TEST_CASE( "inactive generic scout keeps its existing ordinary homeward travel",
     }
 }
 
+TEST_CASE( "a scout spends its funded opportunity once and resumes the same assignment",
+           "[bandit_live_world][npc_motor_owner]" )
+{
+    using namespace bandit_live_world;
+    const std::string leg = GENERATE( "assembly", "ingress", "homeward" );
+    const std::string interruption = GENERATE( "clear", "flight", "panic", "fire", "explosive",
+                                     "underfoot", "sleep", "narcosis", "sedated", "suspended" );
+    CAPTURE( leg, interruption );
+    override_option offline( "LLM_INTENT_ENABLE", "false" );
+    r055_scene scene;
+    scene.load( false, false, leg != "homeward" );
+    map &here = get_map();
+    npc &actor = scene.actor( 4 );
+    npc &peer = scene.actor( 5 );
+    auto &world = overmap_buffer.global_state.bandit_live_world;
+    if( leg == "ingress" ) {
+        const auto members = scene.site().active_outing.local_handoff.members;
+        for( const auto &member : members ) {
+            scene.position( member.npc_id.get_value(), here.get_bub( member.staging_position ) );
+        }
+        maintain_live_bandit_local_pair_cohesion_for_test();
+        const auto ingress = local_pair_ingress_travel_destinations( world );
+        REQUIRE( ingress.count( actor.getID() ) == 1 );
+        // Stage away from the OMT corner so a single emergency step cannot
+        // itself finish the leg while we are measuring resumption.
+        const auto start = actor.pos_bub() + point( 6, 6 );
+        scene.position( 4, start );
+        scene.position( 5, start + point::east );
+        for( npc *member : { &actor, &peer } ) {
+            member->goal = ingress.at( member->getID() );
+            member->omt_path = { member->goal, member->pos_abs_omt() };
+            member->set_mission( NPC_MISSION_TRAVELLING );
+        }
+    } else if( leg == "assembly" ) {
+        REQUIRE( local_pair_assembly_orders( scene.site().active_outing ).count( actor.getID() ) == 1 );
+    } else {
+        REQUIRE( local_pair_homeward_travel_ids( world ).count( actor.getID() ) == 1 );
+    }
+    const auto identity = require_current_simulation_cursor( scene.site() );
+    REQUIRE( actor.has_active_operation_duty() );
+    REQUIRE( actor.get_attitude() == NPCATT_NULL );
+    // Isolate one funded mover without removing its partner or its real orders.
+    peer.set_moves( -150 );
+    actor.set_moves( -50 );
+    const auto origin = actor.pos_abs();
+    const auto danger = interruption == "underfoot" ? actor.pos_bub() : actor.pos_bub() + point::north;
+    if( interruption == "panic" || interruption == "flight" ) {
+        actor.add_effect( efftype_id( "npc_run_away" ), 10_turns );
+        if( interruption == "flight" ) {
+            actor.set_attitude( NPCATT_FLEE_TEMP );
+        }
+    } else if( interruption == "fire" ) {
+        here.add_field( danger, field_type_id( "fd_fire" ), 3 );
+    } else if( interruption == "underfoot" ) {
+        here.add_field( danger, field_type_id( "fd_acid" ), 2 );
+        REQUIRE( actor.sees_dangerous_field( danger ) );
+    } else if( interruption == "explosive" ) {
+        item grenade( itype_id( "grenade_act" ) );
+        grenade.active = true;
+        grenade.countdown_point = calendar::turn + 3_turns;
+        here.add_item_or_charges( danger, grenade );
+        here.update_submaps_with_active_items();
+    } else if( interruption == "sleep" || interruption == "narcosis" ) {
+        actor.fall_asleep( 1_hours );
+        REQUIRE( actor.in_sleep_state() );
+    }
+    if( interruption == "narcosis" || interruption == "sedated" ) {
+        actor.add_effect( efftype_id( "narcosis" ), 1_hours );
+    } else if( interruption == "suspended" ) {
+        actor.add_effect( efftype_id( "npc_suspend" ), 1_hours );
+        actor.set_moves( 50 );
+    }
+    const int ordinary = actor.decisions_made();
+    npc_combat_probe::counts first;
+    {
+        const npc_combat_probe::scope probe( &first );
+        scene.step();
+    }
+    CAPTURE( origin, actor.pos_abs(), actor.get_moves(), first.assessments, first.decisions );
+    REQUIRE_FALSE( actor.current_target() );
+    if( interruption == "narcosis" || interruption == "sedated" || interruption == "suspended" ) {
+        CHECK( actor.has_effect( efftype_id( interruption == "suspended" ? "npc_suspend" : "narcosis" ) ) );
+        CHECK( actor.pos_abs() == origin );
+        CHECK( first.decisions == 0 );
+        CHECK( first.assessments == 0 );
+        return;
+    }
+    CHECK_FALSE( actor.in_sleep_state() );
+    CHECK( first.decisions == 1 );
+    CHECK( first.unpaid == 0 );
+    CHECK( first.assessments == 1 );
+    CHECK( actor.get_moves() <= 0 );
+    const bool emergency = interruption != "clear" && interruption != "sleep";
+    const bool constrained = leg == "homeward" && interruption == "underfoot";
+    CHECK( actor.decisions_made() - ordinary == ( emergency && !constrained ? 1 : 0 ) );
+    if( interruption == "underfoot" ) {
+        CHECK( actor.pos_abs() != origin );
+        CHECK_FALSE( actor.sees_dangerous_field( actor.pos_bub() ) );
+    }
+    if( interruption == "fire" || interruption == "explosive" ) {
+        CHECK( rl_dist( actor.pos_bub(), danger ) > 1 );
+    }
+    if( !emergency ) {
+        return;
+    }
+    // Remove only the stimulus. Do not repair a path, reset move debt or issue
+    // another travel order. A resumed direct motor must physically move.
+    if( interruption == "fire" || interruption == "underfoot" ) {
+        here.clear_fields( danger );
+    } else if( interruption == "explosive" ) {
+        here.i_clear( danger );
+    } else {
+        actor.remove_effect( efftype_id( "npc_run_away" ) );
+        actor.remove_effect( efftype_id( "npc_flee_player" ) );
+    }
+    bool resumed = false;
+    for( int i = 0; i < 80 && !resumed; ++i ) {
+        const auto before = actor.pos_abs();
+        const int decisions = actor.decisions_made();
+        scene.step();
+        resumed = actor.pos_abs() != before && actor.decisions_made() == decisions;
+    }
+    CHECK( resumed );
+    CHECK( actor.has_active_operation_duty() );
+    CHECK( overmap_buffer.find_npc( actor.getID() ).get() == &actor );
+    const auto after = require_current_simulation_cursor( scene.site() );
+    CHECK( after.activity_id == identity.activity_id );
+    CHECK( after.generation == identity.generation );
+    CHECK( after.handoff_epoch == identity.handoff_epoch );
+    CHECK( after.owner == simulation_owner::local );
+    CHECK( scene.site().active_outing.member_return_receipts.empty() );
+}
+
+TEST_CASE( "a blocked homeward preflight returns the funded opportunity without a pause",
+           "[bandit_live_world][npc_motor_deferred]" )
+{
+    using namespace bandit_live_world;
+    r055_scene scene;
+    scene.load( false, false );
+    npc &actor = scene.actor( 4 );
+    npc &peer = scene.actor( 5 );
+    scene.position( 5, actor.pos_bub() + point::east );
+    REQUIRE( actor.pos_abs_omt() == peer.pos_abs_omt() );
+    const auto origin = actor.pos_abs();
+    const auto identity = require_current_simulation_cursor( scene.site() );
+    REQUIRE( actor.has_active_operation_duty() );
+    REQUIRE( actor.is_travelling() );
+    REQUIRE( actor.has_omt_destination() );
+    const auto route = actor.omt_path;
+    REQUIRE_FALSE( route.empty() );
+    actor.omt_path = { actor.pos_abs_omt() };
+    actor.path.clear();
+    peer.set_moves( -500 );
+    actor.set_moves( -50 );
+    npc_combat_probe::counts first;
+    {
+        const npc_combat_probe::scope probe( &first );
+        scene.step();
+    }
+    CAPTURE( first.decisions, first.unpaid, actor.get_moves(), origin, actor.pos_abs() );
+    CHECK( first.decisions == 1 );
+    CHECK( first.assessments == 1 );
+    CHECK( first.unpaid == 1 );
+    CHECK( actor.get_moves() > 0 );
+    CHECK( actor.pos_abs() == origin );
+    CHECK( actor.omt_path == std::vector<tripoint_abs_omt>{ actor.pos_abs_omt() } );
+    // Restore only the missing route. Keep the prior balance and assignment.
+    actor.omt_path = route;
+    scene.step();
+    CHECK( actor.pos_abs() != origin );
+    CHECK( actor.get_moves() <= 0 );
+    CHECK( actor.has_active_operation_duty() );
+    const auto after = require_current_simulation_cursor( scene.site() );
+    CHECK( after.activity_id == identity.activity_id );
+    CHECK( after.generation == identity.generation );
+    CHECK( after.handoff_epoch == identity.handoff_epoch );
+}
+
 TEST_CASE( "active scout flight uses ordinary survival before party return",
            "[bandit_live_world][inactive_homeward_060][flight]" )
 {
@@ -58459,6 +58634,67 @@ TEST_CASE( "same robbery operation recovers real delivery without callback shout
               << " recipient=" << responsive.pos_abs() << '\n';
 }
 
+TEST_CASE( "A reserved collector skirts an exposed window without changing the visit",
+           "[bandit_live_world][npc_tactics_window_order]" )
+{
+    override_option offline( "LLM_INTENT_ENABLE", "false" );
+    r066_visit_scene scene;
+    map &here = get_map();
+    npc &collector = *scene.collector;
+    auto &op = scene.site().active_hostile_operation;
+    const auto members = op.reservation.member_ids;
+    const auto generation = op.reservation.generation;
+    REQUIRE( op.reservation.shared_route.back() == scene.target );
+    const auto from = scene.target + point::west;
+    const auto origin = here.get_bub( project_to<coords::ms>( from ) + point( 12, 12 ) );
+    const int side = GENERATE( -1, 1 );
+    const bool shutter = GENERATE( false, true );
+    const auto straight = origin + point::east;
+    const auto pane = straight + point( 0, side );
+    const auto alternate = straight - point( 0, side );
+    const auto receiver = origin + point( 24, 0 );
+    REQUIRE( here.inbounds( origin ) );
+    REQUIRE( here.inbounds( receiver ) );
+    collector.setpos( here, origin );
+    scene.escort->setpos( here, origin + point( -1, 2 ) );
+    get_avatar().setpos( here, receiver );
+    here.ter_set( pane, ter_str_id( shutter ? "t_window_boarded" : "t_window" ) );
+    collector.goal = scene.target;
+    collector.omt_path = overmap_buffer.get_travel_path( from, scene.target,
+                         overmap_path_params::for_npc() ).points;
+    REQUIRE_FALSE( collector.omt_path.empty() );
+    collector.path.clear();
+    scene.rebuild();
+    refresh_live_bandit_activation();
+    REQUIRE( collector.has_active_operation_duty() );
+    REQUIRE( collector.sees( here, pane ) );
+    REQUIRE( collector.prepare_omt_destination_path() );
+    REQUIRE( collector.path.size() >= 2 );
+    REQUIRE( collector.path.front() == straight );
+    const auto endpoint = collector.path.back();
+    const auto next = collector.path[1];
+    collector.set_moves( 100 );
+    {
+        const npc_tactics::pass roster;
+        REQUIRE_FALSE( npc_tactics::current_assignment( collector ) );
+        REQUIRE_FALSE( npc_tactics::current_assignment( *scene.escort ) );
+        collector.move();
+    }
+    CAPTURE( side, shutter, collector.pos_bub(), collector.get_moves(), collector.path );
+    CHECK( collector.pos_bub() == ( shutter ? straight : alternate ) );
+    CHECK( collector.get_moves() < 100 );
+    REQUIRE_FALSE( collector.path.empty() );
+    CHECK( collector.path.front() == next );
+    CHECK( collector.path.back() == endpoint );
+    CHECK( collector.goal == scene.target );
+    CHECK_FALSE( collector.is_enemy() );
+    CHECK_FALSE( collector.current_target() );
+    CHECK( op.phase == bandit_live_world::hostile_operation_phase::approaching );
+    CHECK( op.reservation.generation == generation );
+    CHECK( op.reservation.member_ids == members );
+    CHECK_FALSE( op.shakedown_contact_established );
+}
+
 TEST_CASE( "real local approach establishes communication before the doorstep",
            "[bandit_live_world][encounter_066][communication_066]" )
 {
@@ -59634,13 +59870,7 @@ TEST_CASE( "peaceful shakedown accounts for actual flight or death",
     // Native actor movement and the real return scheduler must reach home;
     // no party position, terminal branch, casualty or receipt is forced here.
     for( int turn = 0; turn < 900 && scene.site().active_hostile_operation.is_active(); ++turn ) {
-        for( const character_id member : { id, partner } ) {
-            npc *actor = g->find_npc( member );
-            if( actor != nullptr && actor->is_active() && !actor->is_dead() ) {
-                actor->set_moves( 100 );
-                actor->move();
-            }
-        }
+        process_monsters_and_npcs_turn_for_test();
         calendar::turn += 1_turns;
         if( calendar::once_every( 5_minutes ) ) {
             process_overmap_npc_move_for_test();
@@ -60161,6 +60391,12 @@ TEST_CASE( "actual game save load preserves encounter contact response and waiti
     const std::string phase = GENERATE( std::string( "waiting" ), std::string( "contact" ),
                                         std::string( "paid" ), std::string( "paid_pending" ) );
     INFO( phase );
+    // The scene removes its actors on destruction. Persist that cleanup too.
+    // A later clear_overmaps() otherwise reopens the saved encounter bodies
+    // with live leases after their temporary site has already been removed.
+    on_out_of_scope persist_cleanup( []() {
+        overmap_buffer.save();
+    } );
     r066_visit_scene scene( phase == "waiting" );
     if( phase == "waiting" ) {
         const auto destination = project_to<coords::ms>( scene.target ) + point( 12, 12 );
@@ -60207,6 +60443,7 @@ TEST_CASE( "actual game save load preserves encounter contact response and waiti
     REQUIRE( scene.collector != nullptr );
     REQUIRE( scene.escort != nullptr );
     const auto &after = scene.site().active_hostile_operation;
+    CHECK_FALSE( after.reservation.local_projection_reconciliation_rejected );
     CHECK( after.reservation.activity_id == before.reservation.activity_id );
     CHECK( after.reservation.generation == before.reservation.generation );
     CHECK( after.reservation.member_ids == before.reservation.member_ids );
@@ -71926,6 +72163,40 @@ TEST_CASE( "three of seven issued responders enter physically before a mixed-own
     CHECK( scene.site().active_hostile_operation.reservation.member_ids == issued );
     CHECK( scene.site().active_hostile_operation.reservation.activity_id == activity );
     CHECK( scene.site().active_hostile_operation.reservation.generation == generation );
+
+    // A map shift can release these three between two strategic cadences.
+    // It may not pay their loaded interval again or consume a distant peer's.
+    refresh_live_bandit_activation();
+    const auto &reservation = scene.site().active_hostile_operation.reservation;
+    const auto prior_work = reservation.coarse_member_work;
+    const auto serviced = reservation.activation.active_turns;
+    std::map<character_id, int> balances;
+    for( const auto id : issued ) {
+        balances.emplace( id, overmap_buffer.find_npc( id )->get_moves() );
+    }
+    g->reload_npcs();
+    for( std::size_t i = 0; i < issued.size(); ++i ) {
+        const auto id = issued[i];
+        const auto body = overmap_buffer.find_npc( id );
+        REQUIRE( body );
+        CHECK( body->is_active() == ( i < 3 ) );
+        CHECK( body->get_moves() == balances.at( id ) );
+        REQUIRE( prior_work.count( id ) == 1 );
+        REQUIRE( reservation.coarse_member_work.count( id ) == 1 );
+        const auto &saved = reservation.coarse_member_work.at( id );
+        CAPTURE( id.get_value(), i, serviced, prior_work.at( id ).serviced_active_turns );
+        CHECK( saved.work_millis == prior_work.at( id ).work_millis );
+        auto claim = saved;
+        const auto delta = claim_coarse_party_active_millis( claim, reservation.activation );
+        REQUIRE( delta );
+        if( i < 3 ) {
+            CHECK( saved.serviced_active_turns == serviced );
+            CHECK( *delta == 0 );
+        } else {
+            CHECK( saved.serviced_active_turns == prior_work.at( id ).serviced_active_turns );
+            CHECK( *delta > 0 );
+        }
+    }
 }
 
 TEST_CASE( "issued human responders cross the reality boundary and reload at every size",
@@ -78904,7 +79175,7 @@ TEST_CASE( "structural staged arrival leaves the distant peer on shared travel",
           journey.site().active_outing.local_projection_reconciliation_rejected );
     CHECK( ( peer->pos_abs_omt() == journey.site().anchor || peer->goal == journey.site().anchor ) );
     }
-    SECTION( "player leaves and the staged scout resumes distant travel" ) {
+    const auto leave_and_resume = [&]() {
         const auto departure_position = first->pos_abs();
         g->place_player_overmap( journey.away );
         g->reload_npcs();
@@ -78925,6 +79196,51 @@ TEST_CASE( "structural staged arrival leaves the distant peer on shared travel",
             journey.next_minute( false );
         }
         CHECK( first->pos_abs() != departure_position );
+    };
+    SECTION( "player leaves and the staged scout resumes distant travel" ) {
+        leave_and_resume();
+    }
+    SECTION( "save during split admission preserves the interval and allows reversal" ) {
+        const auto ids = journey.members();
+        const auto when = calendar::turn;
+        const auto origin = first->pos_abs();
+        const auto remote = peer->pos_abs();
+        const auto moves = first->get_moves();
+        const auto before = require_current_simulation_cursor( journey.site() );
+        const auto work = journey.site().active_outing.coarse_member_work;
+        journey.reload();
+        first = overmap_buffer.find_npc( ids.front() );
+        peer = overmap_buffer.find_npc( ids.back() );
+        REQUIRE( first );
+        REQUIRE( peer );
+        REQUIRE( g->new_game );
+        g->set_safe_mode( SAFE_MODE_OFF );
+        get_avatar().set_moves( 0 );
+        npc_combat_probe::counts setup;
+        {
+            const npc_combat_probe::scope probe( &setup );
+            REQUIRE_FALSE( g->do_turn() );
+        }
+        CHECK( calendar::turn == when );
+        CHECK( setup.decisions == 0 );
+        REQUIRE( first->is_active() );
+        CHECK( get_creature_tracker().creature_at<npc>( first->pos_bub() ) == first.get() );
+        CHECK_FALSE( peer->is_active() );
+        CHECK( first->pos_abs() == origin );
+        CHECK( peer->pos_abs() == remote );
+        CHECK( first->get_moves() == moves );
+        CHECK( first->get_bandit_live_world_projection_lease().owner == "admission" );
+        const auto after = require_current_simulation_cursor( journey.site() );
+        CHECK( after.activity_id == before.activity_id );
+        CHECK( after.generation == before.generation );
+        CHECK( after.handoff_epoch == before.handoff_epoch );
+        CHECK( after.owner == simulation_owner::abstract );
+        for( const auto id : ids ) {
+            const auto &current = journey.site().active_outing.coarse_member_work.at( id );
+            CHECK( current.serviced_active_turns == work.at( id ).serviced_active_turns );
+            CHECK( current.work_millis == work.at( id ).work_millis );
+        }
+        leave_and_resume();
     }
     SECTION( "walking away and back lets the original pair finish the watch without loading a save" ) {
         const auto ids = journey.members();
@@ -78981,6 +79297,8 @@ TEST_CASE( "structural staged arrival leaves the distant peer on shared travel",
         CHECK( peer->pos_abs_omt() == watch );
     }
 }
+
+#include "npc_scout_continuity.inc"
 
 TEST_CASE( "abstract expedition earns field work before its party crosses",
            "[bandit][expedition_coarse_native_caller]" )
@@ -87294,6 +87612,9 @@ TEST_CASE( "retained committed Fight flight escapes through native scheduler and
                      character_id( 6 ) ) == operation.withdrawing_member_ids.end() );
     CHECK( bandit_live_world::active_local_assault_site_for(
                overmap_buffer.global_state.bandit_live_world, character_id( 6 ) ) != nullptr );
+    const int initial_distance = rl_dist( start, get_avatar().pos_abs() );
+    int closest = initial_distance;
+    bool acquired = false;
     bool moved = false;
     bool home_order = false;
     const auto step = [&]() {
@@ -87309,6 +87630,8 @@ TEST_CASE( "retained committed Fight flight escapes through native scheduler and
         step();
         npc &actor = scene.actor( 5 );
         moved |= actor.pos_abs() != start;
+        closest = std::min( closest, rl_dist( actor.pos_abs(), get_avatar().pos_abs() ) );
+        acquired |= actor.current_target() == &get_avatar();
         home_order |= actor.goal == scene.site().anchor && actor.is_travelling();
         if( actor.is_dead() || scene.site().active_hostile_operation.reservation.member_is_resolved(
                 actor.getID() ) ) {
@@ -87317,6 +87640,7 @@ TEST_CASE( "retained committed Fight flight escapes through native scheduler and
     }
     const npc &actor = scene.actor( 5 );
     std::cout << "R067_FIGHT after pos=" << actor.pos_abs() << " goal=" << actor.goal
+              << " initial=" << initial_distance << " closest=" << closest << " acquired=" << acquired
               << " moved=" << moved << " home_order=" << home_order
               << " attitude=" << actor.get_attitude() << " hp=" << actor.get_hp()
               << " moves=" << actor.get_moves() << " sleep=" << actor.in_sleep_state() << '\n';
@@ -87325,10 +87649,15 @@ TEST_CASE( "retained committed Fight flight escapes through native scheduler and
     if( !admitted || !home_order ) {
         return;
     }
-    // The saved Fight scene still has the player adjacent and hostile. Keep
-    // that real combat decision covered, then remove this controlled threat
-    // so the surviving return order can be tested independently.
-    CHECK( rl_dist( actor.pos_abs(), get_avatar().pos_abs() ) <= 1 );
+    // The saved encounter starts at range. Check the actual close contact
+    // and subsequent escape independently of this observation deadline.
+    CHECK( initial_distance > 1 );
+    CHECK( acquired );
+    CHECK( closest == 1 );
+    CHECK( actor.get_attitude() == NPCATT_FLEE_TEMP );
+    CHECK( rl_dist( actor.pos_abs(), get_avatar().pos_abs() ) > initial_distance );
+    const tripoint_abs_omt home = scene.site().anchor;
+    CHECK( rl_dist( actor.pos_abs_omt(), home ) < rl_dist( project_to<coords::omt>( start ), home ) );
     CHECK( actor.attitude_to( get_avatar() ) == Creature::Attitude::HOSTILE );
     const bool was_cloaked = get_avatar().has_trait( trait_id( "DEBUG_CLOAK" ) );
     get_avatar().set_mutation( trait_id( "DEBUG_CLOAK" ) );
@@ -88481,7 +88810,7 @@ TEST_CASE( "native_home_rally_uses_an_individual_body_interval_and_real_arrival"
         auto interval = live_bandit_body_interval_for( foreign );
         REQUIRE( static_cast<bool>( interval ) );
         CHECK_FALSE( interval.active() );
-        interval.finish_loaded_interval();
+        interval.finish_loaded_interval( foreign );
         interval.settle_body( foreign.getID(), to_turns<int>(
                                   calendar::turn - calendar::start_of_cataclysm ) );
         CHECK( foreign.catch_up_body() == 0_turns );
@@ -91884,3 +92213,5 @@ TEST_CASE( "Verify an exported eastern lookout copy",
 #include "bubble_long.inc"
 
 #include "bubble_interrupt.inc"
+
+#include "npc_combat_lab.inc"

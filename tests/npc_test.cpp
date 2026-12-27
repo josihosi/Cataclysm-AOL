@@ -23,6 +23,7 @@
 #include "activity_item_handling.h"
 #include "activity_type.h"
 #include "avatar.h"
+#include "bandit_camp_population.h"
 #include "bandit_live_world.h"
 #include "bandit_live_world_probe.h"
 #include "avatar_action.h"
@@ -70,6 +71,7 @@
 #include "map_helpers_tests.h"
 #include "mapbuffer.h"
 #include "mapdata.h"
+#include "mapgen.h"
 #include "map_iterator.h"
 #include "map_scale_constants.h"
 #include "map_selector.h"
@@ -84,6 +86,7 @@
 #include "npctrade.h"
 #include "npc_class.h"
 #include "npc_home_body.h"
+#include "npc_lab_trace.h"
 #include "npc_turn_helpers.h"
 #include "npc_trip.h"
 #include "npctalk.h"
@@ -464,7 +467,8 @@ TEST_CASE( "native needs remain continuous through unloading and persisted body 
     const time_duration elapsed = GENERATE( 10_minutes, 6_hours, 2_days );
     calendar::turn = calendar::turn_zero;
     npc active = create_model();
-    active.setpos( get_map(), get_player_character().pos_bub() + point( 5, 5 ) );
+    // These standalone models have no previous overmap registration to move.
+    active.spawn_at_precise( get_player_character().pos_abs() + point( 5, 5 ) );
     active.on_unload();
     std::ostringstream saved;
     JsonOut output( saved );
@@ -526,7 +530,7 @@ TEST_CASE( "NPC reload accounts six pending body seconds once without recounting
     CAPTURE( sleeping, prior_events, through_reload );
     calendar::turn = calendar::turn_zero + 5256940_turns;
     npc initial_body = create_model();
-    initial_body.setpos( get_map(), get_player_character().pos_bub() + point( 5, 5 ) );
+    initial_body.spawn_at_precise( get_player_character().pos_abs() + point( 5, 5 ) );
     if( sleeping ) {
         initial_body.add_effect( effect_sleep, 10_minutes );
         initial_body.set_sleepiness( 1000 );
@@ -5774,6 +5778,9 @@ TEST_CASE( "live_covert_burn_avoids_pair_owned_soft_danger_evidence",
     CHECK( bandit_live_world::burn_live_covert_scouts() == 0 );
 }
 
+static void acquire_profile_pair_at_current_poses( bandit_live_world::site_record &site,
+        int current_minutes );
+
 TEST_CASE( "live_covert_burn_yields_to_actor_visible_field_survival",
            "[npc][bandit][covert_burn][simultaneous_burn_survival_hazard]" )
 {
@@ -5837,6 +5844,9 @@ TEST_CASE( "live_covert_burn_yields_to_actor_visible_field_survival",
     REQUIRE( scout.has_ecology_covert_noncombat_relationship( player_character ) );
     REQUIRE( partner.has_ecology_covert_noncombat_relationship( player_character ) );
 
+    // A snapshot without the corresponding actor leases cannot commit a
+    // burn. Acquire the actual pair before applying the measured hazard.
+    acquire_profile_pair_at_current_poses( site, current_minutes - 1 );
     const tripoint_bub_ms origin = scout.pos_bub( here );
     const tripoint_abs_ms origin_abs = scout.pos_abs();
     const tripoint_bub_ms expected_escape = origin + tripoint::north;
@@ -5904,11 +5914,17 @@ TEST_CASE( "live_covert_burn_yields_to_actor_visible_field_survival",
         return observation.kind == bandit_live_world::sortie_observation_kind::burn;
     } );
     CHECK( burn_facts == 1 );
-    REQUIRE( first_events.transition_events.size() == 1 );
-    CHECK( first_events.transition_events.front().operation_id == activity_id );
-    CHECK( first_events.transition_events.front().generation == generation );
-    CHECK( first_events.transition_events.front().previous_phase == "observing" );
-    CHECK( first_events.transition_events.front().new_phase == "burned_withdrawal" );
+    // The same probe now also reports motor, ownership and observation rows.
+    const auto phase_change = []( const auto &event ) {
+        return event.transition == "scout_phase";
+    };
+    const auto &events = first_events.transition_events;
+    REQUIRE( std::count_if( events.begin(), events.end(), phase_change ) == 1 );
+    const auto burn = std::find_if( events.begin(), events.end(), phase_change );
+    CHECK( burn->operation_id == activity_id );
+    CHECK( burn->generation == generation );
+    CHECK( burn->previous_phase == "observing" );
+    CHECK( burn->new_phase == "burned_withdrawal" );
     CHECK( first_events.dropped_transition_events == 0 );
     CHECK( site.active_outing.activity_id == activity_id );
     CHECK( site.active_outing.generation == generation );
@@ -5926,7 +5942,8 @@ TEST_CASE( "live_covert_burn_yields_to_actor_visible_field_survival",
         process_monsters_and_npcs_turn_for_test();
         replay_events = event_session.result();
     }
-    CHECK( replay_events.transition_events.empty() );
+    CHECK( std::none_of( replay_events.transition_events.begin(),
+                         replay_events.transition_events.end(), phase_change ) );
     CHECK( replay_events.dropped_transition_events == 0 );
     CHECK( std::count_if( site.active_outing.observations.begin(),
                           site.active_outing.observations.end(),
@@ -9639,6 +9656,9 @@ TEST_CASE( "player_embarks_clears_follow_commitment", "[npc][behavior]" )
     REQUIRE( veh != nullptr );
     here.board_vehicle( pc.pos_bub(), &pc );
     REQUIRE( pc.in_vehicle );
+    on_out_of_scope leave_vehicle( [&]() {
+        here.unboard_vehicle( pc.pos_bub() );
+    } );
     REQUIRE_FALSE( guy.in_vehicle );
 
     // Vehicle mismatch clears follow commitment.
@@ -9671,6 +9691,9 @@ TEST_CASE( "follower_yields_to_moving_player_vehicle", "[npc][behavior][vehicle]
     REQUIRE( veh != nullptr );
     here.board_vehicle( pc.pos_bub(), &pc );
     REQUIRE( pc.in_vehicle );
+    on_out_of_scope leave_vehicle( [&]() {
+        here.unboard_vehicle( pc.pos_bub() );
+    } );
     REQUIRE_FALSE( guy.in_vehicle );
 
     behavior::character_oracle_t oracle( &guy );
@@ -9692,6 +9715,14 @@ TEST_CASE( "follower_yields_to_moving_player_vehicle", "[npc][behavior][vehicle]
         guy.move();
         // BT picks idle, dispatch returns npc_pause; NPC stays put.
         CHECK( guy.pos_abs() == before );
+        guy.set_moves( -50 );
+        const int decisions = guy.decisions_made();
+        calendar::turn += 1_turns;
+        process_monsters_and_npcs_turn_for_test();
+        CHECK( guy.decisions_made() == decisions + 1 );
+        CHECK( guy.get_moves() <= 0 );
+        CHECK( guy.pos_abs() == before );
+        CHECK_FALSE( guy.in_vehicle );
     }
 }
 
@@ -13824,17 +13855,32 @@ TEST_CASE( "critical need and threat cross the real sleep scheduler gate",
     }
     get_map().build_map_cache( 0 );
     const int initial_thirst = guy.get_thirst();
+    const auto initial_water = guy.stomach.get_water();
     const auto initial_position = guy.pos_abs();
     const int initial_hp = guy.get_hp();
-    for( int step = 0; step < ( mechanism == 0 ? 1 : 5 ); ++step ) {
-        if( mechanism == 0 ) {
+    const auto id = guy.getID();
+    const bool threat = mechanism >= 2 && mechanism <= 4;
+    const bool drinking = !threat && mechanism != 5;
+    bool started_drink = false;
+    for( int step = 0; step < ( drinking ? 30 : 5 ); ++step ) {
+        if( mechanism == 0 && step == 0 ) {
             guy.set_moves( 100 );
             guy.move();
         } else {
             calendar::turn += 1_turns;
             process_monsters_and_npcs_turn_for_test();
         }
-        if( guy.is_dead() ) {
+        // A killed NPC can be removed from the tracker during this pass.
+        REQUIRE( g->find_npc( id ) == &guy );
+        REQUIRE_FALSE( guy.is_dead() );
+        started_drink |= guy.activity.id() == ACT_CONSUME;
+        if( drinking && guy.stomach.get_water() > initial_water ) {
+            break;
+        }
+        // Inspect the response to the first wound, before a second attack
+        // can kill the subject and invalidate the reference.
+        if( threat && guy.get_hp() < initial_hp &&
+            ( mechanism != 2 || guy.pos_abs() != initial_position ) ) {
             break;
         }
     }
@@ -13842,20 +13888,18 @@ TEST_CASE( "critical need and threat cross the real sleep scheduler gate",
           " goal=" << guy.get_committed_goal() << " asleep=" << guy.in_sleep_state() <<
           " lying=" << guy.has_effect( effect_lying_down ) << " moved=" <<
           ( guy.pos_abs() != initial_position ) << " hp=" << guy.get_hp() );
-    // The direct executor comparison must establish an actual consumed drink,
-    // not merely a changed commitment. Other branches are inspected below.
-    if( mechanism == 0 || mechanism == 6 ) {
+    // Both the direct executor and the scheduler now drink via ACT_CONSUME.
+    // Measure both the water delivered and the change in thirst.
+    // Lying down consults rest_interruption before sleep_settle_step, whereas
+    // stun and downing can delay movement without making the actor asleep.
+    if( drinking ) {
+        CHECK( started_drink );
+        CHECK( guy.stomach.get_water() > initial_water );
         CHECK( guy.get_thirst() < initial_thirst );
         CHECK_FALSE( guy.has_effect( effect_lying_down ) );
+        CHECK_FALSE( guy.in_sleep_state() );
     } else if( mechanism == 5 ) {
         CHECK( guy.has_effect( efftype_id( "npc_suspend" ) ) );
-        CHECK( guy.get_thirst() == initial_thirst );
-        CHECK( guy.pos_abs() == initial_position );
-    } else if( mechanism == 1 ) {
-        // Effects enter real sleep before the scheduler can invoke npc::move.
-        // This records the caller difference, not a new universal wake policy.
-        CHECK( guy.has_effect( effect_sleep ) );
-        CHECK_FALSE( guy.has_effect( effect_lying_down ) );
         CHECK( guy.get_thirst() == initial_thirst );
         CHECK( guy.pos_abs() == initial_position );
     } else if( mechanism == 2 || mechanism == 3 ) {
@@ -13871,10 +13915,6 @@ TEST_CASE( "critical need and threat cross the real sleep scheduler gate",
         CHECK( guy.in_sleep_state() );
         CHECK( guy.get_thirst() == initial_thirst );
         CHECK( guy.pos_abs() == initial_position );
-    } else if( mechanism == 7 || mechanism == 8 ) {
-        // Stun/downed are movement interruptions, not the sleep admission gate.
-        CHECK_FALSE( guy.in_sleep_state() );
-        CHECK( guy.get_thirst() < initial_thirst );
     }
     CHECK_FALSE( guy.is_dead() );
     std::cout << "R061_SLEEP mechanism=" << mechanism << " thirst=" << guy.get_thirst()
@@ -14043,7 +14083,7 @@ TEST_CASE( "perceived player attack crosses ordinary bandit rest and scheduler",
     std::ifstream trace_input( trace_path );
     bool executed = false;
     for( std::string line; std::getline( trace_input, line ); ) {
-        JsonObject row = json_loader::from_string( line ).get_object();
+        JsonObject row = native_trace_value( line ).get_object();
         row.allow_omitted_members();
         if( row.get_string( "event" ) != "raid_actor_action" ) {
             continue;
@@ -14337,7 +14377,10 @@ TEST_CASE( "generated bandit home camp threat crosses real rest and scheduler",
     here.build_map_cache( 0 );
     REQUIRE( defender.guaranteed_hostile() );
     player.set_skill_level( skill_id( "melee" ), 8 );
-    player.set_skill_level( skill_id( "unarmed" ), 8 );
+    // Generated defenders can block all five unarmed hits. Use a real
+    // equipped attack to establish the required injury before measuring wake.
+    player.set_wielded_item( item( itype_bat ) );
+    player.set_skill_level( skill_id( "bashing" ), 8 );
     const int hp_before = defender.get_hp();
     for( int hit = 0; hit < 5 && defender.get_hp() == hp_before; ++hit ) {
         player.set_moves( 100 );
@@ -14423,7 +14466,7 @@ TEST_CASE( "generated bandit home camp threat crosses real rest and scheduler",
     int defender_retaliation_damage = 0;
     std::ifstream trace( trace_path );
     for( std::string line; std::getline( trace, line ); ) {
-        const JsonObject row = json_loader::from_string( line ).get_object();
+        const JsonObject row = native_trace_value( line ).get_object();
         row.allow_omitted_members();
         if( row.get_string( "event" ) == "raid_actor_damage" ) {
             const JsonObject source = row.get_object( "source" );
@@ -14680,10 +14723,36 @@ class r062_alarm_scene
             };
             REQUIRE( bandit_live_world::register_abstract_site( world,
                      bandit_live_world::anchor_source_kind::overmap_special, kind, home, lookup, 2 ) );
+            site_id = world.sites.front().site_id;
+            const bool authored = bandit_live_world::has_authored_camp_slots( kind );
+            if( authored ) {
+                // This column is already loaded. Its fixed residents belong to
+                // mapgen, so the abstract allocator cannot create them again.
+                const oter_id original = overmap_buffer.ter( home );
+                on_out_of_scope restore_terrain( [&]() {
+                    overmap_buffer.ter_set( home, original );
+                } );
+                const oter_str_id terrain( kind + "_1_north" );
+                REQUIRE( terrain.is_valid() );
+                overmap_buffer.ter_set( home, terrain.id() );
+                const auto slots = fixed_mapgen_npc_spawns( home );
+                REQUIRE( slots.size() >= 2 );
+                for( size_t i = 0; i < 2; ++i ) {
+                    const auto &[position, role] = slots[i];
+                    REQUIRE( here.inbounds( position ) );
+                    const character_id id = here.place_npc( here.get_bub( position ).xy(), role );
+                    REQUIRE( bandit_live_world::claim_tracked_spawn( world, role.str(), id,
+                             position, kind, std::nullopt, lookup ) );
+                }
+            }
+            REQUIRE( world.sites.size() == 1 );
             auto &site = world.sites.front();
-            site_id = site.site_id;
+            REQUIRE( site.site_id == site_id );
             site.camp_decision.state = bandit_live_world::camp_decision_state::report_awaiting_assessment;
-            REQUIRE( materialize_live_bandit_response_members_for_test( site_id ) == 2 );
+            REQUIRE( materialize_live_bandit_response_members_for_test( site_id ) == ( authored ? 0 : 2 ) );
+            REQUIRE( site.roster().valid );
+            REQUIRE( site.members.size() == 2 );
+            REQUIRE( site.members[0].npc_id != site.members[1].npc_id );
             site.camp_decision = {};
             for( const auto &member : site.members ) {
                 auto actor = overmap_buffer.find_npc( member.npc_id );

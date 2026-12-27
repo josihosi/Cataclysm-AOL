@@ -10,6 +10,7 @@
 #include "cata_scope_helpers.h"
 #include "character.h"
 #include "coordinates.h"
+#include "damage.h"
 #include "flag.h"
 #include "item.h"
 #include "itype.h"
@@ -22,11 +23,13 @@
 #include "options_helpers.h"
 #include "pimpl.h"
 #include "player_helpers.h"
+#include "rng.h"
 #include "type_id.h"
 #include "units.h"
 #include "weather.h"
 #include "weather_gen.h"
 #include "weather_type.h"
+#include "wound.h"
 
 static const bodypart_str_id body_part_test_alt_arm_l( "test_alt_arm_l" );
 static const bodypart_str_id body_part_test_bird_foot_l( "test_bird_foot_l" );
@@ -67,6 +70,32 @@ static const ter_str_id ter_t_grass( "t_grass" );
 static const trait_id trait_DEBUG_BIG_HEAD( "DEBUG_BIG_HEAD" );
 static const trait_id trait_DEBUG_ONLY_HEAD( "DEBUG_ONLY_HEAD" );
 static const trait_id trait_DEBUG_TAIL( "DEBUG_TAIL" );
+
+TEST_CASE( "one hit progresses a heavy bruise at most once", "[limb][wound_progression_once]" )
+{
+    standard_npc subject( "Test NPC" );
+    const wound_type_id bruise( "bruise_bad" );
+    const wound_type_id worse( "bruise_terrible" );
+    const wound_type_id cut( "bleeding_laceration_medium" );
+    bool saw_worse = false;
+    bool saw_cut = false;
+    rng_set_engine_seed( 211 );
+    for( int i = 0; i < 128; ++i ) {
+        bodypart leg( body_part_leg_r );
+        leg.add_wound( bruise, subject, 20.0f );
+        dealt_damage_instance hit;
+        hit.set_damage( damage_type_id( "bash" ), 15 );
+        leg.add_or_worsen_wound( bruise, &subject, hit );
+        if( !leg.has_wound( bruise ) ) {
+            REQUIRE( leg.get_wounds().size() == 1 );
+            CHECK( leg.get_wounds().front().get_hp_damage() == Approx( 35.0f ) );
+            saw_worse |= leg.has_wound( worse );
+            saw_cut |= leg.has_wound( cut );
+        }
+    }
+    CHECK( saw_worse );
+    CHECK( saw_cut );
+}
 
 static void create_bird_char( Character &dude )
 {

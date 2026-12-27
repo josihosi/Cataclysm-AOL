@@ -34,6 +34,7 @@
 #include "options.h"
 #include "point.h"
 #include "projectile.h"
+#include "projectile_obstacle.h"
 #include "ranged.h"
 #include "rng.h"
 #include "sounds.h"
@@ -70,6 +71,11 @@ static const damage_type_id damage_stab( "stab" );
 static const itype_id itype_glass_shard( "glass_shard" );
 
 static const json_character_flag json_flag_HARDTOHIT( "HARDTOHIT" );
+
+bool projectile_can_penetrate( int speed, const std::set<ammo_effect_str_id> &effects )
+{
+    return speed >= 200 && !effects.count( ammo_effect_NO_PENETRATE_OBSTACLES );
+}
 
 static void drop_or_embed_projectile( map *here, const dealt_projectile_attack &attack,
                                       projectile &proj_arg )
@@ -236,6 +242,23 @@ projectile_attack_aim projectile_attack_roll( const dispersion_sources &dispersi
     return aim;
 }
 
+namespace
+{
+struct projectile_contact {
+    enum class outcome { terrain, skip, water, body };
+    outcome result = outcome::terrain;
+    double missed_by = 1.0;
+    int height = 0;
+
+    int hit_height( int profile ) {
+        if( height == 0 ) {
+            height = rng( 1, profile );
+        }
+        return height;
+    }
+};
+} // namespace
+
 void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_arg,
                         const tripoint_bub_ms &source, const tripoint_bub_ms &target_arg,
                         const dispersion_sources &dispersion, Creature *origin, const vehicle *in_veh,
@@ -307,8 +330,14 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
     const bool do_draw_line = proj_effects.count( ammo_effect_DRAW_AS_LINE ) > 0;
     const bool null_source = proj_effects.count( ammo_effect_NULL_SOURCE ) > 0;
     // Determines whether it can penetrate obstacles
-    const bool is_bullet = proj_arg.speed >= 200 &&
-                           !proj_effects.count( ammo_effect_NO_PENETRATE_OBSTACLES );
+    const bool is_bullet = projectile_can_penetrate( proj_arg.speed, proj_effects );
+    const auto inside_turret_vehicle = [&]( const tripoint_bub_ms & p ) {
+        if( !in_veh ) {
+            return false;
+        }
+        const optional_vpart_position part = here->veh_at( p );
+        return veh_pointer_or_null( part ) == in_veh && part->is_inside();
+    };
 
     // If we were targeting a tile rather than a monster, don't overshoot
     // Unless the target was a wall, then we are aiming high enough to overshoot
@@ -390,6 +419,7 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
     bool multishot = false;
     // If the proj hits a ter/furn at point-blank and is not stopped, rescale shot_impact for all projs.
     double point_blank_rescale = 1.0;
+    bool point_blank_resolved = true;
     tripoint_bub_ms first_p = trajectory[1];
     for( int j = 0; j < proj.count; ++j ) {
         tripoint_bub_ms prev_point = source;
@@ -445,8 +475,81 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
         int projectile_skip_calculation = range * projectile_skip_multiplier;
         int projectile_skip_current_frame = rng( 0, projectile_skip_calculation );
         bool has_momentum = true;
+        bool material_resolved = true;
 
+        using outcome = projectile_contact::outcome;
+        const auto select_contact = [&]( const tripoint_bub_ms & p, int distance, Creature * body ) {
+            if( !body || body == origin || ( distance > 1 && body->digging() ) ) {
+                return projectile_contact{};
+            }
+            // Keep the original aim for the intended target. Only incidental
+            // bodies get a new accuracy roll, once per pellet.
+            const double missed_by = p == target_arg ?
+                                     std::min( 1.0, aim.missed_by + spread * std::max( distance - 1, 0 ) ) :
+                                     std::max( rng_float( 0.1, 1.5 - aim.missed_by ) / body->ranged_target_size(), 0.4 );
+            if( missed_by >= 1.0 ) {
+                return projectile_contact{};
+            }
+            if( body->is_underwater() &&
+                here->has_flag( ter_furn_flag::TFLAG_SWIM_UNDER, body->pos_bub() ) &&
+                !here->has_flag( ter_furn_flag::TFLAG_THIN_ICE, body->pos_bub() ) ) {
+                return projectile_contact{ outcome::water };
+            }
+            if( in_veh && body->is_avatar() && veh_pointer_or_null( here->veh_at( p ) ) == in_veh ) {
+                return projectile_contact{ outcome::skip };
+            }
+            if( origin && body->attitude_to( *origin ) == Creature::Attitude::FRIENDLY &&
+                origin->check_avoid_friendly_fire() ) {
+                return projectile_contact{ outcome::skip };
+            }
+            return projectile_contact{ outcome::body, missed_by };
+        };
+
+        // A projected lip can be several steps before the selected body.
+        // Look ahead only on multi-level paths and only up to the next
+        // would-be hit. Keep the decisions for misses and avoided bodies too.
+        std::vector<projectile_contact> contacts;
+        if( source.z() != target_c.z() ) {
+            contacts.resize( traj_len );
+        }
+        size_t selected = 0;
+        projectile_exposure exposure;
         for( size_t i = 1; i < traj_len && ( has_momentum || stream ); ++i ) {
+            if( !contacts.empty() && i > selected ) {
+                for( selected = i; selected < traj_len; ++selected ) {
+                    const tripoint_bub_ms &p = t_copy[selected];
+                    if( !here->inbounds( p ) ) {
+                        selected = traj_len;
+                        break;
+                    }
+                    Creature *body = creatures.creature_at( p );
+                    if( !body || ( !first && rl_dist( source, p ) <= 1 ) || inside_turret_vehicle( p ) ) {
+                        continue;
+                    }
+                    contacts[selected] = select_contact( p, rl_dist( source, p ), body );
+                    if( contacts[selected].result == outcome::body ) {
+                        exposure = projectile_exposure_at( *here, source, *body, t_copy, selected, origin, is_bullet );
+                        break;
+                    }
+                }
+            }
+            if( selected < contacts.size() && exposure.ledge_cover > 0 ) {
+                // A downward shot can meet the lip at its source. A lip
+                // passed before an earlier body dodged cannot stop us now.
+                const size_t lip = selected - exposure.ledge_offset;
+                if( ( i == lip || ( i == 1 && lip == 0 ) ) &&
+                    contacts[selected].hit_height( exposure.profile ) <= exposure.ledge_cover ) {
+                    attack.last_hit_critter = nullptr;
+                    tp = exposure.ledge;
+                    t_copy[lip] = tp;
+                    traj_len = lip;
+                    ( proj.multishot ? proj.shot_impact : proj.impact ).clear();
+                    break;
+                }
+            }
+            // Only a normal pass through the preceding square can leave an
+            // untested barrier. Skipped tiles (e.g. inside a turret) cannot.
+            const bool approach_resolved = std::exchange( material_resolved, true );
             tp = t_copy[i];
             if( !here->inbounds( tp ) ) {
                 debugmsg( "Shot along %s out-of-bounds", tp.to_string() );
@@ -456,6 +559,7 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
             // no spread at point-blank, skip point-blank calculate
             if( !first && distance <= 1 ) {
                 prev_point = tp;
+                material_resolved = point_blank_resolved;
                 proj.shot_impact.mult_damage( point_blank_rescale );
                 continue;
             }
@@ -498,45 +602,15 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
                 }
             }
 
-            if( in_veh != nullptr ) {
-                const optional_vpart_position other = here->veh_at( tp );
-                if( in_veh == veh_pointer_or_null( other ) && other->is_inside() ) {
-                    // Turret is on the roof and can't hit anything inside
-                    continue;
-                }
+            if( inside_turret_vehicle( tp ) ) {
+                // Turret is on the roof and can't hit anything inside
+                continue;
             }
 
             Creature *critter = creatures.creature_at( tp );
-            if( origin == critter ) {
-                // No hitting self with "weird" attacks.
-                critter = nullptr;
-            }
-
-            monster *mon = dynamic_cast<monster *>( critter );
-            // ignore non-point-blank digging targets (since they are underground)
-            if( mon != nullptr && mon->digging() &&
-                distance > 1 ) {
-                critter = nullptr;
-                mon = nullptr;
-            }
-
-            // Reset hit critter from the last iteration
+            projectile_contact contact = contacts.empty() ?
+                                         select_contact( tp, distance, critter ) : contacts[i];
             attack.last_hit_critter = nullptr;
-
-            // If we shot us a monster...
-            // TODO: add size effects to accuracy
-            // If there's a monster in the path of our bullet, and either our aim was true,
-            //  OR it's not the monster we were aiming at and we were lucky enough to hit it
-            double cur_missed_by = std::min( 1.0, aim.missed_by + spread * std::max( distance - 1, 0 ) );
-
-            // unintentional hit on something other than our actual target
-            // don't re-roll for the actual target, we already decided on a missed_by value for that
-            // at the start, misses should stay as misses
-            if( critter != nullptr && tp != target_arg ) {
-                // Unintentional hit
-                cur_missed_by = std::max( rng_float( 0.1, 1.5 - aim.missed_by ) /
-                                          critter->ranged_target_size(), 0.4 );
-            }
             // If the attack is shot, once we're past point-blank,
             // don't print normal hit msg.
             if( first && proj.count > 1 && distance > 1 ) {
@@ -545,40 +619,44 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
                 print_messages = false;
             }
 
-            if( critter != nullptr && cur_missed_by < 1.0 ) {
-                // Prevent shots from hitting underwater creatures that are beneath surface (except thin ice);
-                // treat the shot as hitting the terrain instead.
-                if( critter->is_underwater() &&
-                    here->has_flag( ter_furn_flag::TFLAG_SWIM_UNDER, critter->pos_bub() ) &&
-                    !here->has_flag( ter_furn_flag::TFLAG_THIN_ICE, critter->pos_bub() ) ) {
-                    double it = here->shoot( tp, proj, !no_item_damage && tp == target_c );
-                    if( it > 0 ) {
-                        if( proj.count > 1 ) {
-                            proj.shot_impact.mult_damage( it );
-                            if( first && distance <= 1 ) {
-                                point_blank_rescale = it;
-                            }
-                        } else {
-                            proj.impact.mult_damage( it );
+            if( contact.result == outcome::skip ) {
+                continue;
+            }
+            if( contact.result == outcome::water ) {
+                // A submerged creature is protected by the surface, except under thin ice.
+                double it = here->shoot( tp, proj, !no_item_damage && tp == target_c );
+                if( it > 0 ) {
+                    if( proj.count > 1 ) {
+                        proj.shot_impact.mult_damage( it );
+                        if( first && distance <= 1 ) {
+                            point_blank_rescale = it;
                         }
+                    } else {
+                        proj.impact.mult_damage( it );
                     }
-                    if( origin != nullptr && origin->is_avatar() ) {
-                        add_msg( m_info, _( "Your shot is blocked by the surface." ) );
+                }
+                if( origin != nullptr && origin->is_avatar() ) {
+                    add_msg( m_info, _( "Your shot is blocked by the surface." ) );
+                }
+                continue;
+            }
+            if( critter && contact.result == outcome::body ) {
+                // Use the same height for overlapping cover. The material
+                // owner already handled any window or vehicle on approach.
+                if( !approach_resolved ) {
+                    if( contacts.empty() ) {
+                        exposure = projectile_exposure_at( *here, source, *critter, t_copy, i, origin, is_bullet );
                     }
-                    continue;
+                    if( exposure.kind == projectile_exposure::obstacle::barrier && exposure.covered > 0 &&
+                        contact.hit_height( exposure.profile ) <= exposure.covered ) {
+                        tp = exposure.approach;
+                        prev_point = t_copy[i - 2];
+                        here->hit_projectile_barrier( tp, proj );
+                        traj_len = i - 1;
+                        break;
+                    }
                 }
-                if( in_veh != nullptr && veh_pointer_or_null( here->veh_at( tp ) ) == in_veh &&
-                    critter->is_avatar() ) {
-                    // Turret either was aimed by the player (who is now ducking) and shoots from above
-                    // Or was just IFFing, giving lots of warnings and time to get out of the line of fire
-                    continue;
-                }
-                // avoid friendly fire
-                if( critter->attitude_to( *origin ) == Creature::Attitude::FRIENDLY &&
-                    origin->check_avoid_friendly_fire() ) {
-                    continue;
-                }
-                critter->deal_projectile_attack( here, null_source ? nullptr : origin, attack, cur_missed_by,
+                critter->deal_projectile_attack( here, null_source ? nullptr : origin, attack, contact.missed_by,
                                                  print_messages, wp_attack );
 
                 if( critter->is_npc() ) {
@@ -622,7 +700,10 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
             } else if( in_veh != nullptr && veh_pointer_or_null( here->veh_at( tp ) ) == in_veh ) {
                 // Don't do anything, especially don't call map::shoot as this would damage the vehicle
             } else {
-                double it = here->shoot( tp, proj, !no_item_damage && tp == target_c );
+                double it = here->shoot( tp, proj, !no_item_damage && tp == target_c, material_resolved );
+                if( first && distance <= 1 ) {
+                    point_blank_resolved = material_resolved;
+                }
                 if( it > 0 ) {
                     // even if it's a shot, as we will never use impact after point-blank,
                     // we should always tweak shot_impact instead of impact.
@@ -676,8 +757,10 @@ void projectile_attack( dealt_projectile_attack &attack, const projectile &proj_
         first = false;
     }
 
-    // TODO: Move this outside now that we have hit point in return values?
-    if( proj.proj_effects.count( ammo_effect_BOUNCE ) ) {
+    // A material stop consumes the active impact, including an individual
+    // pellet's. Do not select or credit another target for a spent projectile.
+    if( proj.proj_effects.count( ammo_effect_BOUNCE ) &&
+        !( proj.multishot ? proj.shot_impact : proj.impact ).empty() ) {
         Creature *mon_ptr = g->get_creature_if( [&]( const Creature & z ) {
             if( &z == origin ) {
                 return false;

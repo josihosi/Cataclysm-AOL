@@ -110,6 +110,7 @@ void game::serialize_json( std::ostream &fout )
     // basic game state information.
     json.member( "savegame_loading_version", savegame_version );
     json.member( "turn", calendar::turn );
+    json.member( "npc_turn_pending", npc_turn != npc_turn_phase::complete );
     json.member( "debug_mode", debug_mode );
     json.member( "calendar_start", calendar::start_of_cataclysm );
     json.member( "game_start", calendar::start_of_game );
@@ -257,6 +258,8 @@ void game::unserialize_impl( const JsonObject &data )
     point_abs_om com;
 
     data.read( "turn", tmpturn );
+    npc_turn = data.get_bool( "npc_turn_pending", false ) ?
+               npc_turn_phase::restored : npc_turn_phase::complete;
     data.read( "debug_mode", debug_mode );
     data.read( "calendar_start", tmpcalstart );
     calendar::initial_season = static_cast<season_type>( data.get_int( "initial_season",

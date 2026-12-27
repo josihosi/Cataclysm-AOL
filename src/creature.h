@@ -485,6 +485,8 @@ class Creature : public viewer
          * 0.0 means unhittable, 1.0 means all projectiles going through this creature's tile will hit it.
          */
         double ranged_target_size() const;
+        // Height in the same units as terrain coverage, including posture.
+        int cover_profile() const;
 
         // handles blocking of damage instance. mutates &dam
         virtual bool block_hit( Creature *source, bodypart_id &bp_hit,

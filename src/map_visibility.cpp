@@ -426,12 +426,17 @@ bool map::sees( const tripoint_bub_ms &F, const tripoint_bub_ms &T, const int ra
     return visible;
 }
 
+bool map::can_use_adjacent_cover( const tripoint_bub_ms &target ) const
+{
+    // Standing on furniture or raised, uneven ground exposes the body.
+    return !furn( target ).obj().id && ( move_cost( target ) <= 2 ||
+                                         has_flag_ter( ter_furn_flag::TFLAG_FLAT, target ) );
+}
+
 int map::obstacle_coverage( const tripoint_bub_ms &loc1, const tripoint_bub_ms &loc2,
                             const std::vector<tripoint_abs_omt> *footprint ) const
 {
-    // Can't hide if you are standing on furniture, or non-flat slowing-down terrain tile.
-    if( furn( loc2 ).obj().id || ( move_cost( loc2 ) > 2 &&
-                                   !has_flag_ter( ter_furn_flag::TFLAG_FLAT, loc2 ) ) ) {
+    if( !can_use_adjacent_cover( loc2 ) ) {
         return 0;
     }
     const point a( std::abs( loc1.x() - loc2.x() ) * 2, std::abs( loc1.y() - loc2.y() ) * 2 );
@@ -511,9 +516,10 @@ float map::eye_level( const Creature &viewer, const bool add_furniture ) const
         }
     }
     // Viewer eye level is higher when standing on furniture
-    const furn_id &viewer_furn = furn( viewer.pos_bub( *this ) );
-    if( add_furniture && viewer_furn.obj().id ) {
-        eye_level += viewer_furn->coverage * 0.01f;
+    if( add_furniture ) {
+        if( const furn_id &viewer_furn = furn( viewer.pos_bub( *this ) ) ) {
+            eye_level += viewer_furn->coverage * 0.01f;
+        }
     }
     return eye_level;
 }
@@ -555,6 +561,12 @@ int map::ledge_coverage( const tripoint_bub_ms &viewer_p, const tripoint_bub_ms 
         return true;
     } );
 
+    return ledge_coverage_at( viewer_p, target_p, ledge_p, eye_level );
+}
+
+int map::ledge_coverage_at( const tripoint_bub_ms &viewer_p, const tripoint_bub_ms &target_p,
+                            const tripoint_bub_ms &ledge_p, const float eye_level ) const
+{
     // Height of each z-level in grids
     const float zlevel_to_grid_ratio = 2.0f;
     float dist_to_ledge_base = trig_dist( viewer_p, tripoint_bub_ms( ledge_p.x(), ledge_p.y(),

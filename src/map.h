@@ -828,6 +828,9 @@ class map
         */
         int obstacle_coverage( const tripoint_bub_ms &loc1, const tripoint_bub_ms &loc2,
                                const std::vector<tripoint_abs_omt> *footprint = nullptr ) const;
+        bool can_use_adjacent_cover( const tripoint_bub_ms &target ) const;
+        int ledge_coverage_at( const tripoint_bub_ms &viewer, const tripoint_bub_ms &target,
+                               const tripoint_bub_ms &ledge, float eye_level ) const;
         int ledge_coverage( const Creature &viewer, const tripoint_bub_ms &target_p,
                             const std::vector<tripoint_abs_omt> *footprint = nullptr ) const;
         int ledge_coverage( const Creature &viewer, const tripoint_bub_ms &target_p,
@@ -871,10 +874,12 @@ class map
          * Iteratively tries Bresenham lines with different biases
          * until it finds a clear line or decides there isn't one.
          * returns the line found, which may be the straight line, but blocked.
-         * With empty_on_fail returns empty vector
+         * With empty_on_fail returns empty vector. An explicit slope trial limit
+         * returns empty on exhaustion, never the unverified fallback line.
          */
         std::vector<tripoint_bub_ms> find_clear_path( const tripoint_bub_ms &source,
-                const tripoint_bub_ms &destination, bool empty_on_fail = false ) const;
+                const tripoint_bub_ms &destination, bool empty_on_fail = false,
+                int max_slope_trials = -1 ) const;
 
         /**
          * Check whether the player can access the items located @p. Certain furniture/terrain
@@ -1391,6 +1396,11 @@ class map
         void destroy_vehicle( const tripoint_bub_ms &, bool silent = false );
         void crush( const tripoint_bub_ms &p );
         double shoot( const tripoint_bub_ms &p, projectile &proj, bool hit_items );
+        // A vehicle or shoot entry owns its whole encounter, even on a miss or destruction.
+        double shoot( const tripoint_bub_ms &p, projectile &proj, bool hit_items,
+                      bool &material_resolved );
+        // Resolve just the low barrier. The projectile already traversed the tile's fields.
+        void hit_projectile_barrier( const tripoint_bub_ms &p, projectile &proj );
         /** Checks if a square should collapse, returns the X for the one_in(X) collapse chance */
         int collapse_check( const tripoint_bub_ms &p ) const;
         /** Causes a collapse at p, such as from destroying a wall */

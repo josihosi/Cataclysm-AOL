@@ -129,6 +129,10 @@
 #include "writhing_stalker_ai.h"
 #include "music.h"
 #include "npc.h"
+#include "npc_arbitration.h"
+#include "npc_combat.h"
+#include "npc_tactics.h"
+#include "npc_combat_probe.h"
 #include "npc_home_body.h"
 #include "home_admission_timing.h"
 #include "physical_navigation.h"
@@ -178,15 +182,14 @@ void caol_map_detail_end( std::uint64_t, const std::string & );
 
 static const activity_id ACT_AUTODRIVE( "ACT_AUTODRIVE" );
 static const activity_id ACT_FIRSTAID( "ACT_FIRSTAID" );
-static const activity_id ACT_MIGRATION_CANCEL( "ACT_MIGRATION_CANCEL" );
 static const activity_id ACT_MOVE_LOOT( "ACT_MOVE_LOOT" );
-static const activity_id ACT_OPERATION( "ACT_OPERATION" );
 
 static const bionic_id bio_alarm( "bio_alarm" );
 static const bionic_id bio_sleep_shutdown( "bio_sleep_shutdown" );
 
 static const efftype_id effect_controlled( "controlled" );
 static const efftype_id effect_downed( "downed" );
+static const efftype_id effect_lying_down( "lying_down" );
 static const efftype_id effect_narcosis( "narcosis" );
 static const efftype_id effect_npc_flee_player( "npc_flee_player" );
 static const efftype_id effect_npc_run_away( "npc_run_away" );
@@ -19757,13 +19760,174 @@ void handle_key_blocking_activity()
     }
 }
 
+namespace
+{
+const char *motor_name( npc_motor request )
+{
+    switch( request ) {
+        case npc_motor::local: return "local";
+        case npc_motor::isolated: return "isolated";
+        case npc_motor::assembly: return "assembly";
+        case npc_motor::ingress: return "ingress";
+        case npc_motor::homeward: return "homeward";
+    }
+    cata_fatal( "Invalid NPC motor" );
+}
+
+const char *interruption_name( npc_interrupt reason )
+{
+    switch( reason ) {
+        case npc_interrupt::none: return "none";
+        case npc_interrupt::flight: return "flight";
+        case npc_interrupt::alarm: return "alarm";
+        case npc_interrupt::contact: return "contact";
+        case npc_interrupt::field: return "field";
+        case npc_interrupt::fire: return "fire";
+        case npc_interrupt::explosive: return "explosive";
+        case npc_interrupt::panic: return "panic";
+        case npc_interrupt::lost_binding: return "lost_binding";
+    }
+    cata_fatal( "Invalid NPC interruption" );
+}
+
+// Snapshot before the motor. An action can clear a goal, cross an edge, or
+// retire a reservation. Do not rediscover its authority from the result.
+std::string npc_action_context( const npc &who )
+{
+    using raid_decision_trace::quote;
+    if( !raid_decision_trace::native_recorder().enabled() ) {
+        return {};
+    }
+    const auto selected = raid_decision_trace::environment_selected_npcs();
+    const int id = who.getID().get_value();
+    if( !selected.includes( id ) ||
+        !selected.includes_turn( to_turns<int>( calendar::turn - calendar::turn_zero ) ) ) {
+        return {};
+    }
+    const auto p = who.pos_abs();
+    std::ostringstream out;
+    out << R"("npc_id":)" << id << R"(,"before_abs":[)" << p.x() << ',' << p.y() << ',' << p.z()
+        << R"(],"attitude":)" << static_cast<int>( who.get_attitude() )
+        << R"(,"mission":)" << static_cast<int>( who.mission )
+        << R"(,"activity":)" << quote( who.activity.id().str() )
+        << R"(,"commitment":)" << quote( who.get_committed_goal() );
+    const auto *site = bandit_live_world::active_operation_duty_site_for(
+                           overmap_buffer.global_state.bandit_live_world, who.getID() );
+    if( site ) {
+        const auto &op = *site->active_external_outing();
+        const auto &lease = who.get_bandit_live_world_projection_lease();
+        out << R"(,"site":)" << quote( site->site_id ) << R"(,"operation":)" << quote( op.activity_id )
+            << R"(,"generation":)" << op.generation << R"(,"epoch":)" << op.handoff_epoch
+            << R"(,"operation_owner":)" << quote( bandit_live_world::to_string( op.owner ) )
+            << R"(,"phase":)" << quote( op.kind == bandit_live_world::outing_kind::hostile_operation ?
+                                         bandit_live_world::to_string( site->active_hostile_operation.phase ) :
+                                         bandit_live_world::to_string( op.phase ) )
+            << R"(,"lease":)" << quote( lease.present ? lease.owner : "" );
+    }
+    return out.str();
+}
+
+// One fresh entitlement per funded iteration, not one action per second.
+// Only the native motor changes the balance. Explicit deferrals terminate the
+// loop without a pause charge or a retry against the unpaid-action watchdog.
+class npc_turn_budget
+{
+    public:
+        explicit npc_turn_budget( npc &actor ) : who( actor ), limit( std::max( 10, actor.get_moves() / 64 ) ) {}
+
+        bool begin() {
+            if( who.is_dead() || who.get_moves() <= 0 || exhausted() ||
+                ( ( who.in_sleep_state() || who.has_effect( effect_narcosis ) ) &&
+                  !who.can_act_while_asleep() ) ) {
+                if( ordinal == 0 ) {
+                    trace_skipped();
+                }
+                return false;
+            }
+            ++ordinal;
+            before = who.get_moves();
+            destination = who.has_destination_activity();
+            context = npc_action_context( who );
+            return true;
+        }
+
+        bool exhausted() const {
+            return strikes == 10;
+        }
+
+        void finish( const npc_motor_plan &plan, const char *deferred = nullptr, bool handoff = false ) {
+            const bool unchanged = before == who.get_moves();
+            if( unchanged && !deferred && !handoff ) {
+                ++unpaid;
+                if( destination == who.has_destination_activity() || unpaid > limit ) {
+                    ++strikes;
+                }
+            }
+            if( npc_combat_probe::active ) {
+                ++npc_combat_probe::active->decisions;
+                npc_combat_probe::active->unpaid += unchanged;
+            }
+            if( !context.empty() ) {
+                const auto p = who.pos_abs();
+                const char *motor = plan.interruption == npc_interrupt::none ? motor_name( plan.requested ) :
+                                    plan.interruption == npc_interrupt::lost_binding ? "local" : "survival";
+                const char *outcome = deferred ? deferred : handoff ? "handoff" :
+                                      unchanged ? "unchanged" : before > who.get_moves() ? "spent" : "credited";
+                std::ostringstream result;
+                result << context << R"(,"opportunity":)" << ordinal
+                       << R"(,"requested":")" << motor_name( plan.requested )
+                       << R"(","interruption":")" << interruption_name( plan.interruption )
+                       << R"(","selected":")" << motor << R"(","motor":")" << ( handoff ? "handoff" : motor )
+                       << R"(","outcome":")" << outcome
+                       << R"(","moves_before":)" << before << R"(,"moves_after":)" << who.get_moves()
+                       << R"(,"after_abs":[)" << p.x() << ',' << p.y() << ',' << p.z()
+                       << R"(],"destination_before":)" << destination
+                       << R"(,"destination_after":)" << who.has_destination_activity()
+                       << R"(,"strikes":)" << strikes << R"(,"unpaid":)" << unpaid << R"(,"limit":)" << limit;
+                raid_decision_trace::native_recorder().record( "motor@" + std::to_string( who.getID().get_value() ),
+                        "npc_motor_result", to_turns<int>( calendar::turn - calendar::turn_zero ), result.str() );
+            }
+            if( strikes == 9 && !deferred && !handoff ) {
+                debugmsg( "NPC '%s' entered infinite loop, npc activity id: '%s'",
+                          who.get_name(), who.activity.id().str() );
+            }
+        }
+
+    private:
+        void trace_skipped() const {
+            const std::string snapshot = npc_action_context( who );
+            if( snapshot.empty() ) {
+                return;
+            }
+            const char *reason = who.is_dead() ? "dead" :
+                                 who.can_act_while_asleep() ? "moves" :
+                                 who.has_effect( effect_npc_suspend ) ? "suspended" :
+                                 who.has_effect( effect_narcosis ) ? "narcosis" :
+                                 who.has_effect( effect_sleep ) ? "asleep" :
+                                 who.has_effect( effect_lying_down ) ? "lying_down" :
+                                 who.in_sleep_state() ? "trying_sleep" : "moves";
+            std::ostringstream row;
+            row << snapshot << R"(,"reason":")" << reason << R"(","moves":)" << who.get_moves();
+            raid_decision_trace::native_recorder().record( "skip@" + std::to_string( who.getID().get_value() ),
+                    "npc_motor_skipped", to_turns<int>( calendar::turn - calendar::turn_zero ), row.str() );
+        }
+
+        npc &who;
+        const int limit;
+        int ordinal = 0;
+        int unpaid = 0;
+        int strikes = 0;
+        int before = 0;
+        bool destination = false;
+        std::string context;
+};
+} // namespace
+
 npc_turn_result process_npc_turn( map &m, npc &guy )
 {
     cata_timer process_npc_turn_timer( "process_npc_turn" );
     npc_turn_result result;
-    int turns = 0;
-    int real_count = 0;
-    const int count_limit = std::max( 10, guy.get_moves() / 64 );
+    npc_turn_budget budget( guy );
     if( guy.is_mounted() ) {
         guy.check_mount_is_spooked();
     }
@@ -19771,31 +19935,15 @@ npc_turn_result process_npc_turn( map &m, npc &guy )
     if( !guy.has_effect( effect_npc_suspend ) ) {
         guy.process_turn();
     }
-    while( !guy.is_dead() && ( !guy.in_sleep_state() ||
-                               guy.activity.id() == ACT_OPERATION || guy.activity.id() == ACT_MIGRATION_CANCEL ) &&
-           guy.get_moves() > 0 && turns < 10 ) {
-        const int moves = guy.get_moves();
-        const bool has_destination = guy.has_destination_activity();
-        guy.move();
-        if( moves == guy.get_moves() ) {
-            // Count every time we exit npc::move() without spending any moves.
-            real_count++;
-            if( has_destination == guy.has_destination_activity() || real_count > count_limit ) {
-                turns++;
-            }
-        }
-        // Turn on debug mode when in infinite loop
-        // It has to be done before the last turn, otherwise
-        // there will be no meaningful debug output.
-        if( turns == 9 ) {
-            debugmsg( "NPC '%s' entered infinite loop, npc activity id: '%s'",
-                      guy.get_name(), guy.activity.id().str() );
-        }
+    while( budget.begin() ) {
+        const npc_motor_plan plan( guy, npc_motor::isolated );
+        plan.run_native();
+        budget.finish( plan );
     }
 
     // If we spun too long trying to decide what to do (without spending moves),
     // Invoke cognitive suspension to prevent an infinite loop.
-    if( turns == 10 ) {
+    if( budget.exhausted() ) {
         add_msg( _( "%s faints!" ), guy.get_name() );
         guy.reboot();
         result.spun_out = true;
@@ -22498,6 +22646,45 @@ struct hostile_frontier_request {
     tripoint_abs_omt goal;
 };
 static thread_local std::vector<hostile_frontier_request> *hostile_frontier_requests = nullptr;
+using follower_frontier = std::map<character_id, physical_navigation::step_read>;
+static thread_local follower_frontier *follower_requests = nullptr;
+
+// The destination remains the owner's next OMT. Only attempt one adjacent
+// physical action, using existing geometry and the normal collision checks.
+bool try_open_boundary_landing( npc &who, map &here, const tripoint_abs_ms &straight,
+                                const point &direction, bool include_straight )
+{
+    const tripoint_abs_ms origin = who.pos_abs();
+    const auto landing = project_to<coords::omt>( straight );
+    for( int offset : {
+             0, -1, 1
+         } ) {
+        if( !include_straight && offset == 0 ) {
+            continue;
+        }
+        const tripoint_abs_ms exit = straight + point( direction.y, -direction.x ) * offset;
+        if( here.inbounds( exit ) || square_dist( origin, exit ) != 1 ||
+            project_to<coords::omt>( exit ) != landing ) {
+            continue;
+        }
+        const auto address = project_remain<coords::om>( exit );
+        overmap *owner = overmap_buffer.get_existing( address.quotient );
+        if( !owner || !MAPBUFFER.lookup_submap_existing( project_to<coords::sm>( exit ) ) ||
+            !owner->entities_at( address.remainder_tripoint ).empty() ||
+            std::any_of( owner->get_npcs().begin(), owner->get_npcs().end(),
+        [&]( const auto & other ) {
+        return other && !other->is_dead() && other->pos_abs() == exit;
+        } ) ) {
+            continue;
+        }
+        if( physical_navigation::step_npc_boundary( who, exit ) !=
+            physical_navigation::boundary_action::refused ) {
+            who.path.clear();
+            return true;
+        }
+    }
+    return false;
+}
 
 // The paired formation solver remains available for scouts travelling as a
 // pair. Other structural rosters can reach and cross the edge actor by actor
@@ -22676,10 +22863,27 @@ bool try_live_bandit_owned_boundary_step( npc &member, map &main_map,
         tripoint_om_ms local;
         std::tie( om_position, local ) = project_remain<coords::om>( exit );
         overmap *owner = overmap_buffer.get_existing( om_position );
-        if( !owner || !owner->entities_at( local ).empty() ||
-            std::any_of( owner->get_npcs().begin(), owner->get_npcs().end(), [&]( const auto &other ) {
-            return other && other->getID() != member.getID() && !other->is_dead() && other->pos_abs() == exit;
-        } ) ) {
+        if( !owner || !owner->entities_at( local ).empty() ) {
+            remember_refusal();
+            continue;
+        }
+        const auto &residents = owner->get_npcs();
+        const auto occupied = std::find_if( residents.begin(), residents.end(), [&]( const auto & other ) {
+            return other && other->getID() != member_id && !other->is_dead() && other->pos_abs() == exit;
+        } );
+        if( occupied != residents.end() ) {
+            // A survivor already home cannot leave the landing to let its
+            // partner arrive until the whole party is accounted for.
+            if( !safe_structural_step && hostile_phase == hostile_operation_phase::returning_home &&
+                project_to<coords::omt>( exit ) == goal &&
+                std::find( outing->member_ids.begin(), outing->member_ids.end(),
+                           ( *occupied )->getID() ) != outing->member_ids.end() &&
+                try_open_boundary_landing( member, main_map, exit, direction, false ) ) {
+                if( auto *current = current_route() ) {
+                    current->local_boundary_refusals.clear();
+                }
+                return true;
+            }
             remember_refusal();
             continue;
         }
@@ -22695,7 +22899,7 @@ bool try_live_bandit_owned_boundary_step( npc &member, map &main_map,
     return false;
 }
 
-void monmove()
+std::vector<character_id> monmove( npc_turn_phase phase = npc_turn_phase::pending )
 {
     raid_perf_scope creature_section( raid_perf_stage::creature_monsters );
     g->cleanup_dead();
@@ -22812,6 +23016,11 @@ void monmove()
     // monster::die function is not called.
     g->despawn_nonlocal_monsters();
 
+    // The setup pass can restore a local actor with a positive move balance.
+    // Neither individual nor group motors may spend it a second time.
+    if( phase == npc_turn_phase::complete ) {
+        return {};
+    }
     creature_section.restart( raid_perf_stage::creature_npc_preparation );
 
     // Wake owned ordinary sleep before either pair selection or scheduler
@@ -23000,7 +23209,13 @@ void monmove()
     complete_live_bandit_homeward_boundary_steps( pair_homeward_boundary_steps );
     creature_section.restart( raid_perf_stage::creature_npc_actions );
     work_resource_scope npc_resources( work_resource_window::npc_actions );
-    std::vector<character_id> hostile_boundary_unloads;
+    const npc_combat_budget combat_budget;
+    const npc_tactics::pass tactics;
+    std::vector<character_id> boundary_unloads;
+    std::vector<character_id> traveler_departures;
+    follower_frontier missing_landings;
+    restore_on_out_of_scope restore_requests( follower_requests );
+    follower_requests = &missing_landings;
     std::vector<hostile_frontier_request> frontier_requests;
     auto *previous_frontier_requests = hostile_frontier_requests;
     hostile_frontier_requests = &frontier_requests;
@@ -23008,6 +23223,10 @@ void monmove()
         hostile_frontier_requests = previous_frontier_requests;
     } );
     for( npc &guy : g->all_npcs() ) {
+        // A body newly admitted on load already received its inactive time.
+        if( phase == npc_turn_phase::restored && !guy.was_local_at( calendar::turn ) ) {
+            continue;
+        }
         const bool profiled_covert_member =
             profiled_covert_member_ids.count( guy.getID() ) > 0;
         std::optional<bandit_live_world_probe::scoped_section> member_motor;
@@ -23019,9 +23238,7 @@ void monmove()
             bandit_live_world_probe::increment(
                 bandit_live_world_probe::counter::loaded_covert_members_processed );
         }
-        int turns = 0;
-        int real_count = 0;
-        const int count_limit = std::max( 10, guy.get_moves() / 64 );
+        npc_turn_budget budget( guy );
         if( guy.is_mounted() ) {
             guy.check_mount_is_spooked();
         }
@@ -23032,7 +23249,7 @@ void monmove()
         }
         guy.reconcile_alarm_response();
         bool entered_action_loop = false;
-        bool crossed_hostile_boundary = false;
+        bool crossed_boundary = false;
         const auto cursor_site = homeward_cursor_site_ids.find( guy.getID() );
         tripoint_abs_omt cursor_observed_omt = guy.pos_abs_omt();
         const auto reconcile_crossed_homeward_omt = [&]() {
@@ -23045,34 +23262,21 @@ void monmove()
                 reconcile_live_bandit_local_homeward_route_cursor( *site, guy );
             }
         };
-        while( !guy.is_dead() && ( !guy.in_sleep_state() ||
-                                   guy.activity.id() == ACT_OPERATION || guy.activity.id() == ACT_MIGRATION_CANCEL ) &&
-               guy.get_moves() > 0 && turns < 10 ) {
+        while( budget.begin() ) {
             reconcile_crossed_homeward_omt();
             entered_action_loop = true;
             live_bandit_homeward_motor_trace homeward_trace(
                 guy, pair_homeward_travel_ids.count( guy.getID() ) > 0 );
-            const int moves = guy.get_moves();
-            const bool has_destination = guy.has_destination_activity();
             const auto assembly_order = pair_assembly_orders.find( guy.getID() );
             const auto ingress_destination = pair_ingress_travel_destinations.find(
                                                  guy.getID() );
             const auto ingress_boundary = pair_ingress_boundary_steps.find( guy.getID() );
             const auto homeward_boundary = pair_homeward_boundary_steps.find( guy.getID() );
-            const bool pair_motor = assembly_order != pair_assembly_orders.end() ||
-                                    ingress_destination != pair_ingress_travel_destinations.end() ||
-                                    pair_homeward_travel_ids.count( guy.getID() ) != 0;
-            if( pair_motor ) {
-                // Route ownership never replaces this individual's perception,
-                // fear or combat decision.  Cache refresh spends no action.
-                guy.regen_ai_cache();
-            }
-            const bool native_survival = pair_motor &&
-                                         ( guy.get_attitude() == NPCATT_FLEE ||
-                                           guy.get_attitude() == NPCATT_FLEE_TEMP ||
-                                           guy.faction_alarm_requires_response() ||
-                                           ( guy.current_target() != nullptr && guy.get_ai_danger() > 0 ) );
-            if( native_survival ) {
+            const npc_motor request = assembly_order != pair_assembly_orders.end() ? npc_motor::assembly :
+                                      ingress_destination != pair_ingress_travel_destinations.end() ? npc_motor::ingress :
+                                      pair_homeward_travel_ids.count( guy.getID() ) ? npc_motor::homeward : npc_motor::local;
+            npc_motor_plan plan( guy, request );
+            if( plan.interruption != npc_interrupt::none ) {
                 for( auto &site : overmap_buffer.global_state.bandit_live_world.sites ) {
                     if( std::find( site.active_outing.member_ids.begin(), site.active_outing.member_ids.end(),
                                    guy.getID() ) == site.active_outing.member_ids.end() ) {
@@ -23081,8 +23285,10 @@ void monmove()
                     if( const auto cursor = bandit_live_world::current_external_simulation_cursor( site ) ) {
                         commit_live_bandit_local_progress( site, [&]( auto & candidate ) {
                             return bandit_live_world::remember_scout_watch_interruption( candidate, *cursor,
-                                    guy.faction_alarm_requires_response() ? "current received danger" :
-                                    "native combat or flight", live_bandit_current_minutes() );
+                                    plan.alarm ? "current received danger" :
+                                    plan.interruption == npc_interrupt::contact || plan.interruption == npc_interrupt::flight ?
+                                    "native combat or flight" : interruption_name( plan.interruption ),
+                                    live_bandit_current_minutes() );
                         } );
                     }
                 }
@@ -23095,7 +23301,7 @@ void monmove()
                     std::optional<tripoint_abs_ms> native_homeward_goal =
                         homeward_boundary != pair_homeward_boundary_steps.end() ?
                         std::optional<tripoint_abs_ms>( homeward_boundary->second.departure ) : std::nullopt;
-                    if( guy.faction_alarm_requires_response() && guy.current_target() == nullptr &&
+                    if( plan.alarm && guy.current_target() == nullptr &&
                         pair_homeward_travel_ids.count( guy.getID() ) != 0 ) {
                         const auto partner_id = pair_homeward_partner_ids.find( guy.getID() );
                         const auto site_id = pair_homeward_site_ids.find( guy.getID() );
@@ -23117,9 +23323,9 @@ void monmove()
                         }
                     }
                     raid_perf_scope npc_move_scope( raid_perf_stage::npc_normal_move );
-                    guy.move( native_homeward_goal );
+                    plan.run_native( native_homeward_goal );
                 }
-            } else if( assembly_order != pair_assembly_orders.end() ) {
+            } else if( request == npc_motor::assembly ) {
                 homeward_trace.action( "assembly_order", "assembly order precedes homeward motor" );
                 if( guy.has_flag( json_flag_CANNOT_MOVE ) ||
                     !m.inbounds( assembly_order->second ) ||
@@ -23142,7 +23348,7 @@ void monmove()
                         guy.move_pause();
                     }
                 }
-            } else if( ingress_destination != pair_ingress_travel_destinations.end() ) {
+            } else if( request == npc_motor::ingress ) {
                 homeward_trace.action( "ingress_order", "ingress order precedes homeward motor" );
                 std::optional<bandit_live_world::covert_scout_relationship_read>
                 relationship = bandit_live_world::read_active_covert_scout_member(
@@ -23236,7 +23442,7 @@ void monmove()
                         record_live_bandit_ingress_motor( guy, motor_guard );
                     }
                 }
-            } else if( pair_homeward_travel_ids.count( guy.getID() ) > 0 ) {
+            } else if( request == npc_motor::homeward ) {
                 const std::optional<bandit_live_world::covert_scout_relationship_read>
                 relationship = bandit_live_world::read_active_covert_scout_homeward_member(
                                    overmap_buffer.global_state.bandit_live_world, guy.getID() );
@@ -23436,7 +23642,8 @@ void monmove()
                     homeward_trace.action( "npc_move", "homeward relationship read returned no relationship" );
                     {
                         raid_perf_scope npc_move_scope( raid_perf_stage::npc_normal_move );
-                        guy.move();
+                        plan.interruption = npc_interrupt::lost_binding;
+                        plan.run_native();
                     }
                 } else if( guy.has_flag( json_flag_CANNOT_MOVE ) ) {
                     homeward_trace.action( "move_pause", "CANNOT_MOVE flag", "blocked" );
@@ -23534,36 +23741,8 @@ void monmove()
                         }
                         const bool emit_route_result = log_homeward_route_result &&
                                                        logged_homeward_route_result_ids.insert( guy.getID() ).second;
-                        const bool classify_rejection = emit_route_result && !route_found &&
-                                                        u.has_trait( trait_DEBUG_CLAIRVOYANCE );
-                        std::optional<std::string> rejection_classifier;
-                        if( classify_rejection ) {
-                            const pathfinding_settings &settings =
-                                guy.get_pathfinding_settings( false );
-                            const auto avoid_none = []( const tripoint_bub_ms & ) {
-                                return false;
-                            };
-                            const std::vector<tripoint_bub_ms> baseline_path =
-                                m.route( guy.pos_bub(), boundary_target, settings, avoid_none );
-                            const std::vector<tripoint_bub_ms> npc_avoid_path =
-                                m.route( guy.pos_bub(), boundary_target, settings,
-                                         guy.get_path_avoid() );
-                            const std::vector<tripoint_bub_ms> covert_avoid_path =
-                                m.route( guy.pos_bub(), boundary_target, settings,
-                                         avoid_nonreentry );
-                            std::ostringstream classifier;
-                            classifier << " classifier=enabled"
-                                       << " baseline_found=" <<
-                                       ( baseline_path.empty() ? "no" : "yes" )
-                                       << " baseline_path=" << baseline_path.size()
-                                       << " npc_avoid_found=" <<
-                                       ( npc_avoid_path.empty() ? "no" : "yes" )
-                                       << " npc_avoid_path=" << npc_avoid_path.size()
-                                       << " covert_avoid_found=" <<
-                                       ( covert_avoid_path.empty() ? "no" : "yes" )
-                                       << " covert_avoid_path=" << covert_avoid_path.size();
-                            rejection_classifier = classifier.str();
-                        }
+                        // Report the attempted route only. Diagnostics must never
+                        // run counterfactual path searches or consume path budgets.
                         const char *selected_action = "omt_fallback";
                         if( route_safe && next_step_cohesive ) {
                             selected_action = "move_to_next";
@@ -23599,8 +23778,7 @@ void monmove()
                                     << " next_occupied=" << ( next_occupant ? "yes" : "no" )
                                     << " movement_impaired=" << ( movement_impaired ? "yes" : "no" )
                                     << " pos_after=" << guy.pos_abs().to_string()
-                                    << " moves_after=" << guy.get_moves()
-                                    << rejection_classifier.value_or( "" ) << '\n';
+                                    << " moves_after=" << guy.get_moves() << '\n';
                         }
                     }
                 } else if( relationship &&
@@ -23613,6 +23791,7 @@ void monmove()
                     if( !guy.is_travelling() || !guy.has_omt_destination() ||
                         guy.omt_path.empty() ) {
                         homeward_trace.action( "none", "homeward route binding gate did not pass", "blocked" );
+                        budget.finish( plan, "deferred_no_binding" );
                         break;
                     }
                     const tripoint_abs_omt current_omt = guy.pos_abs_omt();
@@ -23622,6 +23801,7 @@ void monmove()
                     }
                     if( next_omt == guy.omt_path.rend() ) {
                         homeward_trace.action( "none", "no remaining OMT waypoint", "blocked" );
+                        budget.finish( plan, "deferred_no_waypoint" );
                         break;
                     }
                     const tripoint_bub_ms next_center = m.get_bub(
@@ -23684,18 +23864,6 @@ void monmove()
                                                           logged_homeward_route_result_ids.insert(
                                                               guy.getID() ).second;
                         if( emit_local_rejection ) {
-                            const auto avoid_none = []( const tripoint_bub_ms & ) {
-                                return false;
-                            };
-                            const std::vector<tripoint_bub_ms> base_path = m.route(
-                                        guy.pos_bub(), next_target,
-                                        guy.get_pathfinding_settings( false ), avoid_none );
-                            const std::vector<tripoint_bub_ms> npc_avoid_path = m.route(
-                                        guy.pos_bub(), next_target,
-                                        guy.get_pathfinding_settings( false ), npc_avoid );
-                            const std::vector<tripoint_bub_ms> nonreentry_path = m.route(
-                                        guy.pos_bub(), next_target,
-                                        guy.get_pathfinding_settings( false ), avoid_nonreentry );
                             DebugLog( D_INFO, DC_ALL )
                                     << "bandit_live_world loaded homeward local movement rejected"
                                     << " member=" << guy.getID().get_value()
@@ -23707,14 +23875,9 @@ void monmove()
                                     << " next_omt=" << next_omt->to_string()
                                     << " route_found=" << ( preflight_path.empty() ? "no" : "yes" )
                                     << " route_safe=" << ( preflight_route_safe ? "yes" : "no" )
-                                    << " base_route_found=" <<
-                                    ( base_path.empty() ? "no" : "yes" )
-                                    << " npc_avoid_route_found=" <<
-                                    ( npc_avoid_path.empty() ? "no" : "yes" )
-                                    << " nonreentry_route_found=" <<
-                                    ( nonreentry_path.empty() ? "no" : "yes" )
                                     << " reason=local_route_unavailable\n";
                         }
+                        budget.finish( plan, "deferred_route_unavailable" );
                         break;
                     }
                     const bool next_step_cohesive = step_preserves_pair_cohesion( preflight_path.front() );
@@ -23737,14 +23900,14 @@ void monmove()
                                 << " next_omt=" << next_omt->to_string()
                                 << " next_step=" << preflight_path.front().to_string()
                                 << " reason=pair_cohesion\n";
-                        continue;
+                    } else {
+                        while( !guy.omt_path.empty() && guy.omt_path.back() == current_omt ) {
+                            guy.omt_path.pop_back();
+                        }
+                        guy.path = std::move( preflight_path );
+                        homeward_trace.action( "move_to_next", "safe local homeward route and cohesive next step" );
+                        guy.move_to_next();
                     }
-                    while( !guy.omt_path.empty() && guy.omt_path.back() == current_omt ) {
-                        guy.omt_path.pop_back();
-                    }
-                    guy.path = std::move( preflight_path );
-                    homeward_trace.action( "move_to_next", "safe local homeward route and cohesive next step" );
-                    guy.move_to_next();
                 } else if( guy.is_travelling() && guy.has_omt_destination() &&
                            !guy.has_flag( json_flag_CANNOT_MOVE ) ) {
                     const auto avoid_nonreentry =
@@ -23794,35 +23957,40 @@ void monmove()
             } else {
                 {
                     raid_perf_scope npc_move_scope( raid_perf_stage::npc_normal_move );
-                    guy.move();
+                    plan.run_native();
                 }
             }
             if( !m.inbounds( guy.pos_abs() ) ) {
                 const auto *site = bandit_live_world::active_operation_duty_site_for(
                                        overmap_buffer.global_state.bandit_live_world, guy.getID() );
                 const auto *outing = site ? site->active_external_outing() : nullptr;
-                if( outing && ( ( outing->kind == bandit_live_world::outing_kind::hostile_operation &&
-                                  outing->owner == bandit_live_world::simulation_owner::abstract ) ||
-                                ( outing->kind == bandit_live_world::outing_kind::structural_sortie &&
-                                  outing->owner == bandit_live_world::simulation_owner::local ) ) ) {
-                    hostile_boundary_unloads.push_back( guy.getID() );
-                    crossed_hostile_boundary = true;
-                    break;
+                const bool radio_exit = !outing && radio_meeting::owns_travel_goal( guy );
+                const bool follower_exit = !outing && has_follower_travel_order( guy );
+                const bool operation_exit = outing &&
+                                            ( ( outing->kind == bandit_live_world::outing_kind::hostile_operation &&
+                                                outing->owner == bandit_live_world::simulation_owner::abstract ) ||
+                                              ( outing->kind == bandit_live_world::outing_kind::structural_sortie &&
+                                                outing->owner == bandit_live_world::simulation_owner::local ) );
+                if( radio_exit || follower_exit || operation_exit ) {
+                    if( radio_exit || follower_exit ) {
+                        traveler_departures.push_back( guy.getID() );
+                        if( guy.goal == guy.pos_abs_omt() ) {
+                            // The edge itself reached the final OMT. There will be
+                            // no further local goto call to notice the arrival.
+                            if( follower_exit ) {
+                                guy.reach_omt_destination();
+                            } else if( !radio_meeting::handle_camp_arrival( guy ) ) {
+                                radio_meeting::handle_traveler_arrival( guy );
+                            }
+                        }
+                    }
+                    boundary_unloads.push_back( guy.getID() );
+                    crossed_boundary = true;
                 }
             }
-            if( moves == guy.get_moves() ) {
-                // Count every time we exit npc::move() without spending any moves.
-                real_count++;
-                if( has_destination == guy.has_destination_activity() || real_count > count_limit ) {
-                    turns++;
-                }
-            }
-            // Turn on debug mode when in infinite loop
-            // It has to be done before the last turn, otherwise
-            // there will be no meaningful debug output.
-            if( turns == 9 ) {
-                debugmsg( "NPC '%s' entered infinite loop, npc activity id: '%s'",
-                          guy.get_name(), guy.activity.id().str() );
+            budget.finish( plan, nullptr, crossed_boundary );
+            if( crossed_boundary ) {
+                break;
             }
         }
         reconcile_crossed_homeward_omt();
@@ -23838,36 +24006,23 @@ void monmove()
 
         // If we spun too long trying to decide what to do (without spending moves),
         // Invoke cognitive suspension to prevent an infinite loop.
-        if( turns == 10 ) {
+        if( budget.exhausted() ) {
             add_msg( _( "%s faints!" ), guy.get_name() );
             guy.reboot();
         }
 
-        if( !guy.is_dead() && !crossed_hostile_boundary ) {
+        if( !guy.is_dead() && !crossed_boundary ) {
             raid_perf_scope npc_body_scope( raid_perf_stage::npc_body_update );
             guy.npc_update_body();
             guy.review_rest();
         }
     }
-    for( const character_id id : hostile_boundary_unloads ) {
+    for( const character_id id : boundary_unloads ) {
         const auto body = overmap_buffer.find_npc( id );
         if( !body || m.inbounds( body->pos_abs() ) ) {
             continue;
         }
         body->on_unload();
-        const auto *duty = bandit_live_world::active_operation_duty_site_for(
-                               overmap_buffer.global_state.bandit_live_world, id );
-        if( duty ) {
-            auto *site = overmap_buffer.global_state.bandit_live_world.find_site( duty->site_id );
-            if( site && site->active_hostile_operation.is_active() ) {
-                auto &outing = site->active_hostile_operation.reservation;
-                auto &work = live_bandit_member_work( outing, id );
-                work.clear();
-                if( outing.activation.initialized() ) {
-                    work.serviced_active_turns = outing.activation.active_turns;
-                }
-            }
-        }
         g->remove_npc( id );
         auto stored = overmap_buffer.remove_npc( id );
         if( stored ) {
@@ -23875,6 +24030,16 @@ void monmove()
         }
     }
     hostile_frontier_requests = previous_frontier_requests;
+    follower_requests = nullptr;
+    // Loading a new submap may change the roster. Acquire only the adjacent
+    // terrain here, then let the next funded action recheck the actual step.
+    for( const auto &[id, needed] : missing_landings ) {
+        const auto who = overmap_buffer.find_npc( id );
+        if( who && who->is_active() && who->pos_abs() == needed.position &&
+            has_follower_travel_order( *who ) ) {
+            physical_navigation::acquire_movement_geometry( needed.position, needed );
+        }
+    }
     for( const hostile_frontier_request &request : frontier_requests ) {
         const auto body = overmap_buffer.find_npc( request.member_id );
         const auto *site = bandit_live_world::active_operation_duty_site_for(
@@ -23930,6 +24095,7 @@ void monmove()
     // generation-bound receipts through the same recorder before the next generic cadence.
     record_live_bandit_structural_member_returns();
     factory_scout::observe( "frame" );
+    return traveler_departures;
 }
 
 bandit_live_world::camp_signal_observation_result record_live_light_staffed_observer_at_cadence(
@@ -24204,7 +24370,7 @@ bool live_bandit_rally_has_local_peer( const bandit_live_world::hostile_operatio
 
 static bool reject_local_coarse_candidate_for_test = false;
 
-void overmap_npc_move()
+void overmap_npc_move( const std::vector<character_id> &just_departed = {} )
 {
     refresh_live_bandit_activation();
     const auto perf_started = std::chrono::steady_clock::now();
@@ -24246,9 +24412,8 @@ void overmap_npc_move()
     complete_loaded_live_bandit_route_arrivals();
     complete_loaded_live_bandit_alternate_watch_repositions();
     record_live_bandit_structural_member_returns();
-    // The overmap travel owner runs before monmove.  Preserve a sole confirmed
-    // survivor's selected physical exit while its identity-bound route is still
-    // present, rather than letting ordinary travel replace that route first.
+    // On a due turn monmove has already run. Preserve a sole survivor's
+    // selected physical exit before generic travel can replace that route.
     const std::set<character_id> homeward_member_ids =
         bandit_live_world::local_pair_homeward_travel_ids( bandit_state );
     const auto homeward_destinations = live_bandit_homeward_destinations( bandit_state,
@@ -24780,6 +24945,16 @@ void overmap_npc_move()
     }
     auto travel_candidates = overmap_buffer.get_npcs_near_omt( u.pos_abs_omt(), 40 );
     radio_meeting::append_travel_candidates( u, travel_candidates );
+    // A follower's accepted route can extend beyond the nearby search.
+    // Keep that same body in the ordinary travel pass until it arrives.
+    for( const character_id id : u.follower_ids ) {
+        const auto body = overmap_buffer.find_npc( id );
+        if( body && has_follower_travel_order( *body ) && !body->is_dead() && !body->is_active() &&
+            std::find( travel_candidates.begin(), travel_candidates.end(), body ) ==
+            travel_candidates.end() ) {
+            travel_candidates.push_back( body );
+        }
+    }
     // Geographic eligibility belongs to the party, not to individual partners.
     // Append its exact surviving bodies before applying the ordinary native
     // preflight below. There is no separate unbounded retained-party bypass.
@@ -24811,6 +24986,10 @@ void overmap_npc_move()
             continue;
         }
         npc *npc_to_add = elem.get();
+        if( std::find( just_departed.begin(), just_departed.end(), npc_to_add->getID() ) !=
+            just_departed.end() ) {
+            continue; // This interval's movement was already paid locally.
+        }
         if( !npc_to_add->is_dead() ) {
             radio_meeting::service_traveler( *npc_to_add );
         }
@@ -25009,8 +25188,9 @@ void overmap_npc_move()
                                        get_map().inbounds( npc_to_add->pos_abs() );
             continue;
         }
-        if( ( !npc_to_add->is_active() ||
-              rl_dist( u.pos_bub(), npc_to_add->pos_bub() ) > SEEX * 2 ) &&
+        // A loaded traveler already had this interval in monmove. Distance
+        // from the avatar cannot also entitle it to a strategic edge.
+        if( !npc_to_add->is_active() &&
             ( npc_to_add->mission == NPC_MISSION_TRAVELLING ||
               forward_destination != local_pair_forward_destinations.end() ) ) {
             travelling_npcs.push_back( npc_to_add );
@@ -27039,10 +27219,10 @@ void overmap_npc_move()
         npcs_need_reload = true;
     }
     if( npcs_need_reload || local_pair_needs_reload ) {
-        g->reload_npcs();
+        g->reconcile_npcs_after_travel();
         for( const character_id member_id : committed_homeward_member_ids ) {
             npc *committed_member = g->find_npc( member_id );
-            if( committed_member != nullptr ) {
+            if( committed_member && committed_member->is_active() ) {
                 committed_member->on_unload();
                 g->remove_npc( member_id );
             }
@@ -27161,6 +27341,68 @@ bool live_bandit_hostile_travelling_to_rally(
            std::find( route.begin() + 1, route.end() - 1, operation.rally_omt ) != route.end() - 1;
 }
 
+bool has_follower_travel_order( const npc &who )
+{
+    return who.is_travelling() && who.has_omt_destination() && !who.omt_path.empty() &&
+           who.omt_path.front() == who.goal && who.is_player_ally() &&
+           get_avatar().follower_ids.count( who.getID() ) && !who.has_companion_mission() &&
+           !who.get_bandit_live_world_projection_lease().present && !who.has_active_operation_duty();
+}
+
+static bool try_traveler_boundary_step( npc &who, map &here, bool follower )
+{
+    // Only the loaded scheduler can detach an actor after a paid crossing.
+    if( !hostile_frontier_requests || !who.is_active() || who.in_vehicle || who.is_mounted() ||
+        !live_bandit_member_can_take_homeward_step( who ) ||
+        overmap_buffer.find_npc( who.getID() ).get() != &who ||
+        bandit_live_world::active_operation_duty_site_for(
+            overmap_buffer.global_state.bandit_live_world, who.getID() ) ) {
+        return false;
+    }
+    const tripoint_abs_ms origin = who.pos_abs();
+    const auto next = std::find_if( who.omt_path.rbegin(), who.omt_path.rend(),
+    [&]( const tripoint_abs_omt & p ) {
+        return p != who.pos_abs_omt();
+    } );
+    if( next == who.omt_path.rend() || next->z() != origin.z() ||
+        square_dist( *next, who.pos_abs_omt() ) != 1 ) {
+        return false;
+    }
+    const tripoint_abs_ms target = project_to<coords::ms>( *next ) + point( SEEX, SEEY );
+    tripoint_bub_ms edge = here.get_bub( target );
+    here.clip_to_bounds( edge );
+    if( here.inbounds( target ) || who.pos_bub() != edge ) {
+        return false;
+    }
+
+    // One adjacent physical action. Keep the existing route and mission on
+    // refusal. Never generate map data or change the roster during iteration.
+    const auto delta = target - origin;
+    const point direction( std::clamp( delta.x(), -1, 1 ), std::clamp( delta.y(), -1, 1 ) );
+    const tripoint_abs_ms straight = origin + direction;
+    if( try_open_boundary_landing( who, here, straight, direction, true ) ) {
+        return true;
+    }
+    if( follower && follower_requests &&
+        !MAPBUFFER.lookup_submap_existing( project_to<coords::sm>( straight ) ) ) {
+        auto &needed = ( *follower_requests )[who.getID()];
+        needed.position = origin;
+        needed.missing_geometry = straight;
+    }
+    who.move_pause();
+    return true;
+}
+
+bool radio_meeting::step_out_of_bubble( npc &who, map &here )
+{
+    return owns_travel_goal( who ) && try_traveler_boundary_step( who, here, false );
+}
+
+bool follower_boundary_step( npc &who, map &here )
+{
+    return has_follower_travel_order( who ) && try_traveler_boundary_step( who, here, true );
+}
+
 bool live_bandit_hostile_boundary_step( npc &member, map &main_map )
 {
     return try_live_bandit_owned_boundary_step( member, main_map );
@@ -27265,7 +27507,7 @@ void live_bandit_body_interval::settle_body( character_id id, int anchor )
     }
 }
 
-void live_bandit_body_interval::finish_loaded_interval()
+void live_bandit_body_interval::finish_loaded_interval( const npc &body )
 {
     const int now = to_turns<int>( calendar::turn - calendar::start_of_cataclysm );
     if( member_ && authenticated_ && member_->last_world >= 0 && member_->last_world <= now ) {
@@ -27275,6 +27517,37 @@ void live_bandit_body_interval::finish_loaded_interval()
         // tracker releases this body, without undoing its prior loaded work.
         member_->motor_active = member_->active_turns;
     }
+    if( !clock_ || !clock_->initialized() || clock_->last_world_turn > now ||
+        clock_->active_turns < 0 || !body.is_active() || body.is_dead() ) {
+        return;
+    }
+    // Both map shifts and paid edge crossings release the local interval.
+    // Authenticate the reservation and body again at release. A home clock,
+    // stale copy or peer's lease cannot settle this member's travel.
+    auto &world = overmap_buffer.global_state.bandit_live_world;
+    const auto id = body.getID();
+    const auto *duty = bandit_live_world::active_operation_duty_site_for( world, id );
+    auto *site = duty ? world.find_site( duty->site_id ) : nullptr;
+    auto *reservation = site && site == duty ? site->active_external_outing() : nullptr;
+    if( !reservation || &reservation->activation != clock_ ||
+        overmap_buffer.find_npc( id ).get() != &body || !body.has_active_operation_duty() ) {
+        return;
+    }
+    auto &outing = *reservation;
+    const bool hostile = outing.kind == bandit_live_world::outing_kind::hostile_operation;
+    if( !outing.coarse_member_work.count( id ) &&
+        ( !hostile || !live_bandit_adopt_member_work( outing ) ) ) {
+        // A shared edge belongs to the party. Only its transfer can split it.
+        return;
+    }
+    auto &work = live_bandit_member_work( outing, id );
+    if( work.serviced_active_turns > clock_->active_turns ) {
+        return;
+    }
+    if( hostile && !get_map().inbounds( body.pos_abs() ) ) {
+        work.clear();
+    }
+    work.serviced_active_turns = clock_->active_turns;
 }
 
 live_bandit_body_interval live_bandit_body_interval_for( const npc &body )
@@ -28316,6 +28589,7 @@ bool game::do_turn()
     } else {
         gamemode->per_turn();
         calendar::turn += 1_turns;
+        npc_turn = npc_turn_phase::pending;
     }
     openclaw_harness_turn_trace turn_trace( advancing_game_turn,
                                             to_turns<int>( calendar::turn - calendar::turn_zero ),
@@ -28437,6 +28711,15 @@ bool game::do_turn()
 
     // Process NPC sound events before they move or they hear themselves talking
     for( npc &guy : all_npcs() ) {
+        // A save can resume between a follower stepping aside and the
+        // player passing them. Restore only what the follower can see at
+        // the prompt, once, before the next input changes the position.
+        if( npc_turn == npc_turn_phase::restored && u.get_moves() > 0 &&
+            guy.was_local_at( calendar::turn ) && guy.get_attitude() == NPCATT_FOLLOW &&
+            guy.rules.has_flag( ally_rule::follow_close ) && guy.posz() == u.posz() &&
+            rl_dist( guy.pos_bub(), u.pos_bub() ) <= 2 && guy.is_player_ally() && guy.sees( m, u ) ) {
+            npc_local_combat::see_leader( guy, u );
+        }
         cata_timer process_sounds_timer( string_format( "Processing sounds for %s", guy.get_name() ) );
         if( rl_dist( guy.pos_bub(), u.pos_bub() ) < MAX_VIEW_DISTANCE ) {
             sounds::process_sound_markers( &guy );
@@ -28647,11 +28930,14 @@ bool game::do_turn()
     // pass remains responsible for travel and is idempotent at this contact boundary.
     note_live_bandit_aftermath();
 
-    // process monster and npc turn
+    // A pre-motor save resumes the already advanced second. A fresh game
+    // or a checkpoint taken after this pass has no NPC work to repeat.
+    const npc_turn_phase phase = std::exchange( npc_turn, npc_turn_phase::complete );
+    std::vector<character_id> just_departed;
     {
         raid_perf_scope diagnostic_scope( raid_perf_stage::creatures );
         cata_timer monmove_timer( "monmove" );
-        monmove();
+        just_departed = monmove( phase );
     }
     if( uquit == QUIT_NO ) {
         radio_meeting::service_camp_hail( u );
@@ -28660,9 +28946,10 @@ bool game::do_turn()
     note_live_bandit_local_turn_sight_avoid();
     // One-shot sounds are observed without waking the entire overmap update.
     // Their durable coarse memories survive until ordinary AI considers them.
-    if( calendar::once_every( time_between_npc_OM_moves ) ) {
+    // Local movement and strategic travel consume the same saved interval.
+    if( phase != npc_turn_phase::complete && calendar::once_every( time_between_npc_OM_moves ) ) {
         raid_perf_scope diagnostic_scope( raid_perf_stage::overmap_npcs );
-        overmap_npc_move();
+        overmap_npc_move( just_departed );
     } else if( sounds::has_significant_sounds() ) {
         observe_live_bandit_sounds();
     }

@@ -957,7 +957,8 @@ class cata_tiles
         void void_bullet();
 
         void init_draw_hit( const Creature &critter );
-        void draw_hit_frame();
+        void draw_hit_frame( const tripoint_bub_ms &center,
+                             std::multimap<point, formatted_text> &overlay_strings );
         void void_hit();
         // Prune expired hit animations.  Returns true if any were removed.
         bool expire_hit_animations();
@@ -1222,6 +1223,14 @@ class cata_tiles
             std::chrono::steady_clock::time_point timestamp;
         };
         std::deque<hit_animation> hit_animations;
+
+        // NPCs can move or be removed before the next map frame. Keep the
+        // observed impact square and start the flash on that first frame.
+        struct npc_hit_animation {
+            int count = 0;
+            std::optional<std::chrono::steady_clock::time_point> first_frame;
+        };
+        std::map<tripoint_abs_ms, npc_hit_animation> npc_hits;
 
         tripoint_bub_ms line_pos;
         bool is_target_line = false;

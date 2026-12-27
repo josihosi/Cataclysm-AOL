@@ -7,7 +7,19 @@
 
 #include "item.h"
 #include "item_pocket.h"
+#include "itype.h"
+#include "iuse.h"
+#include "iuse_actor.h"
 #include "safe_reference.h"
+
+const explosion_iuse *active_item_explosion( const item &it )
+{
+    if( it.type->countdown_action ) {
+        return dynamic_cast<const explosion_iuse *>( it.type->countdown_action.get_actor_ptr() );
+    }
+    const use_function *use = it.type->get_use( "explosion" );
+    return use ? dynamic_cast<const explosion_iuse *>( use->get_actor_ptr() ) : nullptr;
+}
 
 float item_reference::spoil_multiplier() const
 {
@@ -80,7 +92,7 @@ bool active_item_cache::add( item &it, point_rel_ms location, item *parent,
     if( it.can_revive() ) {
         special_items[special_item_type::corpse].emplace_back( ref );
     }
-    if( it.get_use( "explosion" ) ) {
+    if( active_item_explosion( it ) ) {
         special_items[special_item_type::explosive].emplace_back( ref );
     }
     target_list.emplace_back( std::move( ref ) );

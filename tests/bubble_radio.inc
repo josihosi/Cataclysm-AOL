@@ -3,6 +3,9 @@
 #include <string_view>
 
 #include "game_constants.h"
+#include "creature_tracker.h"
+#include "npc_combat_helpers.h"
+#include "npc_lab_trace.h"
 
 namespace
 {
@@ -14,6 +17,7 @@ struct bubble_radio_actor {
     tripoint_abs_omt goal = tripoint_abs_omt::invalid;
     std::vector<tripoint_abs_omt> route;
     std::optional<tripoint_abs_ms> guard;
+    int decisions = 0;
     int stored = 0;
     int local = 0;
     bool canonical = false;
@@ -113,11 +117,32 @@ struct bubble_radio_world {
         REQUIRE( g->load( world_name ) );
     }
 };
-struct bubble_radio_fixture : bubble_radio_world, camp_roster_review_fixture {};
+struct bubble_radio_fixture : bubble_radio_world, camp_roster_review_fixture {
+    void journey( bool quick, bool pursuit = false );
+};
 } // namespace
 
 TEST_CASE_METHOD( bubble_radio_fixture, "radio and ordinary travellers finish across the reality bubble",
                   "[.][bubble_radio]" )
+{
+    journey( false );
+}
+
+TEST_CASE_METHOD( bubble_radio_fixture, "scheduled human travel through first local action",
+                  "[.][npc_lab_overmap]" )
+{
+    journey( true );
+}
+
+TEST_CASE_METHOD( bubble_radio_fixture, "radio admission does not grant or consume a pursuer's action",
+                  "[.][npc_motor_radio]" )
+{
+    journey( true, true );
+}
+
+#include "npc_lab_overmap.inc"
+
+void bubble_radio_fixture::journey( const bool quick, const bool pursuit )
 {
     using namespace bandit_live_world;
     const char *env = std::getenv( "CAOL_BUBBLE_CASE" );
@@ -318,6 +343,7 @@ TEST_CASE_METHOD( bubble_radio_fixture, "radio and ordinary travellers finish ac
             }
             if( body ) {
                 who.pos = body->pos_abs();
+                who.decisions = body->decisions_made();
                 const auto *owner = overmap_buffer.find_loaded_overmap(
                                         project_to<coords::om>( body->pos_abs_omt() ).xy() );
                 who.canonical = owner && owner->find_npc( id ) == body &&
@@ -402,7 +428,11 @@ TEST_CASE_METHOD( bubble_radio_fixture, "radio and ordinary travellers finish ac
     const auto advance = [&]() {
         const auto before = now;
         if( get_avatar().get_moves() > 0 ) {
-            get_avatar().set_moves( 0 );
+            if( quick ) {
+                get_avatar().pause();
+            } else {
+                get_avatar().set_moves( 0 );
+            }
         }
         const bool ended = g->do_turn();
         now = sample();
@@ -417,6 +447,69 @@ TEST_CASE_METHOD( bubble_radio_fixture, "radio and ordinary travellers finish ac
         }
         verify( before, true );
     };
+    if( quick ) {
+        REQUIRE( case_number == 0 );
+        // Keep the roster fixture's fixed map seed. Vary only the live journey.
+        REQUIRE( Catch::rngSeed() != 0 );
+        rng_set_engine_seed( Catch::rngSeed() );
+        if( pursuit ) {
+            // The first traveler enters on the third due service in this
+            // lane. Run the entire journey up to two turns before admission.
+            const int due = now.turn + 2 * cadence + 1;
+            while( now.turn < due - 3 ) {
+                advance();
+            }
+            const auto start = get_avatar().pos_bub() + point( 9, 0 );
+            npc &hunter = spawn_npc( start.xy(), "test_talker" );
+            const auto hunter_id = hunter.getID();
+            on_out_of_scope remove_hunter( [hunter_id]() {
+                g->remove_npc( hunter_id );
+                if( const auto body = overmap_buffer.remove_npc( hunter_id ) ) {
+                    body->get_faction()->remove_member( hunter_id );
+                }
+            } );
+            lab_prepare( hunter, faction_id( "hells_raiders" ), itype_id( "knife_large" ) );
+            hunter.set_attitude( NPCATT_KILL );
+            hunter.set_moves( 0 );
+            lab_refresh();
+            REQUIRE( hunter.sees( get_map(), get_avatar() ) );
+            character_id admitted;
+            for( int i = -2; i <= 1; ++i ) {
+                const auto before = now;
+                const int decisions = hunter.decisions_made();
+                const int range = rl_dist( hunter.pos_abs(), station );
+                advance();
+                CAPTURE( i, due, now.turn, range, hunter.pos_abs(), hunter.get_moves() );
+                REQUIRE( now.turn == due + i );
+                CHECK( hunter.current_target() == &get_avatar() );
+                CHECK( hunter.decisions_made() == decisions + 1 );
+                CHECK( rl_dist( hunter.pos_abs(), station ) == range - 1 );
+                CHECK( hunter.get_moves() <= 0 );
+                REQUIRE( get_creature_tracker().creature_at<npc>( hunter.pos_bub() ) == &hunter );
+                for( std::size_t n = 0; n < ids.size(); ++n ) {
+                    const auto &old = before.actors[n];
+                    const auto &actor = now.actors[n];
+                    if( !old.local ) {
+                        CHECK( actor.decisions == old.decisions );
+                    }
+                    if( !old.local && actor.local ) {
+                        REQUIRE( i == 0 );
+                        REQUIRE_FALSE( admitted.is_valid() );
+                        admitted = actor.id;
+                    } else if( i == 1 && actor.id == admitted ) {
+                        CHECK( actor.local == 1 );
+                        CHECK( actor.decisions > old.decisions );
+                    }
+                }
+                if( i == 0 ) {
+                    REQUIRE( admitted.is_valid() );
+                }
+            }
+            return;
+        }
+        lab_radio_trip( now, advance, cadence, site_id, mission_id );
+        return;
+    }
     const auto reload = [&]( const char *event ) {
         const auto before = now;
         bubble_radio_step( event, before, before );

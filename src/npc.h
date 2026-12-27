@@ -598,6 +598,9 @@ struct npc_short_term_cache {
     float danger_assessment = 0.0f;
     // Use weak_ptr to avoid circular references between Creatures
     weak_ptr_fast<Creature> target;
+    // A seen contact that lost the normal threat comparison. This carries
+    // no attack authority and is cleared on every perception pass.
+    weak_ptr_fast<Creature> unresolved;
     // target is hostile, ally is for aiding actions
     weak_ptr_fast<Creature> ally;
     healing_options can_heal;
@@ -613,6 +616,10 @@ struct npc_short_term_cache {
 
     npc_attack_rating current_attack_evaluation;
     std::shared_ptr<npc_attack> current_attack;
+    // The evaluator can choose a different body from the preferred one.
+    // These identities are valid only for this decision.
+    weak_ptr_fast<Creature> attack_subject;
+    weak_ptr_fast<Creature> ordered_subject;
 
 
     // Use weak_ptr to avoid circular references between Creatures
@@ -953,6 +960,7 @@ struct bandit_live_world_projection_lease {
 };
 
 class npc;
+struct npc_local_combat;
 // Distinct physical/save copies, including the supplied actor.  Use the same
 // inventory for preflight and propagation; game::find_npc is the overmap handle.
 std::vector<npc *> bandit_live_world_projection_lease_copies( npc &member );
@@ -1232,6 +1240,9 @@ class npc : public Character
         void schedule_next_llm_random_call( int base_turns ) const;
         // Isn't moving
         bool is_stationary( bool include_guards = true ) const;
+        // The player can recall a guard even while they are giving first aid.
+        bool has_player_guard_order() const;
+        void follow_from_guard();
         // Has a guard mission
         bool is_guarding() const;
         // Has a guard patrol mission
@@ -1439,6 +1450,7 @@ class npc : public Character
         // reachable without bashing. Does not check occupancy.
         bool is_valid_sleep_candidate( const tripoint_bub_ms &p ) const;
         void process_turn() override;
+        bool can_act_while_asleep() const;
 
         using Character::invoke_item;
         bool invoke_item( item_location &, const tripoint_bub_ms &pt, int pre_obtain_moves ) override;
@@ -1648,6 +1660,8 @@ class npc : public Character
         bool in_harms_way() const;
         /** Drops the activity for good and a fetch with it; the task it interrupted takes over. */
         void abandon_activity();
+        /** Leave only the current corpse detour. Keep unrelated work and item claims. */
+        void retire_pulp_detour();
         /** Picks up items and returns a list of them. */
         std::list<item> pick_up_item_map( const tripoint_bub_ms &where );
         std::list<item> pick_up_item_vehicle( vehicle &veh, int part_index );
@@ -1781,6 +1795,9 @@ class npc : public Character
         time_point get_last_updated() const {
             return last_updated;
         }
+        bool was_local_at( time_point when ) const {
+            return last_local_turn == when;
+        }
         void set_bandit_live_world_projection_lease(
             const ::bandit_live_world_projection_lease &lease );
         void clear_bandit_live_world_projection_lease();
@@ -1817,12 +1834,17 @@ class npc : public Character
         const dialogue_chatbin_snippets &chat_snippets() const;
 
     private:
+        friend struct npc_motor_plan;
+        void move_impl( const std::optional<tripoint_abs_ms> &homeward_departure, bool assessed );
         npc_attitude attitude = NPCATT_NULL; // What we want to do to the player
         npc_attitude previous_attitude = NPCATT_NULL;
         bool has_ecology_covert_player_camp_assignment() const;
         bool camp_patrol_order_active = false;
         ::bandit_live_world_projection_lease bandit_live_world_projection_lease;
         bool known_to_u = false; // Does the player know this NPC?
+        // Last second owned locally, including an unfinished turn saved at input.
+        // Body updates are throttled independently.
+        time_point last_local_turn = calendar::before_time_starts;
         // Type of complaint->last time we complained about this type
         std::map<std::string, time_point> complaints;
 
@@ -1875,6 +1897,10 @@ class npc : public Character
         bool apply_llm_intent_item_targets();
         bool apply_llm_give( bool safe );
 
+        std::optional<double> weapon_search_score();
+
+        // Saved NPC value binding a self-selected weapon search to one destination.
+        static constexpr const char *weapon_trip_goal = "npc_weapon_trip_goal";
         std::map<npc_need, npc_need_goal_cache> goal_cache;
     public:
         void set_llm_intent_legend_map( const std::string &request_id,
@@ -2144,6 +2170,7 @@ class npc : public Character
         npc_personality personality;
         npc_opinion op_of_u;
         npc_combat_memory_cache mem_combat;
+        std::unique_ptr<npc_local_combat> local_combat;
 
         dialogue_chatbin chatbin;
         int patience = 0; // Used when we expect the player to leave the area
@@ -2243,6 +2270,7 @@ class npc : public Character
         void put_task_aside_for_mission();
         // player task ended: back to mission and attitude it replaced
         void revert_ended_task();
+        void resume_interrupted_activity();
         void adopt_goal( const std::string &goal );
         // judges a running harvest or forage like a walk: ends it or announces an override
         void review_self_care_activity();

@@ -13,6 +13,10 @@
 #include "safe_reference.h"
 
 class item;
+class explosion_iuse;
+
+// The active-item index and its consumers must recognize the same fuse.
+const explosion_iuse *active_item_explosion( const item &it );
 
 // A struct used to uniquely identify an item within a submap or vehicle.
 struct item_reference {

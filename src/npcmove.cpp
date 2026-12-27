@@ -44,6 +44,7 @@
 #include "bodypart.h"
 #include "calendar.h"
 #include "cata_algo.h"
+#include "cata_scope_helpers.h"
 #include "character.h"
 #include "character_attire.h"
 #include "character_id.h"
@@ -101,6 +102,10 @@
 #include "npc.h"
 #include "npc_arbitration.h"
 #include "npc_attack.h"
+#include "npc_combat.h"
+#include "npc_combat_probe.h"
+#include "npc_fire_control.h"
+#include "npc_tactics.h"
 #include "npc_class.h"
 #include "character_oracle.h"
 #include "npc_opinion.h"
@@ -122,6 +127,7 @@
 #include "ranged.h"
 #include "raid_decision_trace.h"
 #include "ret_val.h"
+#include "pulp.h"
 #include "rng.h"
 #include "simple_pathfinding.h"
 #include "sleep.h"
@@ -150,6 +156,12 @@ namespace
 {
 thread_local const Creature *damage_victim = nullptr;
 thread_local std::string_view damage_kind;
+
+std::unique_ptr<recorder> &native_storage()
+{
+    static std::unique_ptr<recorder> active;
+    return active;
+}
 }
 
 damage_kind_scope::damage_kind_scope( const Creature &victim, const std::string_view kind ) :
@@ -342,7 +354,17 @@ void recorder::write( const std::string &row, const bool critical )
             // The diagnostic recorder shares the native journal in a harness
             // run. Keep its raw-JSON format and existing row/edge policy, but
             // let the owning producer bound bytes and replace generations.
-            return write_native_diagnostic_event( event );
+            const bool published = write_native_diagnostic_event( event );
+            if( published && native_storage().get() == this ) {
+                // Register after the first publish constructs the journal.
+                // Pending repeats must flush before its mutex is destroyed.
+                static const on_out_of_scope close_before_journal( []() {
+                    if( native_storage() ) {
+                        native_storage()->closeout();
+                    }
+                } );
+            }
+            return published;
         }
         // Explicit stand-alone diagnostic scopes retain their existing bound
         // row policy. They do not publish native input authority.
@@ -458,7 +480,7 @@ recorder &native_recorder()
     if( std::getenv( "OPENCLAW_HARNESS_RAID_ACTOR_TRACE" ) == nullptr ) {
         return disabled;
     }
-    static std::unique_ptr<recorder> active;
+    auto &active = native_storage();
     static binding bound;
     binding current = environment_binding();
     if( !current.valid() ) {
@@ -869,6 +891,7 @@ static const activity_id ACT_CLOSE_TILE( "ACT_CLOSE_TILE" );
 static const activity_id ACT_CONSUME( "ACT_CONSUME" );
 static const activity_id ACT_CRAFT( "ACT_CRAFT" );
 static const activity_id ACT_FIRSTAID( "ACT_FIRSTAID" );
+static const activity_id ACT_RELOAD( "ACT_RELOAD" );
 static const activity_id ACT_FORAGE( "ACT_FORAGE" );
 static const activity_id ACT_HARVEST( "ACT_HARVEST" );
 static const activity_id ACT_CAMP_PATROL( "ACT_CAMP_PATROL" );
@@ -961,6 +984,7 @@ static const itype_id itype_water_clean( "water_clean" );
 
 static const json_character_flag json_flag_CANNOT_ATTACK( "CANNOT_ATTACK" );
 static const json_character_flag json_flag_CANNOT_MOVE( "CANNOT_MOVE" );
+static const json_character_flag json_flag_GRAB( "GRAB" );
 static const json_character_flag json_flag_CANNOT_SLEEP( "CANNOT_SLEEP" );
 
 static const npc_class_id NC_EVAC_SHOPKEEP( "NC_EVAC_SHOPKEEP" );
@@ -1015,11 +1039,14 @@ enum npc_action : int {
     npc_noop,
     npc_reach_attack,
     npc_do_attack,
+    npc_approach_enemy,
+    npc_check_sighting,
     npc_aim,
     npc_investigate_sound,
     npc_return_to_guard_pos,
     npc_player_activity,
     npc_worker_downtime,
+    npc_disengage,
     num_npc_actions
 };
 
@@ -1355,28 +1382,436 @@ bool compare_sound_alert( const dangerous_sound &sound_a,
     return sound_a.volume < sound_b.volume;
 }
 
-static bool clear_shot_reach( const tripoint_bub_ms &from,
-                              const tripoint_bub_ms &to,
-                              bool check_ally = true )
+// Threat assessment only checks intervening obstacles. The attack itself
+// checks occupants and friendly fire against the live scene.
+static bool clear_threat_line( const map &here, const tripoint_bub_ms &from,
+                               const tripoint_bub_ms &to, tripoint_bub_ms *obstacle = nullptr )
 {
-    std::vector<tripoint_bub_ms> path = line_to( from, to );
-    path.pop_back();
-    creature_tracker &creatures = get_creature_tracker();
-    for( const tripoint_bub_ms &p : path ) {
-        Creature *inter = creatures.creature_at( p );
-        if( check_ally && inter != nullptr ) {
-            return false;
+    bool clear = true;
+    bresenham( from, to, 0, 0, [&]( const tripoint_bub_ms & p ) {
+        clear = p == to || here.passable( p );
+        if( !clear && obstacle ) {
+            *obstacle = p;
         }
-        if( get_map().impassable( p ) ) {
-            return false;
-        }
-    }
-
-    return true;
+        return clear;
+    } );
+    return clear;
 }
 
 static float directional_threat( const std::array<float, npc_threat_dir.size()> &threat_map,
                                  direction dir );
+
+// A direct scout's emergency step may separate the pair, but it does not
+// authorize entry into the protected footprint or a forbidden return OMT.
+static bool scout_escape_allowed( const npc &who, const tripoint_bub_ms &step,
+                                  const std::optional<bandit_live_world::covert_scout_relationship_read> &route )
+{
+    const auto to = project_to<coords::omt>( get_map().get_abs( step ) );
+    if( !route || to == who.pos_abs_omt() ) {
+        return true;
+    }
+    const auto from_distance = bandit_live_world::target_footprint_watch_distance(
+                                   who.pos_abs_omt(), route->target_footprint );
+    const auto distance = bandit_live_world::target_footprint_watch_distance( to,
+                          route->target_footprint );
+    return from_distance && distance &&
+           *distance >= std::min( *from_distance, route->minimum_target_distance ) &&
+           std::find( route->forbidden_route_omts.begin(), route->forbidden_route_omts.end(), to ) ==
+           route->forbidden_route_omts.end();
+}
+
+// A distant safe endpoint can still begin with a step *toward* an imminent
+// blast. Prefer an immediately improving, unoccupied exit when one exists.
+// Retain the native escape planner for obstructions and indirect routes.
+static std::optional<tripoint_bub_ms> immediate_escape_step( const npc &who,
+        const std::vector<sphere> &hazards )
+{
+    if( hazards.empty() ) {
+        return std::nullopt;
+    }
+    map &here = get_map();
+    const auto origin = who.pos_bub();
+    const auto avoid = who.get_path_avoid();
+    const auto route = who.get_bandit_live_world_projection_lease().present ?
+                       bandit_live_world::read_active_covert_scout_homeward_member(
+                           overmap_buffer.global_state.bandit_live_world, who.getID() ) : std::nullopt;
+    std::optional<tripoint_bub_ms> best;
+    int best_cost = std::numeric_limits<int>::max();
+    for( const auto &step : here.points_in_radius( origin, 1 ) ) {
+        if( step == origin || step.z() != origin.z() || !here.inbounds( step ) ||
+            !here.passable_through( step ) || avoid( step ) || who.sees_dangerous_field( step ) ||
+            !who.can_move_to_ignoring_danger( step, true ) || !scout_escape_allowed( who, step, route ) ) {
+            continue;
+        }
+        const trap &risk = here.tr_at( step );
+        if( !risk.is_benign() && risk.can_see( step, who ) ) {
+            continue;
+        }
+        if( std::any_of( hazards.begin(), hazards.end(), [&]( const sphere &s ) {
+            return rl_dist( step.raw(), s.center ) <= rl_dist( origin.raw(), s.center );
+        } ) ) {
+            continue;
+        }
+        const int cost = here.combined_movecost( origin, step );
+        if( cost > 0 && cost < best_cost ) {
+            best = step;
+            best_cost = cost;
+        }
+    }
+    return best;
+}
+
+// Tracking the leader can continue during self-assigned work. This exception
+// does not make an occupied actor available for a movement or attack.
+bool npc_tactics::following_leader( const npc &who, bool observing )
+{
+    return who.get_attitude() == NPCATT_FOLLOW &&
+           !who.rules.has_flag( ally_rule::hold_the_line ) && who.mission == NPC_MISSION_NULL &&
+           who.is_player_ally() && who.can_follow_player_now() && !who.in_vehicle &&
+           !who.is_mounted() && !who.is_stationary() && !who.get_guard_post() &&
+           ( !who.activity || ( observing && who.activity.id() == ACT_PULP && who.pulp_location ) ) &&
+           !who.assigned_camp && !who.has_omt_destination() && !who.goto_to_this_pos &&
+           !who.has_destination() && !who.has_destination_activity() && !who.has_companion_mission() &&
+           !who.has_active_operation_duty() && !who.has_active_llm_action_status();
+}
+
+// Voluntary formation is only appropriate outside contact. In particular,
+// a Free Fire veto is not evidence that an occupied escape route can wait.
+static bool quiet_formation( const npc &who, const npc_short_term_cache &cache )
+{
+    return cache.hostile_guys.empty() && who.mem_combat.assess_enemy == 0 &&
+           who.mem_combat.panic == 0 && !who.current_target() &&
+           cache.dangerous_explosives.empty() && !who.has_effect( effect_npc_fire_bad ) &&
+           !who.sees_dangerous_field( who.pos_bub() );
+}
+
+static bool following_close( const npc &who )
+{
+    return who.rules.has_flag( ally_rule::follow_close ) && npc_tactics::following_leader( who, false );
+}
+
+static bool wielding_firearm( const npc &who )
+{
+    const auto weapon = who.get_wielded_item();
+    return weapon && weapon->is_gun();
+}
+
+// Hold Fire still permits an actual melee attack when in reach.
+static bool holding_fire_with_gun( const npc &who )
+{
+    return !who.rules.has_flag( ally_rule::use_guns ) && wielding_firearm( who );
+}
+
+// Use only personally observed contacts. A voluntary regroup can
+// change formation but must never become a melee pursuit.
+static int contacts_at( const npc_short_term_cache &cache, const tripoint_bub_ms &p )
+{
+    return std::count_if( cache.hostile_guys.begin(), cache.hostile_guys.end(),
+    [&]( const weak_ptr_fast<Creature> &weak ) {
+        const auto foe = weak.lock();
+        return foe && rl_dist( p, foe->pos_bub() ) <= 1;
+    } );
+}
+
+static bool open_escort_step( const npc &who, const tripoint_bub_ms &p )
+{
+    const map &here = get_map();
+    return rl_dist( who.pos_bub(), p ) == 1 && npc_local_combat::legal_step( who, p ) &&
+           here.has_floor_or_water( p ) && !here.has_flag( ter_furn_flag::TFLAG_DOOR, p ) &&
+           !who.sees_dangerous_field( p );
+}
+
+// A regroup beside the leader must leave their cardinal exits open
+// and must not put a follower into a new melee.
+static std::optional<tripoint_bub_ms> free_escort_flank( const npc &who,
+        const npc_short_term_cache &cache, const tripoint_bub_ms &dest )
+{
+    for( const auto &p : get_map().points_in_radius( dest, 1 ) ) {
+        if( p.x() != dest.x() && p.y() != dest.y() && open_escort_step( who, p ) &&
+            contacts_at( cache, p ) == 0 ) {
+            return p;
+        }
+    }
+    return std::nullopt;
+}
+
+// Choose a square on the threat side of the formation. Return the current
+// square to hold, or nullopt to let the normal combat decision run.
+static std::optional<tripoint_bub_ms> withdrawal_position( const npc &who,
+        const npc_short_term_cache &cache, const Creature *target, const tripoint_bub_ms &dest )
+{
+    const map &here = get_map();
+    const auto &local = *who.local_combat;
+    const auto &seen = *local.approach_seen;
+    const bool stopped = local.leader_step == point::zero;
+    const auto origin = who.pos_bub();
+    const auto foe = here.get_bub( seen.at );
+    const int distance = rl_dist( origin, foe );
+    const int gap = rl_dist( origin, dest );
+    const int leader_distance = rl_dist( dest, foe );
+    // A held follower can spend an otherwise idle turn trying to break
+    // free. Stay beside the leader, avoid all visible contacts and leave
+    // guns and reach weapons to the normal attack decision.
+    if( seen.nearest == 1 && gap == 1 && stopped && !seen.shooter &&
+        local.leader_since < calendar::turn && target && !who.is_adjacent( target, true ) &&
+        who.has_flag( json_flag_GRAB ) && !get_player_character().has_flag( json_flag_GRAB ) &&
+        who.rules.engagement == combat_engagement::FREE_FIRE &&
+        !who.rules.has_flag( ally_rule::forbid_engage ) && contacts_at( cache, origin ) > 1 ) {
+        const auto weapon = who.get_wielded_item();
+        if( !weapon || ( !weapon->is_gun() && !weapon->active && weapon->reach_range( who ).first == 1 ) ) {
+            for( const tripoint_bub_ms &p : here.points_in_radius( origin, 1 ) ) {
+                if( rl_dist( dest, p ) == 1 && open_escort_step( who, p ) && contacts_at( cache, p ) == 0 ) {
+                    return p;
+                }
+            }
+        }
+    }
+    // A slower follower can come into contact while still paying
+    // for the previous step. If the leader has pulled ahead and
+    // our target is still out of reach, allow a clean break.
+    const bool in_contact = seen.nearest <= 1;
+    if( in_contact && ( gap <= 1 || who.has_flag( json_flag_GRAB ) ||
+                        ( target && who.is_adjacent( target, true ) ) ) ) {
+        return std::nullopt;
+    }
+    // The last pursuer may be gone while an earlier voluntary
+    // retreat is still in effect. Do not walk away from a stopped
+    // leader on the strength of stationary, distant contacts.
+    if( !seen.closing && !seen.shooter && seen.nearest > 2 * rest_watch_radius &&
+        gap <= 2 && stopped && who.has_effect( effect_npc_run_away ) ) {
+        return origin;
+    }
+    // Once contact is imminent a flank beside the leader is
+    // preferable to letting the whole front close on us alone.
+    const bool flank = seen.nearest <= rest_watch_radius && stopped &&
+                       ( !seen.shooter || distance >= leader_distance );
+    // Stay beside the leader during a lone approach. The crowd
+    // may still be a long way behind this particular pursuer.
+    if( gap == 1 && stopped && !seen.shooter &&
+        distance <= leader_distance && distance <= 2 * rest_watch_radius &&
+        who.hp_percentage() > 50 && !who.rules.has_flag( ally_rule::forbid_engage ) ) {
+        int immediate = 0;
+        for( const auto &weak : cache.hostile_guys ) {
+            const auto body = weak.lock();
+            if( body && rl_dist( body->pos_bub(), origin ) <= distance + 2 &&
+                ++immediate == 2 ) {
+                break;
+            }
+        }
+        if( immediate == 1 ) {
+            return origin;
+        }
+    }
+    // While the leader pauses, keep some room to intercept an
+    // attacker. Don't collapse both fighters onto the same square.
+    if( stopped && gap <= 2 &&
+        distance < leader_distance && seen.nearest > 3 && gap > 0 &&
+        ( gap == 1 || !seen.shooter ) &&
+        local.stepped + 2_turns >= calendar::turn ) {
+        return origin;
+    }
+    std::optional<tripoint_bub_ms> best;
+    int best_cost = INT_MAX;
+    for( const tripoint_bub_ms &p : here.points_in_radius( origin, 1 ) ) {
+        const int next = rl_dist( p, dest );
+        const int separation = rl_dist( p, foe );
+        // When falling behind, compare actual separation before
+        // discarding a clear step that catches up with the leader.
+        const bool closing_gap = gap > 2 && next < gap && separation == distance &&
+                                 distance > 1 && trigdist &&
+                                 trig_dist( p, foe ) > trig_dist( origin, foe ) &&
+                                 contacts_at( cache, p ) == 0;
+        if( next == 0 || next > std::max( 2, gap ) ||
+            ( separation <= distance && !closing_gap ) || separation > leader_distance ||
+            ( separation == leader_distance && ( !flank || next != 1 ) ) ||
+            p == dest + local.leader_step || !open_escort_step( who, p ) ||
+            ( in_contact && ( next >= gap || contacts_at( cache, p ) != 0 ) ) ) {
+            continue;
+        }
+        const int cost = here.combined_movecost( origin, p ) + 100 * next;
+        if( cost < best_cost ) {
+            best = p;
+            best_cost = cost;
+        }
+    }
+    if( !best && !in_contact && gap <= 2 && distance <= leader_distance &&
+        local.stepped + 4_turns >= calendar::turn ) {
+        // There is no better step on the threat side of the
+        // formation. Don't leave the leader between us and it.
+        return origin;
+    }
+    return best;
+}
+
+// Under gunfire a melee escort can leave the leader a straight way out.
+// Only trade among steps tied by the normal retreat safety assessment.
+static tripoint_bub_ms leave_exit_open( const npc &who, const npc_short_term_cache &cache,
+                                        const tripoint_bub_ms &leader, const std::vector<tripoint_bub_ms> &choices,
+                                        const tripoint_bub_ms &chosen )
+{
+    if( who.rules.engagement != combat_engagement::FREE_FIRE ||
+        who.rules.has_flag( ally_rule::forbid_engage ) || who.has_flag( json_flag_GRAB ) ||
+        !cache.dangerous_explosives.empty() || contacts_at( cache, who.pos_bub() ) > 0 ||
+        contacts_at( cache, leader ) > 0 ) {
+        return chosen;
+    }
+    if( wielding_firearm( who ) ) {
+        return chosen;
+    }
+    std::optional<tripoint_bub_ms> shooter;
+    for( const auto &weak : cache.hostile_guys ) {
+        const auto body = weak.lock();
+        if( const auto *foe = body ? body->as_character() : nullptr ) {
+            npc_tactics::note_shooter( who.pos_bub(), *foe, shooter );
+        }
+    }
+    if( shooter ) {
+        for( const auto &p : choices ) {
+            if( p.x() != leader.x() && p.y() != leader.y() && rl_dist( leader, p ) <= 2 &&
+                rl_dist( p, *shooter ) >= rl_dist( chosen, *shooter ) &&
+                open_escort_step( who, p ) && contacts_at( cache, p ) == 0 ) {
+                return p;
+            }
+        }
+    }
+    return chosen;
+}
+
+static bool partner_in_contact( const npc &who, const Character &leader,
+                                const npc_short_term_cache &cache, const Creature *covered = nullptr )
+{
+    if( !who.local_combat || who.local_combat->leader_seen != calendar::turn ||
+        who.local_combat->leader_step != point::zero ||
+        cache.friends.size() > npc_tactics::max_contacts ) {
+        return false;
+    }
+    // If both the leader and the other escort face contact, the
+    // unengaged escort can finish regrouping on a clear diagonal.
+    // Never use a distant partner to justify leaving the leader.
+    const bool relieve = !covered && !wielding_firearm( who ) &&
+                         rl_dist( who.pos_bub(), leader.pos_bub() ) == 2 &&
+                         leader.has_flag( json_flag_GRAB ) && contacts_at( cache, leader.pos_bub() ) > 0;
+    for( const auto &weak : cache.friends ) {
+        const auto body = weak.lock();
+        const npc *other = body ? body->as_npc() : nullptr;
+        if( !other || other == &who ||
+            ( !leader.is_adjacent( other, false ) &&
+              ( !relieve || rl_dist( other->pos_bub(), leader.pos_bub() ) > 2 ) ) ||
+            !who.sees( get_map(), *other ) || !following_close( *other ) ) {
+            continue;
+        }
+        // A pressed partner can need help under any order. Count them
+        // as cover for a withdrawal only when they can meet this foe.
+        if( covered ) {
+            // The scheduler grants speed immediately before each
+            // actor moves. A partner at zero can still act this turn.
+            // Don't count on one recovering from a previous action.
+            if( other->get_moves() >= 0 && !other->rules.has_flag( ally_rule::forbid_engage ) &&
+                other->rules.engagement == combat_engagement::FREE_FIRE &&
+                other->is_adjacent( covered, true ) && !other->has_flag( json_flag_CANNOT_ATTACK ) &&
+                !other->is_dead_state() && !other->in_sleep_state() && !other->duty_incapacitated() &&
+                other->sees( get_map(), *covered ) ) {
+                return true;
+            }
+            continue;
+        }
+        for( const auto &contact : cache.hostile_guys ) {
+            const auto foe = contact.lock();
+            if( foe && other->is_adjacent( foe.get(), false ) ) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Fear carries across assessments, the current balance of danger does not.
+// Use the odds already evaluated by this actor, only for actual panic.
+// A voluntary reposition or an unrelated effect is not an emergency sprint.
+static float flight_intensity( const npc &who )
+{
+    const npc_combat_memory_cache &m = who.mem_combat;
+    if( m.repositioning || m.panic <= 0 || m.assessment_before_repos <= 0 ||
+        !who.has_effect( effect_npc_run_away ) ) {
+        return m.panic;
+    }
+    // An alarm can add at most one point. Only accumulated fear beyond
+    // that initial reaction is amplified by the current odds. Never feed
+    // this motor estimate back into the clock or the next assessment.
+    const float odds = m.assess_enemy / ( m.assess_ally + 0.5f );
+    return 1.0f + ( m.panic - 1 ) * std::max( 1.0f, odds );
+}
+
+// A lone melee escort has reached the edge of the formation. While
+// the leader remains there, keep a free flank facing the pursuit. Never
+// advance to get this position or wait here under observed ranged fire.
+static bool keep_open_flank( const npc &who, const Character &leader,
+                             const npc_short_term_cache &cache, int gap )
+{
+    const auto &local = who.local_combat;
+    const auto at = who.pos_bub();
+    const auto dest = leader.pos_bub();
+    if( leader.activity || gap > who.follow_distance() || at.x() == dest.x() || at.y() == dest.y() ||
+        !local || local->leader_seen != calendar::turn || local->leader_step != point::zero ||
+        local->leader_since + 2_turns > calendar::turn || wielding_firearm( who ) ||
+        !cache.dangerous_explosives.empty() || cache.friends.size() > npc_tactics::max_contacts ) {
+        return false;
+    }
+    const Creature *foe = who.current_target();
+    const monster *threat = foe ? foe->as_monster() : nullptr;
+    const map &here = get_map();
+    if( !threat || threat->is_ranged_attacker() || !who.sees( here, *threat ) ||
+        rl_dist( at, threat->pos_bub() ) >= rl_dist( dest, threat->pos_bub() ) ) {
+        return false;
+    }
+    for( const auto &weak : cache.hostile_guys ) {
+        const auto body = weak.lock();
+        const monster *other = body ? body->as_monster() : nullptr;
+        if( !other || other->is_ranged_attacker() ) {
+            return false;
+        }
+    }
+    for( const auto &weak : cache.friends ) {
+        const auto body = weak.lock();
+        const npc *other = body ? body->as_npc() : nullptr;
+        // The last companion through a door can still be paying
+        // for it. They remain part of the group while catching up.
+        if( other && other != &who && other->is_player_ally() &&
+            ( other->get_attitude() == NPCATT_FOLLOW || other->activity.id() == ACT_CLOSE_TILE ) &&
+            other->rules.has_flag( ally_rule::follow_close ) &&
+            !other->is_dead_state() && who.sees( here, *other ) ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The highest-rated threat can be well behind an attacker at the
+// leader. Decide whether this interruption calls for nearby help.
+static bool cover_during_stop( const npc &who, const Character &leader,
+                               const npc_short_term_cache &cache, int gap )
+{
+    if( leader.activity.id() == ACT_FIRSTAID ) {
+        return true;
+    }
+    // A close melee escort can reach a pinned leader in one step.
+    if( leader.activity.id() == ACT_RELOAD ) {
+        return gap <= 2 && leader.has_flag( json_flag_GRAB ) && !wielding_firearm( who );
+    }
+    // A missed sighting alone does not establish a stop.
+    const auto &local = who.local_combat;
+    if( leader.activity || !local || local->leader_seen != calendar::turn ||
+        local->leader_step != point::zero || local->leader_since >= calendar::turn ||
+        gap > who.follow_distance() || !cache.dangerous_explosives.empty() ) {
+        return false;
+    }
+    // A loud gun under silent orders cannot cover the leader from afar.
+    // After a sustained stop other gunners can keep the follow distance.
+    const auto weapon = who.get_wielded_item();
+    return weapon && weapon->is_gun() &&
+           ( ( who.rules.has_flag( ally_rule::use_silent ) && !weapon->is_silent() ) ||
+             ( gap == who.follow_distance() && local->leader_since + 2_turns <= calendar::turn ) );
+}
 
 tripoint_bub_ms npc::good_escape_direction( bool include_pos )
 {
@@ -1389,9 +1824,10 @@ tripoint_bub_ms npc::good_escape_direction( bool include_pos )
     // To do: Eventually careful_retreat should determine if NPC will go to
     // previously identified safe locations.  For now it just sends them to a
     // retreat zone if one exists.
-    bool careful_retreat = mem_combat.repositioning || mem_combat.panic == 0;
+    const float intensity = flight_intensity( *this );
+    bool careful_retreat = mem_combat.repositioning || intensity == 0;
     if( !careful_retreat ) {
-        careful_retreat = mem_combat.panic < 10 + personality.bravery + get_int();
+        careful_retreat = intensity < 10 + personality.bravery + get_int();
         if( !careful_retreat ) {
             add_msg_debug( debugmode::DF_NPC_MOVEAI,
                            "%s is panicking too much to use retreat zones and stuff.",
@@ -1404,9 +1840,9 @@ tripoint_bub_ms npc::good_escape_direction( bool include_pos )
     // if not, consider regrouping on the player if they're getting far away.
     // in the future this should run to the strongest nearby ally, remembered in
     // mem_combat or cached.
-    bool run_to_friend = mem_combat.repositioning || mem_combat.panic == 0;
+    bool run_to_friend = mem_combat.repositioning || intensity == 0;
     if( !run_to_friend ) {
-        run_to_friend = mem_combat.panic < 10 + personality.bravery + op_of_u.trust;
+        run_to_friend = intensity < 10 + personality.bravery + op_of_u.trust;
     }
     if( path.empty() && careful_retreat ) {
         add_msg_debug(
@@ -1472,6 +1908,88 @@ tripoint_bub_ms npc::good_escape_direction( bool include_pos )
 
     std::vector<tripoint_bub_ms> candidates;
 
+    // A controlled withdrawal should still converge on a visible leader.
+    // Prefer a step that closes the gap without giving up separation from
+    // any close pursuer. Explicit retreat routes and panic take priority.
+    const Character &leader = get_player_character();
+    const bool lost = local_combat && local_combat->leader_seen == calendar::before_time_starts &&
+                      local_combat->leader_at != tripoint_abs_ms::invalid;
+    const auto dest = lost ? here.get_bub( local_combat->leader_at ) : leader.pos_bub();
+    const int gap = rl_dist( pos_bub(), dest );
+    const bool regroup = !include_pos && path.empty() && run_to_friend && mem_combat.panic == 0 &&
+                         posz() == dest.z() && following_close( *this ) &&
+                         !has_effect( effect_npc_fire_bad ) && !sees_dangerous_field( pos_bub() ) &&
+                         ai_cache.hostile_guys.size() <= npc_tactics::max_contacts &&
+                         ( lost ? mem_combat.repositioning && rules.engagement != combat_engagement::NO_MOVE &&
+                           here.inbounds( dest ) && sees( here, dest ) && here.passable( dest ) :
+                           sees( here, leader ) );
+    const bool with_leader = regroup && !lost && mem_combat.repositioning;
+    // A voluntary regroup can finish here when the leader is
+    // dressing our wound. Keep within reach for the final moments
+    // of treatment if the current square is clear.
+    if( with_leader && gap == 1 &&
+        leader.activity.id() == ACT_FIRSTAID && leader.activity.moves_left > 0 &&
+        leader.activity.moves_left <= 2 * leader.get_speed() &&
+        ai_cache.dangerous_explosives.empty() && !has_flag( json_flag_GRAB ) &&
+        contacts_at( ai_cache, pos_bub() ) == 0 ) {
+        const auto *aid = dynamic_cast<const firstaid_activity_actor *>( leader.activity.actor.get() );
+        if( aid && aid->patient_id() == getID() ) {
+            return pos_bub();
+        }
+    }
+    const bool covering_stop = with_leader && cover_during_stop( *this, leader, ai_cache, gap ) &&
+                               contacts_at( ai_cache, dest ) > 0;
+    // Finish a voluntary regroup beside a pinned leader or a partner
+    // defending them. Leave the cardinal exits open and stay clear of
+    // attackers. The existing retreat route and actual flight win.
+    if( with_leader &&
+        rules.engagement == combat_engagement::FREE_FIRE && !rules.has_flag( ally_rule::forbid_engage ) &&
+        hp_percentage() > 50 && !has_flag( json_flag_GRAB ) &&
+        !holding_fire_with_gun( *this ) && contacts_at( ai_cache, pos_bub() ) == 0 ) {
+        // Rejoin a held leader without closing any adjacent exit.
+        // After a recent step we may have missed a turn of travel.
+        // In that case a zero direction alone cannot confirm a stop.
+        if( !current_target() && gap == 3 && follow_distance() == gap - 1 &&
+            !wielding_firearm( *this ) && ai_cache.dangerous_explosives.empty() &&
+            local_combat && local_combat->leader_seen == calendar::turn &&
+            local_combat->leader_step == point::zero && leader.has_flag( json_flag_GRAB ) &&
+            !leader.activity && contacts_at( ai_cache, dest ) > 0 &&
+            ( local_combat->leader_since < calendar::turn ||
+              local_combat->stepped + 4_turns < calendar::turn ) ) {
+            const auto step = pos_bub() + displace_XY( direction_from( pos_bub(), dest ) );
+            if( rl_dist( step, dest ) == gap - 1 && open_escort_step( *this, step ) &&
+                contacts_at( ai_cache, step ) == 0 ) {
+                return step;
+            }
+        }
+        const bool pinned = leader.has_flag( json_flag_GRAB ) && current_target() &&
+                            leader.is_adjacent( current_target(), false );
+        if( keep_open_flank( *this, leader, ai_cache, gap ) ) {
+            return pos_bub();
+        }
+        if( pinned || covering_stop || partner_in_contact( *this, leader, ai_cache ) ) {
+            const bool at_limit = covering_stop && !leader.activity && gap == follow_distance() &&
+                                  !rules.has_flag( ally_rule::use_silent );
+            if( ( gap == 1 || at_limit ) && posx( here ) != dest.x() && posy( here ) != dest.y() ) {
+                return pos_bub();
+            }
+            if( gap > 2 ) {
+                for( const tripoint_bub_ms &p : here.points_in_radius( pos_bub(), 1 ) ) {
+                    if( rl_dist( dest, p ) < gap && open_escort_step( *this, p ) &&
+                        contacts_at( ai_cache, p ) == 0 ) {
+                        return p;
+                    }
+                }
+            }
+            if( const auto flank = free_escort_flank( *this, ai_cache, dest ) ) {
+                return *flank;
+            }
+            // The other companion may occupy the only clear diagonal.
+            if( covering_stop && gap == 2 && leader.activity.id() == ACT_FIRSTAID ) {
+                return pos_bub();
+            }
+        }
+    }
     const auto rate_pt = [&]( const tripoint_bub_ms & pt, const float threat_val ) {
         if( !can_move_to( pt, !rules.has_flag( ally_rule::allow_bash ) ) ) {
             add_msg_debug( debugmode::DF_NPC_MOVEAI,
@@ -1492,6 +2010,20 @@ tripoint_bub_ms npc::good_escape_direction( bool include_pos )
                                name, e.second.name(), pt.to_string_writable(),
                                e.second.get_field_intensity() );
                 rating += e.second.get_field_intensity();
+            }
+        }
+        if( regroup && rl_dist( pt, dest ) <= ( lost ? gap - 1 : std::max( gap - 1, follow_distance() ) ) &&
+            sees( here, pt ) && here.passable( pt ) &&
+            !path_avoids( pt, true ) && !sees_dangerous_field( pt ) ) {
+            const Creature *at = get_creature_tracker().creature_at( pt );
+            const auto closer = [&]( const weak_ptr_fast<Creature> &weak ) {
+                const auto body = weak.lock();
+                return body && rl_dist( pt, body->pos_bub() ) < 3 &&
+                       rl_dist( pt, body->pos_bub() ) < rl_dist( pos_bub(), body->pos_bub() );
+            };
+            if( ( !at || !sees( here, *at ) ) &&
+                std::none_of( ai_cache.hostile_guys.begin(), ai_cache.hostile_guys.end(), closer ) ) {
+                rating -= 1.0f;
             }
         }
         return rating;
@@ -1532,6 +2064,12 @@ tripoint_bub_ms npc::good_escape_direction( bool include_pos )
     }
     ( void )num_points_searched;
     tripoint_bub_ms redirect_goal = random_entry( candidates );
+    if( with_leader && gap <= 2 &&
+        local_combat && local_combat->leader_seen == calendar::turn &&
+        local_combat->leader_step == point::zero && candidates.size() > 1 &&
+        ( redirect_goal.x() == dest.x() || redirect_goal.y() == dest.y() ) ) {
+        redirect_goal = leave_exit_open( *this, ai_cache, dest, candidates, redirect_goal );
+    }
     add_msg_debug( debugmode::DF_NPC_MOVEAI, "%s is repositioning to %s", name,
                    redirect_goal.to_string_writable() );
     return redirect_goal;
@@ -1579,27 +2117,36 @@ std::vector<sphere> npc::find_dangerous_explosives() const
                                   pos_bub(), MAX_VIEW_DISTANCE, special_item_type::explosive );
 
     for( const item_location &elem : active_items ) {
-        const use_function *use = elem->type->get_use( "explosion" );
-
-        if( !use ) {
+        const explosion_iuse *actor = active_item_explosion( *elem );
+        if( !actor || !elem->active || actor->explosion.power <= 0 ) {
             continue;
         }
-
-        const explosion_iuse *actor =
-            dynamic_cast<const explosion_iuse *>( use->get_actor_ptr() );
         const int safe_range = actor->explosion.safe_range();
 
         if( rl_dist( pos_abs(), elem.pos_abs() ) >= safe_range ) {
             continue;   // Far enough.
         }
 
-        const int turns_to_evacuate = 2 * safe_range / speed_rating();
-
-        if( elem->charges > turns_to_evacuate ) {
+        if( elem->type->countdown_action && elem->countdown_point == calendar::turn_max ) {
+            continue;
+        }
+        const int fuse = elem->type->countdown_action ?
+                         to_turns<int>( elem->countdown_point - calendar::turn ) : elem->charges;
+        if( fuse * speed_rating() > 2 * safe_range ) {
             continue;   // Consider only imminent dangers.
         }
-
-        result.emplace_back( elem.pos_bub( here ).raw(), safe_range );
+        // The index is a spatial lookup, not a sensor. Require a visible,
+        // exposed item, excluding contents of bags on the same square.
+        const auto pos = elem.pos_bub( here );
+        if( !sees( here, pos ) || !here.sees_some_items( pos, *this ) ) {
+            continue;
+        }
+        const auto stack = here.i_at( pos );
+        if( std::any_of( stack.begin(), stack.end(), [&]( const item &it ) {
+            return &it == elem.get_item();
+        } ) ) {
+            result.emplace_back( pos.raw(), safe_range );
+        }
     }
 
     return result;
@@ -1933,7 +2480,12 @@ struct avatar_target_assessment_trace {
     int turn = -1;
     std::optional<tripoint_abs_ms> actor_position;
     std::optional<tripoint_abs_ms> avatar_position;
+    std::optional<bool> creature_sight;
     std::optional<bool> tile_sight;
+    std::optional<bool> won_comparison;
+    std::optional<bool> defensive;
+    std::optional<int> attack_value;
+    bool evaluated = false;
     std::optional<bool> hostile;
     std::optional<bool> clear_attack_line;
     std::optional<float> threat;
@@ -1949,6 +2501,9 @@ void npc::assess_danger()
 {
     const map &here = get_map();
 
+    if( npc_combat_probe::active ) {
+        ++npc_combat_probe::active->assessments;
+    }
     avatar_assessment_trace = {};
     raid_decision_trace::recorder &assessment_recorder = raid_decision_trace::native_recorder();
     if( assessment_recorder.enabled() ) {
@@ -1963,6 +2518,7 @@ void npc::assess_danger()
         }
     }
 
+    ai_cache.unresolved = shared_ptr_fast<Creature>();
     float highest_priority = 1.0f;
     int hostile_count = 0;  // for tallying nearby threatening enemies
     int friendly_count = 1; // count yourself as a friendly
@@ -2085,7 +2641,7 @@ void npc::assess_danger()
     // provides an early exit
     for( const tripoint_bub_ms &pt : here.points_in_radius( pos_bub(), 6 ) ) {
         if( pt == pos_bub() || !here.get_field( pt, fd_fire ) ||
-            here.has_flag( ter_furn_flag::TFLAG_FIRE_CONTAINER, pt ) ) {
+            here.has_flag( ter_furn_flag::TFLAG_FIRE_CONTAINER, pt ) || !sees( here, pt ) ) {
             continue;
         }
         int dist = rl_dist( pos_bub(), pt );
@@ -2098,9 +2654,24 @@ void npc::assess_danger()
         }
     }
 
+    // At a firing position, reserve the one low-obstacle check below for
+    // the nearest identified shooter. Otherwise a farther contact behind
+    // a window can consume it purely by being earlier in the roster.
+    const bool firing_step = npc_ranged && local_combat &&
+                             local_combat->shifted != calendar::before_time_starts &&
+                             local_combat->stepped == local_combat->shifted;
+    std::optional<tripoint_bub_ms> bearing;
+    const auto note_shooter = [&]( const Character & foe ) {
+        if( firing_step && ai_cache.hostile_guys.size() <= npc_tactics::max_contacts ) {
+            npc_tactics::note_shooter( pos_bub(), foe, bearing );
+        }
+    };
     // find our Character friends and enemies
     const bool clairvoyant = clairvoyance();
     for( const npc &guy : g->all_npcs() ) {
+        if( npc_combat_probe::active ) {
+            ++npc_combat_probe::active->contenders;
+        }
         if( &guy == this ) {
             continue;
         }
@@ -2108,8 +2679,7 @@ void npc::assess_danger()
             continue;
         }
 
-        if( attitude_to( guy ) == Attitude::HOSTILE &&
-            sees( here, guy.pos_bub( here ) ) ) {
+        if( attitude_to( guy ) == Attitude::HOSTILE && sees( here, guy ) ) {
             const bool shakedown_parley_member = camp_patrol_response &&
                                                  !knows_property_theft_by( guy.getID() ) &&
                                                  bandit_live_world::is_active_shakedown_parley_member(
@@ -2123,17 +2693,41 @@ void npc::assess_danger()
                 raise_camp_patrol_alarm( guy.pos_abs() );
                 raise_faction_alarm( guy.pos_abs() );
                 ai_cache.hostile_guys.emplace_back( g->shared_from( guy ) );
+                note_shooter( guy );
             }
         } else if( has_faction_relationship( guy,
                                              npc_factions::relationship::watch_your_back ) ) {
             ai_cache.friends.emplace_back( g->shared_from( guy ) );
         }
     }
+    const bool identifies_player = sees_player && sees( here, player_character );
+    if( identifies_player && npc_tactics::following_leader( *this, true ) ) {
+        npc_local_combat::see_leader( *this, player_character );
+    } else if( local_combat ) {
+        // A slower follower can lose sight while recovering from a step.
+        // Keep only the square seen on that step, for this assessment.
+        // Preserve a closing course: compare the gap across our paid step
+        // and the leader's last observed step, never a hidden position.
+        // Use the same freshness limit as a local combat sighting.
+        const time_point seen = local_combat->leader_seen;
+        if( seen == calendar::before_time_starts || seen != local_combat->stepped ||
+            seen > calendar::turn || seen + 4_turns < calendar::turn ||
+            !mem_combat.repositioning || !following_close( *this ) ||
+            rl_dist( pos_abs(), local_combat->leader_at ) <
+            rl_dist( local_combat->previous_step, local_combat->leader_at - local_combat->leader_step ) ) {
+            local_combat->leader_at = tripoint_abs_ms::invalid;
+        }
+        local_combat->leader_step = point::zero;
+        local_combat->leader_seen = calendar::before_time_starts;
+    }
+    if( avatar_assessment_trace.valid ) {
+        avatar_assessment_trace.creature_sight = identifies_player;
+    }
     if( is_friendly( player_character ) && sees_player ) {
         ai_cache.friends.emplace_back( g->shared_from( player_character ) );
-    } else if( sees_player && guaranteed_hostile() && sees( here, player_character ) ) {
-        // Includes faction hostility, not just the attitude enum.
+    } else if( identifies_player && guaranteed_hostile() ) {
         ai_cache.hostile_guys.emplace_back( g->shared_from( player_character ) );
+        note_shooter( player_character );
     }
 
     const auto &live_world = overmap_buffer.global_state.bandit_live_world;
@@ -2144,7 +2738,60 @@ void npc::assess_danger()
                              ( duty_site != nullptr &&
                                duty_site->active_outing.kind == bandit_live_world::outing_kind::structural_sortie &&
                                duty_site->active_outing.job_type == "scout" );
+    // A close Free Fire escort cannot advance for a swing. Prefer a
+    // reachable threat when the leader stops. Preserve the full threat
+    // assessment and all of the existing engagement checks below.
+    const bool covering = !npc_ranged && identifies_player && !no_fighting && !llm_attack_override &&
+                          ( !has_effect( effect_npc_run_away ) ||
+                            ( mem_combat.panic == 0 && mem_combat.repositioning ) ) &&
+                          rules.engagement == combat_engagement::FREE_FIRE && local_combat &&
+                          local_combat->leader_seen == calendar::turn && local_combat->leader_step == point::zero &&
+                          following_close( *this ) &&
+                          ( is_adjacent( &player_character, false ) ||
+                            ( path.empty() && rl_dist( pos_bub(), player_character.pos_bub() ) <= follow_distance() ) );
+    // A leader still paying for a step hasn't chosen to stop. Keep
+    // ordinary threat scores for the escort's own contacts. Enemies
+    // within reach of both allies still get the defensive preference.
+    const bool cover_beside = covering && is_adjacent( &player_character, false ) &&
+                              ( local_combat->leader_recovery != calendar::turn ||
+                                player_character.has_flag( json_flag_GRAB ) || player_character.activity );
+    bool in_contact = false;
+    // A follower on the normal loose spacing can stand six squares
+    // away and still be in formation. Watch the most imminent pursuer
+    // in the entire assessment, not just the first few contacts.
+    const bool at_post = is_guarding() && get_guard_post() == pos_abs() &&
+                         rules.engagement == combat_engagement::NO_MOVE &&
+                         rules.has_flag( ally_rule::hold_the_line );
+    bool watch = !npc_ranged && is_player_ally() && !llm_attack_override &&
+                 ai_cache.hostile_guys.empty() &&
+                 ( at_post || ( identifies_player && !rules.has_flag( ally_rule::follow_close ) &&
+                                rules.engagement == combat_engagement::FREE_FIRE &&
+                                npc_tactics::following_leader( *this, false ) ) );
+    const auto *prior = watch && local_combat && local_combat->approach_seen ?
+                        &*local_combat->approach_seen : nullptr;
+    // These identities are used only during this assessment. A
+    // creature must be visible again to count as approaching.
+    using sighting = npc_local_combat::sighting;
+    std::unordered_map<const Creature *, const sighting *> observed;
+    std::vector<sighting> visible;
+    if( prior && prior->when <= calendar::turn && prior->when + 4_turns >= calendar::turn ) {
+        observed.reserve( prior->visible.size() );
+        visible.reserve( prior->visible.size() );
+        for( const sighting &old : prior->visible ) {
+            if( const auto body = old.subject.lock() ) {
+                observed.emplace( body.get(), &old );
+            }
+        }
+    }
+    const monster *front = nullptr;
+    bool shooter_present = false;
+    bool approaching = false;
+    int arrival = INT_MAX;
+    int nearest = INT_MAX;
     for( const monster &critter : g->all_monsters() ) {
+        if( npc_combat_probe::active ) {
+            ++npc_combat_probe::active->contenders;
+        }
         if( !clairvoyant && !here.has_potential_los( pos_bub(), critter.pos_bub() ) ) {
             continue;
         }
@@ -2173,8 +2820,19 @@ void npc::assess_danger()
         int dist = rl_dist( pos_bub(), critter.pos_bub() );
         float critter_threat = evaluate_monster( critter, dist );
 
-        // ignore targets behind glass even if we can see them
-        if( !clear_shot_reach( pos_bub(), critter.pos_bub(), false ) ) {
+        // The barrier blocks attacks as before. Judge a possible breach
+        // using the visible attacker's own strength, without the path
+        // planner's speculative bonus for group bashing.
+        tripoint_bub_ms obstruction;
+        if( !clear_threat_line( here, pos_bub(), critter.pos_bub(), &obstruction ) ) {
+            if( attitude == NPCATT_FOLLOW && rules.has_flag( ally_rule::allow_pulp ) &&
+                dist <= rest_watch_radius && critter.posz() == posz() &&
+                rl_dist( obstruction, critter.pos_bub() ) == 1 && !here.veh_at( obstruction ) &&
+                !critter.is_hallucination() && !critter.has_flag( json_flag_CANNOT_ATTACK ) &&
+                !critter.type->bash_skill.empty() && sees( here, obstruction ) &&
+                here.bash_rating( critter.type->bash_skill, obstruction ) > 0 ) {
+                npc_local_combat::watch_barrier( *this, obstruction );
+            }
             if( is_enemy() || !critter.friendly ) {
                 // still warn about enemies behind impassable glass walls, but not as
                 // often.
@@ -2195,6 +2853,33 @@ void npc::assess_danger()
             continue;
         }
 
+        if( watch ) {
+            if( critter.posz() != posz() ) {
+                watch = false;
+            } else {
+                nearest = std::min( nearest, dist );
+                shooter_present = shooter_present || critter.is_ranged_attacker();
+                // Compare positions against the same observer. A step by
+                // the follower alone cannot turn waiting into pursuit.
+                const auto found = observed.find( &critter );
+                const bool closing = found != observed.end() &&
+                                     ( prior->when == calendar::turn ? found->second->closing :
+                                       dist < rl_dist( pos_abs(), found->second->at ) );
+                visible.push_back( { ai_cache.hostile_guys.back(), critter.pos_abs(), closing } );
+                // During a withdrawal keep pace with the closest
+                // front. When the leader stops, an advancing contact
+                // beyond a stationary front matters in its own right.
+                const bool advance = closing && ( found->second->at == prior->at ||
+                                                  local_combat->leader_step == point::zero );
+                approaching = approaching || advance;
+                const int eta = dist * 100 / std::max( 1, critter.get_speed() );
+                if( !front || eta < arrival ||
+                    ( eta == arrival && critter.pos_abs() < front->pos_abs() ) ) {
+                    front = &critter;
+                    arrival = eta;
+                }
+            }
+        }
         // Create a tally of how many worthwhile hostiles are in the area,
         // ignoring them if your defense is much higher than their total threat.
 
@@ -2235,7 +2920,17 @@ void npc::assess_danger()
                                mem_combat.swarm_count );
             }
         }
-        if( must_retreat || no_fighting ) {
+        // A grabbed close follower cannot simply walk back to the leader.
+        // Keep only immediate melee defense available until the hold ends.
+        if( no_fighting || ( must_retreat && ( dist != 1 || npc_ranged ||
+                                               !has_flag( json_flag_GRAB ) || !following_close( *this ) ) ) ) {
+            // Suppressing target selection must not erase the direction
+            // of a visible pursuer from a withdrawing follower's threat map.
+            if( dist <= def_radius + 2 && attitude == NPCATT_FOLLOW &&
+                rules.has_flag( ally_rule::follow_close ) ) {
+                add_directional_threat( cur_threat_map, direction_from( pos_bub(), critter.pos_bub() ),
+                                        critter_threat );
+            }
             continue;
         }
 
@@ -2277,13 +2972,37 @@ void npc::assess_danger()
         }
         add_directional_threat( cur_threat_map, direction_from( pos_bub(), critter.pos_bub() ),
                                 priority );
-        if( priority > highest_priority ) {
+        // A close pursuer can lose the distance-weighted attack comparison
+        // between steps. Keep the existing observation for disengagement only.
+        if( attitude == NPCATT_NULL && mission == NPC_MISSION_NULL && !is_player_ally() &&
+            !self_defense_only && dist <= preferred_close_range && critter.posz() == posz() &&
+            attitude_to( critter ) == Attitude::HOSTILE ) {
+            const auto prior = ai_cache.unresolved.lock();
+            if( !prior || dist < rl_dist( pos_bub(), prior->pos_bub() ) ) {
+                ai_cache.unresolved = g->shared_from( critter );
+            }
+        }
+        const bool available = covering && dist == 1 && is_adjacent( &critter, true ) &&
+                               ( cover_beside || player_character.is_adjacent( &critter, false ) );
+        if( priority > 1.0f &&
+            std::tie( available, priority ) > std::tie( in_contact, highest_priority ) ) {
+            in_contact = available;
             highest_priority = priority;
             ai_cache.target = g->shared_from( critter );
             ai_cache.danger = critter_threat;
         }
     }
 
+    if( watch && front ) {
+        if( !local_combat ) {
+            local_combat = std::make_unique<npc_local_combat>();
+        }
+        local_combat->approach_seen = npc_local_combat::approach_sample{
+            std::move( visible ), front->pos_abs(), calendar::turn, nearest, approaching, shooter_present
+        };
+    } else if( local_combat ) {
+        local_combat->approach_seen.reset();
+    }
     if( mem_combat.assess_enemy == 0.0 && ai_cache.hostile_guys.empty() ) {
         if( mem_combat.panic > 0 ) {
             mem_combat.panic -= 1;
@@ -2293,12 +3012,36 @@ void npc::assess_danger()
     }
 
     // Warn about sufficiently risky nearby hostiles
+    bool inspected_cover = false;
     const auto handle_hostile = [&]( const Character & foe, float foe_threat,
                                      const std::string & bogey,
     const std::string & warning ) {
         int dist = rl_dist( pos_bub(), foe.pos_bub() );
-        // ignore targets behind glass even if we can see them
-        const bool clear_attack_line = clear_shot_reach( pos_bub(), foe.pos_bub(), false );
+        // A poor attack line or a low immediate threat does not erase
+        // a perceived objective. Keep only the nearest such contact and
+        // leave all normal danger weights and defensive winners intact.
+        if( !must_retreat && !no_fighting && !self_defense_only &&
+            attitude == NPCATT_KILL && dist <= 12 && foe.posz() == posz() ) {
+            const auto prior = ai_cache.unresolved.lock();
+            if( !prior || !prior->as_character() || std::make_pair( dist, foe.getID() ) <
+                std::make_pair( rl_dist( pos_bub(), prior->pos_bub() ), prior->as_character()->getID() ) ) {
+                ai_cache.unresolved = g->shared_from( foe );
+            }
+        }
+        // A visible target behind an obstacle needs a viable attack lane.
+        bool clear_attack_line = clear_threat_line( here, pos_bub(), foe.pos_bub() );
+        // A low obstacle can interrupt a walk while leaving a legal firing
+        // lane. Ask the same owner that will recheck the actual shot.
+        if( !clear_attack_line && !inspected_cover && ( !bearing || *bearing == foe.pos_bub() ) &&
+            npc_ranged && !no_fighting && !self_defense_only &&
+            !must_retreat && rules.has_flag( ally_rule::use_guns ) && dist > 1 &&
+            dist <= npc_tactics::shooter_range && foe.posz() == posz() &&
+            get_wielded_item()->ammo_sufficient( this ) &&
+            here.obstacle_coverage( foe.pos_bub(), pos_bub() ) > 0 ) {
+            inspected_cover = true;
+            clear_attack_line = npc_fire::inspect( *this, *get_wielded_item(), pos_bub(),
+                                                   foe.pos_bub() ).result == npc_fire::lane::clear;
+        }
         if( avatar_assessment_trace.valid && foe.is_avatar() ) {
             avatar_assessment_trace.clear_attack_line = clear_attack_line;
             avatar_assessment_trace.threat = foe_threat;
@@ -2354,6 +3097,8 @@ void npc::assess_danger()
                 priority = std::max( priority, NPC_DANGER_VERY_LOW );
             }
             if( avatar_assessment_trace.valid && foe.is_avatar() ) {
+                avatar_assessment_trace.defensive = is_too_close;
+                avatar_assessment_trace.won_comparison = priority > highest_priority;
                 avatar_assessment_trace.priority = priority;
                 avatar_assessment_trace.incumbent_priority = highest_priority;
             }
@@ -2406,7 +3151,7 @@ void npc::assess_danger()
                    "<color_light_green>%1.2f</color>.",
                    name, mem_combat.assess_ally );
 
-    if( sees_player ) {
+    if( identifies_player ) {
         const bool player_is_hostile =
             attitude_to( player_character ) == Attitude::HOSTILE || guaranteed_hostile();
         if( avatar_assessment_trace.valid ) {
@@ -2540,9 +3285,21 @@ void npc::assess_danger()
 
 void npc::act_on_danger_assessment()
 {
+    // Keep the warning, but don't start a voluntary displacement just
+    // because a distant crowd is visible. An order to guard a post also
+    // outlasts motion well beyond immediate defensive range.
+    if( local_combat && local_combat->approach_seen && mem_combat.panic == 0 &&
+        !has_effect( effect_npc_run_away ) && !has_effect( effect_npc_fire_bad ) ) {
+        const auto &seen = *local_combat->approach_seen;
+        if( seen.when == calendar::turn && seen.nearest > rest_watch_radius && !seen.shooter &&
+            ( !seen.closing || is_guarding() ) ) {
+            return;
+        }
+    }
     const map &here = get_map();
 
     bool npc_ranged = get_wielded_item() && get_wielded_item()->is_gun();
+    double flight_pressure = mem_combat.panic;
     bool failed_reposition = false;
     Character &player_character = get_player_character();
     if( has_effect( effect_npc_run_away ) ) {
@@ -2593,12 +3350,14 @@ void npc::act_on_danger_assessment()
                                "%s still wants to reposition, but they just tried.",
                                name );
             }
-            mem_combat.panic *=
-                ( mem_combat.assess_enemy / ( mem_combat.assess_ally + 0.5f ) );
-            mem_combat.panic +=
-                std::min( rng( 1, 3 ) + ( get_pain() / 5 ) - personality.bravery, 1 );
+            // The odds apply to this decision, including its cancellation check.
+            // Only the fear increment carries into the next assessment and its timer.
+            const int change = std::min( rng( 1, 3 ) + get_pain() / 5 - personality.bravery, 1 );
+            flight_pressure = std::trunc( mem_combat.panic *
+                                          ( mem_combat.assess_enemy / ( mem_combat.assess_ally + 0.5f ) ) ) + change;
+            mem_combat.panic += change;
 
-            if( mem_combat.panic - personality.bravery >=
+            if( flight_pressure - personality.bravery >=
                 mem_combat.failing_to_reposition ) {
                 // NPC hasn't yet failed to get away
                 add_msg_debug( debugmode::DF_NPC_COMBATAI,
@@ -2609,15 +3368,15 @@ void npc::act_on_danger_assessment()
                 if( !is_player_ally() ) {
                     set_attitude( NPCATT_FLEE_TEMP );
                 }
-                if( mem_combat.panic > 5 && is_player_ally() &&
+                if( flight_pressure > 5 && is_player_ally() &&
                     sees( here, player_character.pos_bub( here ) ) ) {
                     // consider warning player about panic
                     int panic_alert = rl_dist( pos_bub(), player_character.pos_bub() ) -
                                       player_character.get_per();
-                    if( mem_combat.panic - personality.bravery > panic_alert ) {
-                        if( one_in( 4 ) && mem_combat.panic < 10 + personality.bravery ) {
+                    if( flight_pressure - personality.bravery > panic_alert ) {
+                        if( one_in( 4 ) && flight_pressure < 10 + personality.bravery ) {
                             add_msg( m_bad, _( "%s is starting to panic a bit." ), name );
-                        } else if( mem_combat.panic >= 10 + personality.bravery ) {
+                        } else if( flight_pressure >= 10 + personality.bravery ) {
                             add_msg( m_bad, _( "%s is panicking!" ), name );
                         }
                     }
@@ -2661,11 +3420,12 @@ void npc::act_on_danger_assessment()
                    mem_combat.panic );
     if( mem_combat.failing_to_reposition > 2 && has_effect( effect_npc_run_away ) &&
         !has_effect( effect_npc_fire_bad ) ) {
-        // NPC is fleeing, but hasn't been able to reposition safely.
-        // Consider cancelling fleeing.
-        // Note that panic will still increment prior to this, and a truly panicked
-        // NPC will not stand and fight for any reason.
-        if( mem_combat.panic - personality.bravery <
+        // Lack of improvement can end a discretionary reposition. It is not
+        // evidence that an ongoing emergency has passed. Let its existing
+        // effect count down, without extending it or granting another action.
+        const bool still_fleeing = failed_reposition && !mem_combat.repositioning &&
+                                    mem_combat.assessment_before_repos > 0 && mem_combat.assess_enemy > 0;
+        if( !still_fleeing && std::max( 0.0, flight_pressure ) - personality.bravery <
             mem_combat.failing_to_reposition ) {
             add_msg_debug( debugmode::DF_NPC_COMBATAI,
                            "%s decided running away was futile.", name );
@@ -2719,6 +3479,7 @@ void npc::regen_ai_cache()
     ai_cache.hostile_guys.clear();
     ai_cache.neutral_guys.clear();
     ai_cache.target = shared_ptr_fast<Creature>();
+    ai_cache.ordered_subject = shared_ptr_fast<Creature>();
     ai_cache.ally = shared_ptr_fast<Creature>();
     ai_cache.can_heal.clear_all();
     ai_cache.danger = 0.0f;
@@ -2796,21 +3557,51 @@ bool npc::may_drink_here() const
     return !in_harms_way() && may_occupy_here();
 }
 
+void npc::retire_pulp_detour()
+{
+    if( activity.id() == ACT_PULP ) {
+        activity = player_activity();
+        current_activity_id = peek_destination_activity().id();
+    }
+    if( pulp_location && !fetching_item && !path.empty() && goto_to_this_pos != pulp_location &&
+        get_map().get_abs( path.back() ) == *pulp_location ) {
+        path.clear();
+    }
+    pulp_location.reset();
+}
+
+void npc::resume_interrupted_activity()
+{
+    activity = backlog.front();
+    backlog.pop_front();
+    // A follower's own cleanup began under Follow (see address_needs).
+    // First aid temporarily took the activity slot. Resuming that cleanup
+    // must not turn it into a player job exempt from movement and danger.
+    if( current_activity_id == ACT_FIRSTAID && activity.id() == ACT_PULP && pulp_location &&
+        has_activity() && previous_mission == NPC_MISSION_NULL && previous_attitude == NPCATT_FOLLOW &&
+        !suspended_task && !has_destination() && peek_destination_activity().is_null() ) {
+        mission = previous_mission;
+        attitude = previous_attitude;
+    }
+    current_activity_id = activity.id();
+}
+
 void npc::abandon_activity()
 {
+    const bool treatment = activity.id() == ACT_FIRSTAID;
     // not cancel_activity(): that keeps the activity for resuming and drops the task behind it
     activity.canceled( *this );
     activity = player_activity();
     if( !backlog.empty() ) {
-        activity = backlog.front();
-        backlog.pop_front();
-        current_activity_id = activity.id();
+        resume_interrupted_activity();
     } else {
         current_activity_id = activity_id::NULL_ID();
         end_cancelled_task();
     }
-    fetching_item = false;
-    wanted_item = {};
+    if( !treatment ) {
+        fetching_item = false;
+        wanted_item = {};
+    }
 }
 
 void npc::revert_ended_task()
@@ -3025,13 +3816,16 @@ void npc::apply_llm_intent_target()
     int best_match = 0;
     int best_dist = 0;
     bool matched_legend = false;
+    bool bound_handle = false;
     map &here = get_map();
     if( target_hint.size() == 1 ) {
         const auto legend_it = state.legend_targets.find( target_hint[0] );
         if( legend_it != state.legend_targets.end() ) {
+            bound_handle = true;
             if( Creature *candidate = legend_it->second.lock().get() ) {
                 const int dist = rl_dist( pos_bub(), candidate->pos_bub() );
-                const bool visible = &*candidate != this && dist <= MAX_VIEW_DISTANCE &&
+                const bool visible = candidate != this && !candidate->is_dead_state() &&
+                                     dist <= MAX_VIEW_DISTANCE &&
                                      sees( here, *candidate );
                 if( visible ) {
                     best = candidate;
@@ -3039,12 +3833,11 @@ void npc::apply_llm_intent_target()
                     best_dist = dist;
                     matched_legend = true;
                 }
-            } else {
             }
-        } else {
         }
     }
-    if( !matched_legend ) {
+    // A letter bound to an absent body cannot become a substring search.
+    if( !bound_handle ) {
         for( Creature &critter : g->all_creatures() ) {
             if( &critter == this ) {
                 continue;
@@ -3113,6 +3906,7 @@ void npc::apply_llm_intent_target()
 
     if( best != nullptr ) {
         ai_cache.target = g->shared_from( *best );
+        ai_cache.ordered_subject = ai_cache.target;
         const bool already_hostile =
             std::any_of( ai_cache.hostile_guys.begin(), ai_cache.hostile_guys.end(),
         [&]( const weak_ptr_fast<Creature> &entry ) {
@@ -3381,7 +4175,151 @@ bool npc::apply_llm_intent_item_targets()
     return false;
 }
 
+// A personal return belongs to the resident. Keep its one native path and
+// recheck the first unconsumed strategic edge after an interruption.
+static bool prepare_camp_return( npc &who )
+{
+    if( !who.assigned_camp ) {
+        return false;
+    }
+    const tripoint_abs_omt target = *who.assigned_camp;
+    tripoint_abs_omt origin = who.pos_abs_omt();
+    if( origin == target ) {
+        return true;
+    }
+    origin.z() = 0;
+    const overmap_path_params params = overmap_path_params::for_npc();
+    if( who.goal == target && !who.omt_path.empty() && who.omt_path.front() == target ) {
+        const auto next = std::find_if( who.omt_path.rbegin(), who.omt_path.rend(),
+        [&]( const tripoint_abs_omt & p ) {
+            return p != origin;
+        } );
+        if( next != who.omt_path.rend() && overmap_travel_step_valid( origin, *next, params ) ) {
+            return true;
+        }
+    }
+    who.goal = target;
+    who.omt_path.clear();
+    who.path.clear();
+    if( !who.local_combat ) {
+        who.local_combat = std::make_unique<npc_local_combat>();
+    }
+    std::optional<npc_local_combat::camp_delay> &delay = who.local_combat->camp;
+    const auto exits = [&]() {
+        unsigned mask = 0;
+        for( const tripoint &offset : eight_horizontal_neighbors ) {
+            mask = mask * 2 + overmap_travel_step_valid( origin, origin + offset, params );
+        }
+        return mask;
+    };
+    if( delay && ( delay->origin != origin || delay->goal != target || delay->edges != exits() ) ) {
+        delay.reset();
+    }
+    if( delay && calendar::turn < delay->retry ) {
+        return false;
+    }
+    if( npc_combat_probe::active ) {
+        ++npc_combat_probe::active->personal_routes;
+    }
+    who.omt_path = overmap_buffer.get_travel_path( origin, target, params ).points;
+    if( !who.omt_path.empty() ) {
+        delay.reset();
+        return true;
+    }
+    const int failures = delay ? std::min( 3, delay->failures + 1 ) : 1;
+    delay = npc_local_combat::camp_delay{ origin, target, exits(), failures,
+                                          calendar::turn + ( 1 << failures ) * 1_turns };
+    return false;
+}
+
+// Keep a close leader's return lane open. Move once to a diagonal,
+// never across the leader or towards an approaching enemy.
+static bool yield_to_leader( npc &who, const Creature *foe )
+{
+    const Character &leader = get_player_character();
+    const auto at = who.pos_bub();
+    const auto from = leader.pos_bub();
+    const point d = ( at - from ).xy().raw();
+    if( std::abs( d.x ) + std::abs( d.y ) != 1 || at.z() != from.z() ||
+        !following_close( who ) || !who.sees( get_map(), leader ) ) {
+        return false;
+    }
+    // A passing leader already has a clear lane. Yielding again from
+    // beside them would spend a move walking against their progress.
+    if( who.local_combat && who.local_combat->leader_seen == calendar::turn &&
+        who.local_combat->leader_at == leader.pos_abs() ) {
+        const point step = who.local_combat->leader_step;
+        if( step != point::zero && d.x * step.x + d.y * step.y <= 0 &&
+            !leader.has_flag( json_flag_GRAB ) ) {
+            return false;
+        }
+    }
+    if( foe && ( !who.sees( get_map(), *foe ) ||
+                 rl_dist( at, foe->pos_bub() ) <= rl_dist( from, foe->pos_bub() ) ||
+                 rl_dist( at, foe->pos_bub() ) <= 1 ) ) {
+        return false;
+    }
+    map &here = get_map();
+    for( const point &side : { point( d.y, -d.x ), point( -d.y, d.x ) } ) {
+        const auto p = at + side;
+        if( npc_local_combat::legal_step( who, p ) && here.has_floor_or_water( p ) &&
+            !here.has_flag( ter_furn_flag::TFLAG_DOOR, p ) &&
+            ( !foe || rl_dist( p, foe->pos_bub() ) >= rl_dist( at, foe->pos_bub() ) ) ) {
+            who.path.clear();
+            who.move_to( p, true );
+            return true;
+        }
+    }
+    return false;
+}
+
+// Only self-selected cleanup borrows time from Follow. Assigned activities
+// and their suspended parent jobs keep their own interruption rules.
+static bool defer_companion_cleanup( npc &who, const npc_short_term_cache &cache )
+{
+    const avatar &leader = get_avatar();
+    if( !leader.follower_ids.count( who.getID() ) || who.has_player_activity() ||
+        who.has_destination_activity() || who.has_active_operation_duty() || who.has_companion_mission() ) {
+        return false;
+    }
+    // A resumed claim may refer to a corpse the companion has left behind.
+    if( who.activity.id() == ACT_PULP && !who.can_do_pulp() ) {
+        return true;
+    }
+    if( !who.rules.has_flag( ally_rule::allow_pulp ) || who.rules.has_flag( ally_rule::hold_the_line ) ||
+        who.goto_to_this_pos ) {
+        return true;
+    }
+    if( who.get_attitude() != NPCATT_FOLLOW || who.mission != NPC_MISSION_NULL ) {
+        return false;
+    }
+    // A withdrawn or forbidden attack target doesn't mean the coast is clear.
+    // Use this assessment, including close weak contacts discounted by it.
+    if( who.danger_assessment() > 0 || who.current_target() ||
+        ( who.local_combat && who.local_combat->breach_risk( who ) ) ||
+        !cache.dangerous_explosives.empty() || who.has_effect( effect_npc_fire_bad ) ||
+        who.has_effect( effect_npc_run_away ) || who.sees_dangerous_field( who.pos_bub() ) ) {
+        return true;
+    }
+    if( who.mem_combat.assess_enemy > 0 ) {
+        for( const auto &contact : cache.hostile_guys ) {
+            const auto other = contact.lock();
+            if( other && rl_dist( other->pos_bub(), who.pos_bub() ) <= rest_watch_radius ) {
+                return true;
+            }
+        }
+    }
+    return leader.in_vehicle || !who.may_occupy_here() ||
+           ( who.local_combat && who.local_combat->leader_seen == calendar::turn &&
+             who.local_combat->leader_step != point::zero );
+}
+
 void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
+{
+    move_impl( homeward_departure, false );
+}
+
+void npc::move_impl( const std::optional<tripoint_abs_ms> &homeward_departure, bool assessed )
 {
     const int moves_at_decision = get_moves();
     ai_cache.decisions++;
@@ -3437,7 +4375,9 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                                     peek_destination_activity().id() == ACT_MOVE_LOOT;
         set_attitude( resume_sorting ? NPCATT_ACTIVITY : NPCATT_NULL );
     }
-    regen_ai_cache();
+    if( !assessed ) {
+        regen_ai_cache();
+    }
     {
         llm_intent_state &state = llm_intent_state_for( *this );
         if( state.panic_forced_turns_remaining > 0 ) {
@@ -3471,8 +4411,22 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
     // close the door it just walked through: finish it before deciding anything, or a
     // need executor keeps the activity attitude and a follower stops following
     if( activity.id() == ACT_CLOSE_TILE ) {
-        execute_action( npc_player_activity );
-        return;
+        const bool emergency = has_effect( effect_npc_fire_bad ) ||
+                               !ai_cache.dangerous_explosives.empty() ||
+                               ( has_effect( effect_npc_run_away ) && !mem_combat.repositioning );
+        if( !emergency || !is_player_ally() || has_destination() || has_destination_activity() ||
+            has_companion_mission() || has_active_operation_duty() ) {
+            execute_action( npc_player_activity );
+            return;
+        }
+        // Don't resume this obsolete close when the emergency ends.
+        activity.canceled( *this );
+        activity = player_activity();
+        if( backlog.empty() ) {
+            revert_after_activity();
+        } else {
+            resume_interrupted_activity();
+        }
     }
     // Stasis NPCs are completely inert until activated via dialogue.
     if( has_trait( trait_NPC_STASIS ) ) {
@@ -3480,15 +4434,39 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         return;
     }
     act_on_danger_assessment();
+    // Reaching the ordered formation after breaking contact completes
+    // a voluntary regroup. Don't turn its remaining timer into a new
+    // random walk. Panic, explicit exits and immediate hazards keep control.
+    if( mem_combat.repositioning && has_effect( effect_npc_run_away ) &&
+        path.empty() && following_close( *this ) && local_combat &&
+        local_combat->leader_seen == calendar::turn &&
+        rl_dist( pos_abs(), local_combat->leader_at ) <= follow_distance() &&
+        quiet_formation( *this, ai_cache ) &&
+        !here.straight_route( pos_bub(), get_avatar().pos_bub() ).empty() ) {
+        remove_effect( effect_npc_run_away );
+    }
 
-    if( ( activity.id() == ACT_PULP || pulp_location ) && radio_meeting::has_camp_order( *this ) ) {
-        // A saved pulp detour must yield without clearing the radio travel order.
-        if( activity.id() == ACT_PULP ) {
-            activity = player_activity();
-            current_activity_id = peek_destination_activity().id();
+    // Treatment belongs to the original patient. A saved ID alone does
+    // not keep them within reach after either participant has moved.
+    if( activity.id() == ACT_FIRSTAID ) {
+        const auto *aid = dynamic_cast<const firstaid_activity_actor *>( activity.actor.get() );
+        if( aid && aid->patient_id() != getID() ) {
+            const Character *patient = aid->patient_id() == get_avatar().getID() ?
+                                       static_cast<const Character *>( &get_avatar() ) : g->find_npc( aid->patient_id() );
+            if( !patient || patient->is_dead_state() || !is_adjacent( patient, true ) ) {
+                abandon_activity();
+            }
         }
-        pulp_location.reset();
-        path.clear();
+    }
+
+    const bool camp_order = ( activity.id() == ACT_PULP || pulp_location ) &&
+                            radio_meeting::has_camp_order( *this );
+    if( camp_order || ( pulp_location && ( !activity || activity.id() == ACT_PULP ) &&
+                        defer_companion_cleanup( *this, ai_cache ) ) ) {
+        if( camp_order ) {
+            path.clear();
+        }
+        retire_pulp_detour();
     } else if( activity.id() == ACT_PULP && !peek_destination_activity().is_null() &&
                !can_do_pulp() ) {
         // Escape or combat may have moved us away from the interrupted corpse.
@@ -3523,9 +4501,10 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
 
     apply_llm_intent_target();
 
-    const item_location weapon = get_wielded_item();
+    item_location weapon = get_wielded_item();
     static const std::string no_target_str = "none";
     const Creature *target = current_target();
+    const auto unresolved = ai_cache.unresolved.lock();
     const bool assault_search = assault_site != nullptr && attitude != NPCATT_FLEE &&
                                 attitude != NPCATT_FLEE_TEMP &&
                                 !has_effect( effect_npc_run_away ) &&
@@ -3539,8 +4518,44 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                    "NPC %s: target = %s, danger = %.1f, range = %d", get_name(),
                    target_name, ai_cache.danger, *confident_range_cache );
 
+    /* This bypasses the logic to determine the npc action, but this all needs to
+     * be rewritten anyway. NPC won't avoid dangerous terrain while accompanying
+     * the player inside a vehicle to keep them from inadvertently getting
+     * themselves run over and/or cause vehicle related errors. NPCs flee from
+     * uncontained fires within 3 tiles
+     */
+    if( !in_vehicle &&
+        ( sees_dangerous_field( pos_bub() ) || has_effect( effect_npc_fire_bad ) ) &&
+        !has_flag( json_flag_CANNOT_MOVE ) ) {
+        const bool underfoot = sees_dangerous_field( pos_bub() );
+        if( underfoot ) {
+            path.clear();
+        } else {
+            std::vector<sphere> fires;
+            for( const auto &pt : here.points_in_radius( pos_bub(), 2 ) ) {
+                if( here.get_field( pt, fd_fire ) &&
+                    !here.has_flag( ter_furn_flag::TFLAG_FIRE_CONTAINER, pt ) && sees( here, pt ) ) {
+                    fires.emplace_back( pt.raw() );
+                }
+            }
+            if( const auto step = immediate_escape_step( *this, fires ) ) {
+                path.clear();
+                trace_hostile_decision_for_harness( "move_to", "fire_escape" );
+                move_to( *step );
+                return;
+            }
+        }
+        const tripoint_bub_ms escape_dir = good_escape_direction( underfoot );
+        if( escape_dir != pos_bub() ) {
+            trace_hostile_decision_for_harness( "move_to", "fire_escape" );
+            move_to( escape_dir );
+            return;
+        }
+    }
+
     llm_intent_state &state = llm_intent_state_for( *this );
-    if( llm_intent::enabled() &&
+    if( llm_intent::enabled() && !target && ai_cache.dangerous_explosives.empty() &&
+        !has_effect( effect_npc_run_away ) && !has_effect( effect_npc_flee_player ) &&
         ( state.response_pending || state.look_around_request_pending ) ) {
         execute_action( npc_pause );
         return;
@@ -3626,7 +4641,12 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             execute_action( npc_pause );
             return true;
         }
-        Creature *forced_target = current_target();
+        Creature *forced_target = ai_cache.ordered_subject.lock().get();
+        if( !forced_target && current_target() && ai_cache.danger > 0 )
+        {
+            // Ordinary defense remains possible, without fulfilling the order.
+            return false;
+        }
         if( forced_target == nullptr )
         {
             if( state.target_loss_grace_turns_remaining > 0 ) {
@@ -3683,7 +4703,9 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             }
         }
 
-        if( !has_flag( json_flag_CANNOT_MOVE ) )
+        if( !has_flag( json_flag_CANNOT_MOVE ) && !in_vehicle &&
+            rules.engagement != combat_engagement::NO_MOVE &&
+            rules.engagement != combat_engagement::FREE_FIRE )
         {
             update_llm_action_phase(
             llm_action_phase::waiting, "attack.advancing", {
@@ -3736,11 +4758,36 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             }
         }
     }
-    if( llm_intent::enabled() && attempt_llm_forced_attack() ) {
-        trace_hostile_decision_for_harness( "llm_forced_attack", "direct_llm_attack" );
-        return;
-    }
     Character &player_character = get_player_character();
+    const auto fight_receiver = [&]() {
+        if( !assault_search ||
+            !bandit_live_world::hostile_shakedown_combat_is_ongoing( *assault_site ) ) {
+            return false;
+        }
+        const auto &visit = assault_site->active_hostile_operation;
+        return visit.shakedown_contact_established && visit.shakedown_receiver_is_avatar &&
+               visit.shakedown_receiver_id == player_character.getID();
+    };
+    const auto search_action = [&]() {
+        // Physical search retains the assignment. Urgent needs still come
+        // before responding to an otherwise unranked, observed receiver.
+        const npc_action need = address_needs( NPC_DANGER_VERY_LOW + 1.0f );
+        if( need != npc_undecided ) {
+            return need;
+        }
+        if( !target && unresolved.get() == &player_character && fight_receiver() &&
+            !has_flag( json_flag_CANNOT_ATTACK ) &&
+            clear_threat_line( here, pos_bub(), player_character.pos_bub() ) ) {
+            ai_cache.target = unresolved;
+            const npc_action response = method_of_attack();
+            if( response != npc_undecided ) {
+                return response;
+            }
+            ai_cache.target.reset();
+        }
+        return goto_to_this_pos && !has_flag( json_flag_CANNOT_MOVE ) ?
+               npc_goto_to_this_pos : npc_pause;
+    };
     if( state.hold_position_active &&
         rl_dist( pos_bub(), player_character.pos_bub() ) > 15 ) {
         state.hold_position_active = false;
@@ -3749,8 +4796,10 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             add_msg( _( "LLM hold_position released; resuming follow" ) );
         }
     }
-    //faction opinion determines if it should consider you hostile
-    if( !is_enemy() && guaranteed_hostile() && sees( here, player_character ) ) {
+    // Hostility is compatible with retreat. Flight expiry was handled
+    // above. Seeing the same opponent must not cancel an active escape.
+    if( !is_enemy() && attitude != NPCATT_FLEE_TEMP &&
+        guaranteed_hostile() && sees( here, player_character ) ) {
         if( is_player_ally() ) {
             mutiny();
         }
@@ -3764,28 +4813,156 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         }
     }
 
-    /* This bypasses the logic to determine the npc action, but this all needs to
-     * be rewritten anyway. NPC won't avoid dangerous terrain while accompanying
-     * the player inside a vehicle to keep them from inadvertently getting
-     * themselves run over and/or cause vehicle related errors. NPCs flee from
-     * uncontained fires within 3 tiles
-     */
-    if( !in_vehicle &&
-        ( sees_dangerous_field( pos_bub() ) || has_effect( effect_npc_fire_bad ) ) &&
-        !has_flag( json_flag_CANNOT_MOVE ) ) {
-        if( sees_dangerous_field( pos_bub() ) ) {
+    // Advice is consumed inside the funded native decision. A declined step
+    // cannot spend moves and then fall through to a second executor.
+    const auto tactical_step = [&]( bool fleeing ) {
+        if( assessed || assault_site || withdrawal_site || state.hold_position_active ||
+            llm_attack_override || has_flag( json_flag_CANNOT_MOVE ) ) {
+            return false;
+        }
+        const bool leader_seen = local_combat && local_combat->leader_seen == calendar::turn;
+        const bool moving = leader_seen && local_combat->leader_step != point::zero;
+        const bool covering_reload = leader_seen && !moving && !fleeing && mem_combat.repositioning &&
+                                     player_character.activity.id() == ACT_RELOAD &&
+                                     player_character.has_flag( json_flag_GRAB );
+        const bool escort = ( moving || covering_reload ) && target && path.empty() &&
+                            !has_effect( effect_asthma ) &&
+                            ( !fleeing || mem_combat.repositioning ) &&
+                            rules.engagement == combat_engagement::FREE_FIRE &&
+                            !rules.has_flag( ally_rule::forbid_engage ) &&
+                            mem_combat.panic == 0 && !has_effect( effect_npc_fire_bad ) &&
+                            !has_flag( json_flag_GRAB ) &&
+                            ai_cache.hostile_guys.size() <= npc_tactics::max_contacts &&
+                            !sees_dangerous_field( pos_bub() ) && following_close( *this );
+        const bool moving_together = escort && moving;
+        // The voluntary retreat can end just short of the leader.
+        // Finish regrouping instead of trying an out-of-reach swing.
+        if( escort && covering_reload && rl_dist( pos_bub(), player_character.pos_bub() ) == 2 &&
+            weapon && !weapon->is_gun() && !weapon->active && weapon->reach_range( *this ).first == 1 &&
+            !is_adjacent( target, true ) && ai_cache.dangerous_explosives.empty() &&
+            contacts_at( ai_cache, pos_bub() ) == 0 &&
+            contacts_at( ai_cache, player_character.pos_bub() ) > 0 &&
+            !zone_manager::get_manager().has_near( zone_type_NPC_RETREAT, pos_abs(), MAX_VIEW_DISTANCE,
+                    fac_id ) ) {
+            if( const auto flank = free_escort_flank( *this, ai_cache, player_character.pos_bub() ) ) {
+                // Leave time for an actual defense before the player
+                // finishes. The movement itself pays the normal cost.
+                const auto from = pos_bub();
+                const bool diagonal = trigdist && from.x() != flank->x() && from.y() != flank->y();
+                const int cost = run_cost( here.combined_movecost( from, *flank ), diagonal );
+                const int debt = cost - get_moves();
+                const int wait = debt < 0 ? 0 : 1 + debt / std::max( 1, get_speed() );
+                if( player_character.activity.moves_left > wait * player_character.get_speed() ) {
+                    trace_hostile_decision_for_harness( "move_to", "cover_reload" );
+                    move_to( *flank, true );
+                    return true;
+                }
+            }
+        }
+        // A melee follower may still have a clear step alongside
+        // a moving leader. Keep their next square free. Don't let an
+        // out-of-reach swing end the withdrawal.
+        if( moving_together && !player_character.has_flag( json_flag_GRAB ) &&
+            rl_dist( pos_bub(), player_character.pos_bub() ) == 2 &&
+            ai_cache.dangerous_explosives.empty() && weapon && !weapon->is_gun() &&
+            !weapon->active && weapon->reach_range( *this ).first == 1 && !is_adjacent( target, true ) &&
+            mem_combat.repositioning && contacts_at( ai_cache, pos_bub() ) == 0 &&
+            contacts_at( ai_cache, player_character.pos_bub() ) > 0 &&
+            !zone_manager::get_manager().has_near( zone_type_NPC_RETREAT, pos_abs(), MAX_VIEW_DISTANCE,
+                    fac_id ) ) {
+            const auto dest = player_character.pos_bub();
+            const auto p = pos_bub() + local_combat->leader_step;
+            if( p != dest && p != dest + local_combat->leader_step && rl_dist( p, dest ) <= 2 &&
+                rl_dist( p, target->pos_bub() ) >= rl_dist( pos_bub(), target->pos_bub() ) &&
+                open_escort_step( *this, p ) && contacts_at( ai_cache, p ) == 0 ) {
+                trace_hostile_decision_for_harness( "move_to", "keep_pace" );
+                move_to( p, true );
+                return true;
+            }
+        }
+        // An adjacent companion can also step clear of a surround.
+        if( moving_together && is_adjacent( &player_character, false ) &&
+            contacts_at( ai_cache, pos_bub() ) > 1 &&
+            !zone_manager::get_manager().has_near( zone_type_NPC_RETREAT, pos_abs(), MAX_VIEW_DISTANCE,
+                    fac_id ) ) {
+            const auto dest = player_character.pos_bub();
+            for( const auto &p : here.points_in_radius( dest, 1 ) ) {
+                if( p != dest && p != dest + local_combat->leader_step &&
+                    open_escort_step( *this, p ) && contacts_at( ai_cache, p ) == 0 ) {
+                    trace_hostile_decision_for_harness( "move_to", "follow_withdrawal" );
+                    move_to( p, true );
+                    return true;
+                }
+            }
+        }
+        const auto step = npc_tactics::next_step( *this, ai_cache.hostile_guys, fleeing );
+        if( !step ) {
+            return false;
+        }
+        trace_hostile_decision_for_harness( *step == pos_bub() ? "pause" : "move_to",
+                                            fleeing ? "tactical_escape" : "tactical_position" );
+        if( *step == pos_bub() ) {
+            move_pause();
+        } else {
             path.clear();
+            move_to( *step, true );
         }
-        const tripoint_bub_ms escape_dir =
-            good_escape_direction( sees_dangerous_field( pos_bub() ) );
-        if( escape_dir != pos_bub() ) {
-            trace_hostile_decision_for_harness( "move_to", "fire_escape" );
-            move_to( escape_dir );
-            return;
-        }
-    }
+        return true;
+    };
 
-    // TODO: Place player-aiding actions here, with a weight
+    // A paid step back toward the leader should gain separation.
+    // The usual formation radius alone is too loose for a closing mob.
+    const auto withdraw_together = [&]() {
+        if( !local_combat || !local_combat->approach_seen || assessed || assault_site ||
+            withdrawal_site || state.hold_position_active || llm_attack_override ||
+            local_combat->leader_seen != calendar::turn || mem_combat.panic != 0 ||
+            mem_combat.assess_enemy <= mem_combat.assess_ally ||
+            rules.engagement == combat_engagement::NO_MOVE || has_flag( json_flag_CANNOT_MOVE ) ||
+            ( has_effect( effect_npc_run_away ) && !mem_combat.repositioning ) ||
+            has_effect( effect_npc_fire_bad ) || sees_dangerous_field( pos_bub() ) ||
+            has_effect( effect_asthma ) || !ai_cache.dangerous_explosives.empty() ||
+            ( weapon && weapon->active && weapon->has_flag( flag_NPC_THROW_NOW ) ) ||
+            !npc_tactics::following_leader( *this, false ) ) {
+            return false;
+        }
+        const auto &seen = *local_combat->approach_seen;
+        const auto dest = player_character.pos_bub();
+        if( seen.when != calendar::turn || ( !seen.closing && !mem_combat.repositioning ) ||
+            ( !path.empty() && path.back() != dest && path.back() != dest - local_combat->leader_step ) ||
+            zone_manager::get_manager().has_near( zone_type_NPC_RETREAT, pos_abs(), MAX_VIEW_DISTANCE,
+                    fac_id ) ) {
+            return false;
+        }
+        const auto best = withdrawal_position( *this, ai_cache, target, dest );
+        if( !best ) {
+            return false;
+        }
+        if( *best == pos_bub() ) {
+            trace_hostile_decision_for_harness( "pause", "guard_withdrawal" );
+            move_pause();
+            return true;
+        }
+        trace_hostile_decision_for_harness( "move_to", seen.nearest == 1 && has_flag( json_flag_GRAB ) ?
+                                            "escape_grab" : "approaching_crowd" );
+        path.clear();
+        move_to( *best, true );
+        return true;
+    };
+
+    const auto imminent_contact = [&]() {
+        const auto &contacts = ai_cache.hostile_guys;
+        // A large group can include a single closing threat far down
+        // the street. Use the complete personal assessment at the post.
+        if( contacts.size() > npc_tactics::max_contacts && local_combat && local_combat->approach_seen &&
+            local_combat->approach_seen->when == calendar::turn && !local_combat->approach_seen->shooter ) {
+            return local_combat->approach_seen->nearest <= 2;
+        }
+        return contacts.size() > npc_tactics::max_contacts || std::any_of( contacts.begin(), contacts.end(),
+        [&]( const weak_ptr_fast<Creature> &weak ) {
+            const auto foe = weak.lock();
+            return foe && rl_dist( pos_bub(), foe->pos_bub() ) <= 2;
+        } );
+    };
 
     /* NPCs are fairly suicidal so at this point we will do a quick check to see
      * if something nasty is going to happen.
@@ -3809,14 +4986,59 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         // from player
         ai_cache.target = g->shared_from( player_character );
         action = method_of_fleeing();
+    } else if( ( is_crouching() || is_prone() ) && !has_effect( effect_asthma ) &&
+               !( weapon && weapon->active && weapon->has_flag( flag_NPC_THROW_NOW ) ) &&
+               npc_tactics::recover_from_cover( *this, ai_cache.hostile_guys ) ) {
+        trace_hostile_decision_for_harness( "walk", "leave_cover" );
+        return;
+    } else if( is_guarding() && get_guard_post() &&
+               ( get_guard_post() == pos_abs() ||
+                 ( mission == NPC_MISSION_GUARD_ALLY && !assault_site && !withdrawal_site &&
+                   !has_active_operation_duty() && !has_active_llm_action_status() &&
+                   !in_vehicle && !is_mounted() ) ) &&
+               rules.engagement == combat_engagement::NO_MOVE &&
+               rules.has_flag( ally_rule::hold_the_line ) && rules.has_flag( ally_rule::forbid_engage ) &&
+               has_effect( effect_npc_run_away ) && mem_combat.repositioning &&
+               mem_combat.panic == 0 && hp_percentage() > 50 && !imminent_contact() ) {
+        // End a discretionary displacement once it is safe to return.
+        // Leave genuine flight and imminent contact with the survival motor.
+        const auto post = *get_guard_post();
+        const auto near_post = [&]( const weak_ptr_fast<Creature> &weak ) {
+            const auto body = weak.lock();
+            return body && rl_dist( post, body->pos_abs() ) <= 2;
+        };
+        if( pos_abs() == post || std::any_of( ai_cache.hostile_guys.begin(),
+                                             ai_cache.hostile_guys.end(), near_post ) ) {
+            action = npc_pause;
+        } else {
+            ai_cache.guard_pos = post;
+            action = npc_return_to_guard_pos;
+        }
+    } else if( withdraw_together() ) {
+        return;
     } else if( ( ( target == &player_character && attitude == NPCATT_FLEE_TEMP ) ||
                  has_effect( effect_npc_run_away ) ) &&
                ( !fight_withdrawal_order || ( target != nullptr && ai_cache.danger > 0 ) ||
                  ( hp_percentage() > 30 && target != nullptr &&
                    rl_dist( pos_bub(), target->pos_bub() ) <= 1 &&
                    !has_flag( json_flag_CANNOT_ATTACK ) ) ) ) {
-        if( hp_percentage() > 30 && target &&
-            rl_dist( pos_bub(), target->pos_bub() ) <= 1 &&
+        if( tactical_step( true ) ) {
+            return;
+        }
+        // A voluntary withdrawal need not put two escorts in the
+        // same fight. Let the engaged partner cover this step unless
+        // the leader also has to break free.
+        const bool relieved = target && mem_combat.repositioning && mem_combat.panic == 0 &&
+                              rules.engagement == combat_engagement::FREE_FIRE &&
+                              !rules.has_flag( ally_rule::forbid_engage ) &&
+                              !has_flag( json_flag_CANNOT_MOVE ) && !has_flag( json_flag_GRAB ) &&
+                              is_adjacent( &player_character, false ) &&
+                              !player_character.has_flag( json_flag_GRAB ) &&
+                              !player_character.is_adjacent( target, false ) &&
+                              is_adjacent( target, true ) && following_close( *this ) &&
+                              partner_in_contact( *this, player_character, ai_cache, target );
+        if( !relieved && hp_percentage() > 30 && target &&
+            ( rl_dist( pos_bub(), target->pos_bub() ) <= 1 || npc_tactics::can_screen( *this ) ) &&
             !has_flag( json_flag_CANNOT_ATTACK ) ) {
             action = method_of_attack();
             if( action == npc_undecided && !has_flag( json_flag_CANNOT_MOVE ) ) {
@@ -3830,12 +5052,50 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                  has_charges( itype_oxygen_tank, 1 ) ||
                  has_charges( itype_smoxygen_tank, 1 ) ) ) {
         action = npc_heal;
+    } else if( weapon && weapon->active && weapon->has_flag( flag_NPC_THROW_NOW ) &&
+               !has_flag( json_flag_CANNOT_ATTACK ) && !weapon->has_flag( flag_NO_UNWIELD ) &&
+               !craft_reservation::contains_reserved( *weapon ) && !is_hallucination() ) {
+        // A live item already in hand is its own emergency, even without
+        // a combat target. Do not let the ordinary equipment scan stow it.
+        auto release = std::make_shared<npc_attack_throw>( *weapon, nullptr, speed_rating() );
+        ai_cache.current_attack_evaluation = release->evaluate( *this, nullptr );
+        ai_cache.attack_subject.reset();
+        if( ai_cache.current_attack_evaluation.value() ) {
+            ai_cache.current_attack = std::move( release );
+            action = npc_do_attack;
+        } else {
+            ai_cache.current_attack.reset();
+            action = npc_pause;
+        }
+    } else if( llm_intent::enabled() && attempt_llm_forced_attack() ) {
+        trace_hostile_decision_for_harness( "llm_forced_attack", "direct_llm_attack" );
+        return;
+    } else if( target && !assessed && !llm_attack_override && !assault_site && !withdrawal_site &&
+               !state.hold_position_active && yield_to_leader( *this, target ) ) {
+        return;
+    } else if( tactical_step( false ) ) {
+        return;
     } else if( target != nullptr &&
                ( ai_cache.danger > 0 ||
                  ( assault_site != nullptr && sees( here, *target ) &&
                    attitude_to( *target ) == Creature::Attitude::HOSTILE ) ) &&
                !has_flag( json_flag_CANNOT_ATTACK ) ) {
+        // Combat is dispatched before the ordinary behavior tree. Record
+        // that choice here, so a completed or interrupted fight is reviewed
+        // by the same native commitment rules as the next peaceful goal.
+        if( !assault_site && !withdrawal_site && !has_active_operation_duty() ) {
+            adopt_goal( "fight" );
+        }
         action = method_of_attack();
+        if( action == npc_undecided && target == &player_character && fight_receiver() ) {
+            // Search service reads current_target(). An unusable response
+            // must neither suspend that search nor invent a travel arrival.
+            ai_cache.target.reset();
+            action = search_action();
+        } else if( action == npc_undecided && !assault_site && !withdrawal_site &&
+                   npc_local_combat::eligible( *this, *target ) ) {
+            action = npc_approach_enemy;
+        }
     } else if( fight_withdrawal_order ) {
         // Immediate field/explosion/vehicle survival, actual combat and asthma
         // above retain native priority. An owned Fight escape then replaces
@@ -3855,14 +5115,23 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             action = has_flag( json_flag_CANNOT_MOVE ) ? npc_pause : npc_goto_destination;
         }
     } else if( assault_search ) {
-        // With no visible combat target, a committed assault's physical search
-        // order owns this turn.  The danger-gated need path retains urgent healing,
-        // warmth and nearby food/water, but excludes voluntary sleep and routine
-        // guard/need travel.  Native target, fear and hazard branches above win.
+        action = search_action();
+    } else if( !target && unresolved && !assault_site && !withdrawal_site &&
+               npc_local_combat::eligible( *this, *unresolved ) ) {
         action = address_needs( NPC_DANGER_VERY_LOW + 1.0f );
         if( action == npc_undecided ) {
-            action = goto_to_this_pos && !has_flag( json_flag_CANNOT_MOVE ) ?
-                     npc_goto_to_this_pos : npc_pause;
+            adopt_goal( "fight" );
+            ai_cache.target = unresolved;
+            action = method_of_attack();
+            if( action == npc_undecided ) {
+                action = npc_approach_enemy;
+            }
+        }
+    } else if( !target && !unresolved && !assault_site && !withdrawal_site &&
+               npc_local_combat::review_loss( *this ) ) {
+        action = address_needs( NPC_DANGER_VERY_LOW + 1.0f );
+        if( action == npc_undecided ) {
+            action = npc_check_sighting;
         }
     } else if( faction_alarm_requires_response() ) {
         // A heard incident is finite information, not a target pointer. Survival
@@ -3913,10 +5182,11 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         } else {
             action = npc_investigate_sound;
         }
-        if( ai_cache.sound_alerts.front().abs_pos != cur_s_abs_pos ) {
+        if( action == npc_investigate_sound &&
+            ai_cache.sound_alerts.front().abs_pos != cur_s_abs_pos ) {
             ai_cache.stuck = 0;
             ai_cache.s_abs_pos = ai_cache.sound_alerts.front().abs_pos;
-        } else if( ai_cache.stuck > 10 ) {
+        } else if( action == npc_investigate_sound && ai_cache.stuck > 10 ) {
             ai_cache.stuck = 0;
             if( ai_cache.sound_alerts.size() == 1 ) {
                 ai_cache.sound_alerts.clear();
@@ -3939,11 +5209,11 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                                                nullptr;
         const optional_vpart_position my_vehicle = moving_leader_vehicle && in_vehicle ?
                 here.veh_at( pos_bub() ) : optional_vpart_position( std::nullopt );
-        // Don't chase or board a moving leader vehicle. A follower already
-        // aboard can use the native passenger sleep and self-care rules.
-        if( moving_leader_vehicle && ( !my_vehicle || &my_vehicle->vehicle() != moving_leader_vehicle ) ) {
-            action = npc_pause;
-        } else {
+        // A moving vehicle prevents following and boarding. Its passengers
+        // and the waiting follower still have ordinary needs and obligations.
+        const bool wait_for_parking = moving_leader_vehicle &&
+                                      ( !my_vehicle || &my_vehicle->vehicle() != moving_leader_vehicle );
+        {
             const npc_attitude saved_att = attitude;
             const npc_mission saved_mis = mission;
             behavior::character_oracle_t oracle( this );
@@ -4053,7 +5323,10 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             adopt_goal( new_goal );
 
             // Dispatch based on the (possibly committed) goal.
-            if( new_goal == "return_to_guard_pos" ) {
+            if( wait_for_parking && !is_executor_goal( new_goal ) ) {
+                complain();
+                action = npc_pause;
+            } else if( new_goal == "return_to_guard_pos" ) {
                 if( !ai_cache.guard_pos && !scheduled_off_shift ) {
                     ai_cache.guard_pos = get_effective_guard_pos();
                 }
@@ -4081,21 +5354,14 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
                     action = npc_worker_downtime;
                 }
             } else if( new_goal == "return_to_camp" ) {
-                if( assigned_camp ) {
-                    goal = *assigned_camp;
-                    tripoint_abs_omt surface = pos_abs_omt();
-                    surface.z() = 0;
-                    omt_path = overmap_buffer.get_travel_path( surface, *assigned_camp,
-                               overmap_path_params::for_npc() ).points;
-                }
-                action = npc_goto_destination;
+                action = prepare_camp_return( *this ) ? npc_goto_destination : npc_pause;
             } else if( new_goal == "free_time" ) {
                 action = address_needs();
                 if( action == npc_undecided ) {
                     action = npc_worker_downtime;
                 }
             } else if( new_goal == "idle" ) {
-                if( guard_pos && is_guarding() ) {
+                if( guard_pos && is_guarding() && !has_player_activity() ) {
                     // Persistent duty post: stay put, tend minor needs.
                     // Only for NPCs actively on guard mission, not NPCs
                     // with stale guard_pos from a previous assignment.
@@ -4170,14 +5436,20 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
             }
         }
 
+        if( wait_for_parking && action == npc_undecided ) {
+            // A rejected need must not fall through to the legacy boarding motor.
+            action = npc_pause;
+        }
         print_action( "address_needs %s", action );
         if( action == npc_undecided ) {
             action = address_player();
             print_action( "address_player %s", action );
         }
+        // A persistent post is also cached while the guard is carrying
+        // out a player's job. Only resume that post after the job ends.
         if( action == npc_undecided && ai_cache.sound_alerts.empty() &&
             ai_cache.guard_pos && !has_flag( json_flag_CANNOT_MOVE ) &&
-            !scheduled_off_shift ) {
+            !has_activity() && !scheduled_off_shift ) {
             tripoint_abs_ms return_guard_pos = *ai_cache.guard_pos;
             add_msg_debug( debugmode::DF_NPC,
                            "NPC %s: returning to guard spot at x(%d) y(%d)",
@@ -4321,9 +5593,24 @@ void npc::move( const std::optional<tripoint_abs_ms> &homeward_departure )
         // Friendly NPCs who are followers/ doing tasks for the player should never
         // get here. This will revert them to a dynamic NPC state.
         if( action == npc_undecided ) {
-            // Do our long-term action
-            action = long_term_goal_action();
-            print_action( "long_term_goal_action %s", action );
+            // Declining combat doesn't authorize a new routine trip. An
+            // exhausted actor can still see the contact after its attack
+            // score drops out of target selection. Never chase that contact.
+            // Attitude to the avatar controls pursuit, not a local fight with a monster.
+            const bool fighting = target && get_committed_goal() == "fight" &&
+                                  attitude_to( *target ) == Attitude::HOSTILE;
+            const bool exhausted = unresolved && get_attitude() == NPCATT_KILL &&
+                                   get_sleepiness() >= sleepiness_levels::MASSIVE_SLEEPINESS;
+            const bool pursued = !target && unresolved && unresolved->as_monster();
+            if( ( fighting || exhausted || pursued ) &&
+                npc_local_combat::unassigned_combatant( *this ) &&
+                !rules.has_flag( ally_rule::hold_the_line ) && !has_active_llm_action_status() ) {
+                action = npc_disengage;
+                print_action( "local response %s", action );
+            } else {
+                action = long_term_goal_action();
+                print_action( "long_term_goal_action %s", action );
+            }
         }
     }
 
@@ -4441,6 +5728,19 @@ void npc::trace_hostile_decision_for_harness( const std::string &action,
     }
     if( scenario_selected ) {
         payload << "\"trace_group_id\":" << q( selected.group_id ) << ',';
+    }
+    if( const auto task = npc_tactics::current_assignment( *this ) ) {
+        payload << "\"squad_leader\":" << task->leader.get_value()
+                << ",\"squad_generation\":" << task->generation
+                << ",\"squad_role\":" << q( task->role ) << ',';
+        const auto square = [&]( const char *key, const tripoint_abs_ms &p ) {
+            if( p != tripoint_abs_ms::invalid ) {
+                payload << q( key ) << ':' << q( p.to_string() ) << ',';
+            }
+        };
+        square( "squad_rally", task->rally );
+        square( "squad_slot", task->destination );
+        square( "squad_next", task->reservation );
     }
     payload << "\"capture_scope\":" << q( hostile_site != nullptr ?
                                           "hostile_reservation" : "scenario_selected" )
@@ -4578,6 +5878,15 @@ void npc::trace_hostile_decision_for_harness( const std::string &action,
         position_json( read.avatar_position );
         assessment << ",\"tile_sight\":";
         boolean_json( read.tile_sight );
+        assessment << ",\"creature_sight\":";
+        boolean_json( read.creature_sight );
+        assessment << ",\"defensive\":";
+        boolean_json( read.defensive );
+        assessment << ",\"won_comparison\":";
+        boolean_json( read.won_comparison );
+        assessment << ",\"evaluated\":" << ( read.evaluated ? "true" : "false" );
+        assessment << ",\"attack_value\":";
+        number_json( read.attack_value );
         assessment << ",\"hostile\":";
         boolean_json( read.hostile );
         assessment << ",\"clear_attack_line\":";
@@ -4824,6 +6133,18 @@ void npc::execute_action( npc_action action )
     Character &player_character = get_player_character();
     map &here = get_map();
     switch( action ) {
+        case npc_check_sighting:
+            npc_local_combat::investigate( *this );
+            break;
+        case npc_approach_enemy: {
+            const Creature *foe = current_target();
+            if( foe && foe->as_character() ) {
+                npc_local_combat::approach( *this, *foe->as_character() );
+            } else {
+                move_pause();
+            }
+            break;
+        }
         case npc_do_attack: {
             if( has_flag( json_flag_CANNOT_ATTACK ) ) {
                 llm_intent_state &state = llm_intent_state_for( *this );
@@ -4834,55 +6155,49 @@ void npc::execute_action( npc_action action )
                 move_pause();
                 break;
             }
-            const tripoint_bub_ms eval_target =
-                ai_cache.current_attack_evaluation.target();
-            const tripoint_bub_ms pos_before = pos_bub();
-            const item_location wielded = get_wielded_item();
-            const bool wielded_gun = wielded && wielded->is_gun();
-            const double recoil_before = recoil_total();
-            const int dist_before = rl_dist( pos_before, eval_target );
-            {
-                llm_intent_state &state = llm_intent_state_for( *this );
-                if( state.target_attacks_remaining > 0 && !state.target_hint.empty() &&
-                    state.active_status.kind == llm_action_kind::attack_target ) {
-                    update_llm_action_phase( llm_action_phase::executing, "",
-                    {string_format( "dist=%d", dist_before )} );
-                }
+            const tripoint_bub_ms eval_target = ai_cache.current_attack_evaluation.target();
+            const shared_ptr_fast<Creature> subject = ai_cache.attack_subject.lock();
+            const shared_ptr_fast<Creature> ordered = ai_cache.ordered_subject.lock();
+            const bool gun = get_wielded_item() && get_wielded_item()->is_gun();
+            llm_intent_state &state = llm_intent_state_for( *this );
+            const bool directed = state.target_attacks_remaining > 0 && !state.target_hint.empty() &&
+                                  state.active_status.kind == llm_action_kind::attack_target;
+            const int serial = state.active_status.serial;
+            if( directed ) {
+                update_llm_action_phase( llm_action_phase::executing, "",
+                {string_format( "dist=%d", rl_dist( pos_bub(), eval_target ) )} );
             }
-            if( ai_cache.current_attack ) {
-                ai_cache.current_attack->use( *this,
-                                              ai_cache.current_attack_evaluation.target() );
-            } else {
+            const int before = get_moves();
+            bool attempted = false;
+            const bool identified = subject && !subject->is_dead_state() &&
+                                    get_creature_tracker().creature_at( eval_target ) == subject.get() &&
+                                    sees( here, *subject ) && attitude_to( *subject ) == Attitude::HOSTILE;
+            if( ai_cache.current_attack && ( !ai_cache.current_attack->targets_creature() ||
+                                             identified ) ) {
+                attempted = ai_cache.current_attack->use( *this, eval_target );
             }
-            const tripoint_bub_ms pos_after = pos_bub();
-            const double recoil_after = recoil_total();
-            const int dist_after = rl_dist( pos_after, eval_target );
             ai_cache.current_attack.reset();
             ai_cache.current_attack_evaluation = npc_attack_rating{};
-            {
-                llm_intent_state &state = llm_intent_state_for( *this );
-                if( state.target_attacks_remaining > 0 && !state.target_hint.empty() &&
-                    state.active_status.kind == llm_action_kind::attack_target ) {
-                    const bool ranged_setup_only =
-                        wielded_gun && recoil_after < recoil_before;
-                    const bool melee_setup_only = !wielded_gun && dist_after < dist_before;
-                    const bool spent_attack = !( ranged_setup_only || melee_setup_only );
-                    if( spent_attack ) {
-                        state.target_attacks_remaining -= 1;
-                        finish_llm_action( llm_action_phase::completed, "", {
-                            string_format( "remaining_attacks=%d",
-                                           state.target_attacks_remaining )
-                        } );
-                    } else {
-                        update_llm_action_phase( llm_action_phase::waiting,
-                                                 wielded_gun ? "attack.aiming"
-                                                 : "attack.advancing" );
-                    }
+            ai_cache.attack_subject = shared_ptr_fast<Creature>();
+            if( get_moves() == before && before > 0 && !is_dead() && is_active() ) {
+                move_pause();
+            }
+            if( directed && state.active_status.serial == serial &&
+                state.active_status.kind == llm_action_kind::attack_target ) {
+                if( attempted && ordered && subject == ordered ) {
+                    --state.target_attacks_remaining;
+                    finish_llm_action( llm_action_phase::completed, "", {
+                        string_format( "remaining_attacks=%d", state.target_attacks_remaining )
+                    } );
                     if( state.target_attacks_remaining <= 0 ) {
                         state.target_hint.clear();
                         state.target_turns_remaining = 0;
                         state.target_loss_grace_turns_remaining = 0;
                     }
+                } else {
+                    update_llm_action_phase( llm_action_phase::waiting,
+                                             !ordered ? "attack.reacquire_grace" :
+                                             gun ? "attack.aiming" : "attack.advancing" );
                 }
             }
             break;
@@ -4963,6 +6278,22 @@ void npc::execute_action( npc_action action )
             move_pause();
             break;
 
+        case npc_disengage: {
+            // Ordinary flight can bash or swing at a blocker. Here the attack
+            // was declined. Only take an open step that increases separation.
+            const auto contact = ai_cache.unresolved.lock();
+            const Creature *foe = cur ? cur : contact.get();
+            if( foe && !foe->is_dead_state() && sees( here, *foe ) &&
+                attitude_to( *foe ) == Attitude::HOSTILE ) {
+                const auto step = immediate_escape_step( *this, { sphere( foe->pos_bub().raw() ) } );
+                if( step ) {
+                    move_to( *step, true );
+                    break;
+                }
+            }
+            move_pause();
+            break;
+        }
         case npc_flee:
             if( path.empty() ) {
                 move_to( tar );
@@ -4989,13 +6320,18 @@ void npc::execute_action( npc_action action )
                     melee_attack( *cur, true );
                 }
             } else {
-                look_for_player( player_character );
+                move_pause();
             }
             break;
 
-        case npc_aim:
+        case npc_aim: {
+            const int before = get_moves();
             aim( Target_attributes( pos_bub(), tar ) );
+            if( get_moves() == before && before > 0 ) {
+                move_pause();
+            }
             break;
+        }
 
         case npc_shoot: {
             if( !get_wielded_item() ) {
@@ -5047,15 +6383,31 @@ void npc::execute_action( npc_action action )
             break;
         }
         case npc_follow_player:
+            if( !path.empty() && path.back() == player_character.pos_bub() &&
+                rl_dist( pos_bub(), path.front() ) == 1 &&
+                here.ter( path.front() ).obj().close && !here.veh_at( path.front() ) ) {
+                // A former file member may have stopped or taken a post since
+                // this path was made. Restore ordinary occupancy on replan.
+                const npc *front = get_creature_tracker().creature_at<npc>( path.front() );
+                if( front && front != this && front->is_player_ally() && sees( here, *front ) &&
+                    ( !quiet_formation( *this, ai_cache ) ||
+                      !npc_tactics::crossing_ahead( *this, path.front() ) ) ) {
+                    path.clear();
+                }
+            }
             update_path( player_character.pos_bub() );
             if( path.empty() ||
+                ( npc_tactics::crossing_ahead( *this, path.front() ) &&
+                  quiet_formation( *this, ai_cache ) ) ||
                 ( static_cast<int>( path.size() ) <=
                   ( rules.has_flag( ally_rule::follow_close ) ? follow_distance()
                     : 6 ) &&
                   player_character.posz() == posz() ) ) {
-                // We're close enough to u.
-                move_pause();
+                if( !yield_to_leader( *this, cur ) ) {
+                    move_pause();
+                }
             } else {
+                npc_tactics::following_route( *this );
                 move_to_next();
             }
             // TODO: Make it only happen when it's safe
@@ -5196,8 +6548,17 @@ void npc::execute_action( npc_action action )
         }
 
         case npc_goto_destination:
-            if( !live_bandit_hostile_boundary_step( *this, get_map() ) ) {
-                go_to_omt_destination();
+            if( !live_bandit_hostile_boundary_step( *this, get_map() ) &&
+                !radio_meeting::step_out_of_bubble( *this, get_map() ) &&
+                !follower_boundary_step( *this, get_map() ) ) {
+                if( mission == NPC_MISSION_CAMP_RESIDENT && assigned_camp && goal == *assigned_camp ) {
+                    go_to_omt_destination( [this]( const std::vector<tripoint_bub_ms> &steps ) {
+                        return !steps.empty() && rl_dist( pos_bub(), steps.front() ) == 1 &&
+                               !path_avoids( steps.front(), true );
+                    } );
+                } else {
+                    go_to_omt_destination();
+                }
             }
             break;
 
@@ -5260,6 +6621,8 @@ npc_action npc::method_of_attack()
         return npc_pause;
     }
 
+    npc_local_combat::observe( *this, critter );
+
     // if there's enough of a threat to be here, power up the combat CBMs and any
     // combat items.
     prepare_for_combat();
@@ -5267,9 +6630,23 @@ npc_action npc::method_of_attack()
     evaluate_best_attack( critter );
 
     std::optional<int> potential = ai_cache.current_attack_evaluation.value();
+    if( avatar_assessment_trace.valid ) {
+        avatar_assessment_trace.evaluated = true;
+        avatar_assessment_trace.attack_value = potential;
+    }
     if( potential && *potential > 0 ) {
         return npc_do_attack;
     } else {
+        // With no immediate defense, hold the formation. A pinned
+        // leader may still need the ordinary assistance fallback.
+        if( rules.engagement == combat_engagement::FREE_FIRE &&
+            !rules.has_flag( ally_rule::forbid_engage ) && local_combat &&
+            local_combat->leader_seen == calendar::turn &&
+            is_adjacent( &get_player_character(), false ) &&
+            ( !get_player_character().has_flag( json_flag_GRAB ) || holding_fire_with_gun( *this ) ) &&
+            following_close( *this ) ) {
+            return npc_pause;
+        }
         llm_intent_state &state = llm_intent_state_for( *this );
         if( state.target_attacks_remaining > 0 &&
             state.target_turns_remaining > 0 && !state.target_hint.empty() &&
@@ -5293,6 +6670,9 @@ void npc::evaluate_best_attack( const Creature *target )
     // item's name is only built when the debug message is logged
     const auto compare = [&best_attack, &best_evaluated_attack, this, &target]
     ( const std::shared_ptr<npc_attack> &potential_attack, const char *kind, const item * it ) {
+        if( npc_combat_probe::active ) {
+            ++npc_combat_probe::active->attacks;
+        }
         const npc_attack_rating evaluated = potential_attack->evaluate( *this, target );
         if( evaluated.value() ) {
             add_msg_debug( debugmode::DF_NPC_ITEMAI, "%s: Item %s%s has effectiveness %d",
@@ -5309,10 +6689,12 @@ void npc::evaluate_best_attack( const Creature *target )
     compare( std::make_shared<npc_attack_melee>( null_item_reference() ), "barehanded", nullptr );
     // evaluate_best_weapon walks the whole inventory, so per-candidate call would be quadratic
     const item *best_weapon = evaluate_best_weapon();
+    const bool keep_in_hand = npc_attack_throw::would_drop_best_weapon( *this, best_weapon );
     const float own_speed_rating = speed_rating();
     // identical items rate the same, so only the first of each is scored
     std::unordered_map<itype_id, std::vector<item_location>> scored;
-    visit_items( [&compare, this, &here, best_weapon, own_speed_rating, &scored]( item_location it ) {
+    visit_items( [&compare, this, &here, best_weapon, keep_in_hand, own_speed_rating,
+              &scored]( item_location it ) {
         if( craft_reservation::contains_reserved( *it ) ) {
             return VisitResponse::SKIP;
         }
@@ -5329,7 +6711,8 @@ void npc::evaluate_best_attack( const Creature *target )
         if( can_wield( *it ).success() ) {
             // you can theoretically melee with anything.
             compare( std::make_shared<npc_attack_melee>( *it ), "(as MELEE) ", it.get_item() );
-            if( !is_wielding( *it ) || !it->has_flag( flag_NO_UNWIELD ) ) {
+            if( is_wielding( *it ) ? !it->has_flag( flag_NO_UNWIELD ) :
+                !keep_in_hand || it->has_flag( flag_NPC_THROW_NOW ) || !has_wield_conflicts( *it ) ) {
                 compare( std::make_shared<npc_attack_throw>( *it, best_weapon, own_speed_rating ),
                          "(as THROWN) ", it.get_item() );
             }
@@ -5365,6 +6748,12 @@ void npc::evaluate_best_attack( const Creature *target )
 
     ai_cache.current_attack = best_attack;
     ai_cache.current_attack_evaluation = best_evaluated_attack;
+    ai_cache.attack_subject = shared_ptr_fast<Creature>();
+    if( best_attack && best_evaluated_attack.value() ) {
+        if( Creature *picked = get_creature_tracker().creature_at( best_evaluated_attack.target() ) ) {
+            ai_cache.attack_subject = g->shared_from( *picked );
+        }
+    }
 }
 
 npc_action npc::address_needs()
@@ -5781,7 +7170,9 @@ npc_action npc::address_needs( float danger )
     // everything and swing into action with alarming alacrity. no sometimes they
     // are just looking the other way, sometimes they hestitate. ( also we can get
     // huge performance boosts )
-    if( one_in( 3 ) ) {
+    // First aid already owns a patient and a tool. Selecting another heal
+    // returns without spending moves and retries this same decision.
+    if( !Character::has_activity( ACT_FIRSTAID ) && one_in( 3 ) ) {
         healing_options try_to_fix_me = patient_assessment( *this );
         if( try_to_fix_me.any_true() ) {
             if( !use_bionic_by_id( bio_nanobots ) ) {
@@ -6009,15 +7400,28 @@ npc_action npc::address_needs( float danger )
         return npc_noop;
     }
 
-    if( ( !activity || activity.id() == ACT_PULP ) && !radio_meeting::has_camp_order( *this ) ) {
-        if( can_do_pulp() ) {
+    if( ( !activity || activity.id() == ACT_PULP ) && !radio_meeting::has_camp_order( *this ) &&
+        !npc_tactics::defer_routine_work( *this ) ) {
+        const bool at_work = can_do_pulp();
+        if( at_work || find_corpse_to_pulp() ) {
+            if( !at_work ) {
+                // Acquiring a claim is not a reason to walk onto the corpse.
+                // A follower already in working range can start from here.
+                if( !is_following() || !is_player_ally() || path.size() > 1 || !can_do_pulp() ) {
+                    move_to_next();
+                    return npc_noop;
+                }
+                path.clear();
+            }
             if( !activity ) {
+                // Self-assignment temporarily changes mission and attitude.
+                // Keep the live roster claim and spent tickets across that
+                // bookkeeping only. Real outside orders still invalidate both.
+                auto prior = std::move( local_combat );
                 assign_activity( pulp_activity_actor( *pulp_location ) );
+                local_combat = std::move( prior );
             }
             return self_activity();
-        } else if( find_corpse_to_pulp() ) {
-            move_to_next();
-            return npc_noop;
         }
     }
 
@@ -6122,6 +7526,12 @@ npc_action npc::long_term_goal_action()
     }
 
     if( !has_omt_destination() ) {
+        // A brief loss of a target is not a reason to start a new trip
+        // in the middle of a group alert or withdrawal. Keep existing
+        // orders and let ordinary combat and urgent needs interrupt.
+        if( mission == NPC_MISSION_NULL && npc_tactics::defer_routine_work( *this ) ) {
+            return npc_pause;
+        }
         set_omt_destination();
     }
 
@@ -6297,9 +7707,19 @@ bool npc::update_path( const tripoint_bub_ms &p, const bool no_bashing,
     }
 
     bandit_live_world_probe::scoped_loaded_covert_local_path_solve path_solve_probe;
+    auto avoid = get_path_avoid();
+    if( p == get_avatar().pos_bub() && get_committed_goal() == "follow_player" &&
+        quiet_formation( *this, ai_cache ) &&
+        npc_tactics::following_leader( *this, false ) ) {
+        // The ordinary solver can still name the opening while the next
+        // follower pays to leave it. All other occupancy stays impassable.
+        avoid = [this, blocked = avoid]( const tripoint_bub_ms &step ) {
+            return blocked( step ) && !npc_tactics::crossing_ahead( *this, step );
+        };
+    }
     std::vector<tripoint_bub_ms> new_path =
         get_map().route( pos_bub(), pathfinding_target::point( p ),
-                         get_pathfinding_settings( no_bashing ), get_path_avoid() );
+                         get_pathfinding_settings( no_bashing ), avoid );
     if( new_path.empty() ) {
         if( !ai_cache.sound_alerts.empty() ) {
             ai_cache.sound_alerts.erase( ai_cache.sound_alerts.begin() );
@@ -6392,8 +7812,16 @@ static bool can_close_behind( map &here, Character &who, const tripoint_bub_ms &
 void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
                    std::set<tripoint_bub_ms> *nomove, bool force_dangerous )
 {
+    // A recursive request to make room isn't the occupant's decision.
+    // Only the initiator waits on refusal. A real struggle, step, or other
+    // action still incurs its native cost on the body doing the work.
+    const auto refuse_step = [&]() {
+        if( !nomove ) {
+            move_pause();
+        }
+    };
     if( has_flag( json_flag_CANNOT_MOVE ) ) {
-        move_pause();
+        refuse_step();
         return;
     }
     tripoint_bub_ms p = pt;
@@ -6428,13 +7856,25 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
     if( nomove != nullptr && nomove->find( p ) != nomove->end() ) {
         p = pos;
     }
+    if( get_bandit_live_world_projection_lease().present &&
+        project_to<coords::omt>( here.get_abs( p ) ) != pos_abs_omt() &&
+        ( has_effect( effect_npc_fire_bad ) || has_effect( effect_npc_run_away ) ||
+          has_effect( effect_npc_flee_player ) || !ai_cache.dangerous_explosives.empty() ||
+          sees_dangerous_field( pos ) ) &&
+        !scout_escape_allowed( *this, p, bandit_live_world::read_active_covert_scout_homeward_member(
+                                   overmap_buffer.global_state.bandit_live_world, getID() ) ) ) {
+        path.clear();
+        refuse_step();
+        return;
+    }
 
     // "Long steps" are allowed when crossing z-levels
     // Stairs teleport the player too
     if( rl_dist( pos, p ) > 1 && p.z() == pos.z() ) {
         // On the same level? Not so much. Something weird happened
         path.clear();
-        move_pause();
+        refuse_step();
+        return;
     }
     creature_tracker &creatures = get_creature_tracker();
     bool attacking = false;
@@ -6450,16 +7890,28 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
     if( critter != nullptr ) {
         if( critter == this ||
             has_flag( json_flag_CANNOT_ATTACK ) ) { // We're just pausing!
-            move_pause();
+            refuse_step();
             return;
         }
         const Creature::Attitude att = attitude_to( *critter );
         if( att == Attitude::HOSTILE ) {
-            if( !no_bashing ) {
+            // A blocked escape is not permission to attack through
+            // an explicit order to stand down.
+            if( !no_bashing && !( is_player_ally() && rules.has_flag( ally_rule::forbid_engage ) ) ) {
                 warn_about( "cant_flee", 5_turns + rng( 0, 5 ) * 1_turns );
-                melee_attack( *critter, true );
+                // A failed bump may have committed a posture transition
+                // (broken legs). Charge that transition, never a second swing.
+                const int before = get_moves();
+                const move_mode_id previous = current_movement_mode();
+                if( !melee_attack( *critter, true ) && get_moves() == before && before > 0 ) {
+                    if( previous != current_movement_mode() ) {
+                        mod_moves( -move_mode_switch_cost( previous, current_movement_mode() ) );
+                    } else {
+                        refuse_step();
+                    }
+                }
             } else {
-                move_pause();
+                refuse_step();
             }
 
             return;
@@ -6493,7 +7945,7 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
             np->move_away_from( pos, true, realnomove );
             // if we moved NPC, readjust their path, so NPCs don't jostle each other
             // out of their activity paths.
-            if( np->attitude == NPCATT_ACTIVITY ) {
+            if( np->pos_bub( here ) != p && np->attitude == NPCATT_ACTIVITY ) {
                 std::vector<tripoint_bub_ms> activity_route = np->get_auto_move_route();
                 if( !activity_route.empty() && !np->has_destination_activity() ) {
                     tripoint_bub_ms final_destination;
@@ -6508,7 +7960,7 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
         }
 
         if( critter->pos_bub( here ) == p ) {
-            move_pause();
+            refuse_step();
             return;
         }
     }
@@ -6516,17 +7968,18 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
     // Boarding moving vehicles is fine, unboarding isn't
     bool moved = false;
     if( !npc_vehicle_allows_step( here, pos, p ) ) {
-        move_pause();
+        refuse_step();
         return;
     }
 
     Character &player_character = get_player_character();
+    std::optional<move_mode_id> pre_sprint_mode;
     if( p.z() != pos.z() ) {
         // Z-level move
         // For now just teleport to the destination
         // TODO: Make it properly find the tile to move to
         if( is_mounted() ) {
-            move_pause();
+            refuse_step();
             return;
         }
         mod_moves( -get_speed() );
@@ -6548,7 +8001,24 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
                 mounted_creature->use_mech_power( 1_kJ );
             }
         } else {
-            mod_moves( -run_cost( here.combined_movecost( pos, p ), diag ) );
+            // Real panic can fund a running step. Both the chosen exit and
+            // subsequent native flight pay the same movement and stamina
+            // costs. Leave shoves, deliberate stances and low reserves alone.
+            const bool sprint = !nomove && has_effect( effect_npc_run_away ) &&
+                                flight_intensity( *this ) >= 30 &&
+                                !in_vehicle && is_walking() && can_run() &&
+                                get_stamina() > get_stamina_max() / 2;
+            if( sprint ) {
+                pre_sprint_mode = current_movement_mode();
+                set_movement_mode( move_mode_id( "run" ) );
+            }
+            const int cost = run_cost( here.combined_movecost( pos, p ), diag );
+            mod_moves( -cost );
+            // A recursive shove moves the displaced body, but is not
+            // another voluntary step by that actor.
+            if( !nomove && !is_hallucination() ) {
+                burn_move_stamina( cost );
+            }
         }
         moved = true;
     } else if( here.open_door( *this, p, !here.is_outside( pos ), true ) ) {
@@ -6596,6 +8066,10 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
 
     if( moved ) {
         make_footstep_noise();
+        if( pre_sprint_mode ) {
+            set_movement_mode( *pre_sprint_mode );
+        }
+        const bool doubled_back = local_combat && local_combat->previous_step == here.get_abs( p );
         const tripoint_bub_ms old_pos = pos;
         setpos( here, p );
         if( old_pos.x() - p.x() < 0 ) {
@@ -6631,8 +8105,15 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing,
 
         // Close doors behind self (if you can)
         if( ( rules.has_flag( ally_rule::close_doors ) && is_player_ally() ) && !is_hallucination() &&
-            can_close_behind( here, *this, old_pos ) ) {
+            !nomove && !doubled_back && can_close_behind( here, *this, old_pos ) &&
+            !npc_tactics::leave_open( *this, old_pos ) ) {
+            const bool quiet_exit = get_moves() <= 0 && !activity && backlog.empty() &&
+                                    !here.veh_at( old_pos ) && npc_tactics::following_leader( *this, false ) &&
+                                    quiet_formation( *this, ai_cache );
             assign_activity( close_tile_activity_actor( old_pos ) );
+            if( quiet_exit && activity.id() == ACT_CLOSE_TILE ) {
+                npc_tactics::closing_behind( *this );
+            }
         }
         // Lock doors as well
         if( ( rules.has_flag( ally_rule::lock_doors ) && is_player_ally() ) &&
@@ -6728,7 +8209,11 @@ void npc::escape_explosion()
     }
 
     warn_about( "explosion", 1_minutes );
-
+    if( const auto step = immediate_escape_step( *this, ai_cache.dangerous_explosives ) ) {
+        path.clear();
+        move_to( *step, true );
+        return;
+    }
     move_away_from( ai_cache.dangerous_explosives, true );
 }
 
@@ -6771,6 +8256,11 @@ void npc::move_away_from( const tripoint_bub_ms &pt, bool no_bash_atk,
         }
     }
 
+    // No adjacent exit means no movement was attempted by this body.
+    // In particular, do not move_to(self) and clear its remaining debt.
+    if( nomove && best_pos == pos_bub() ) {
+        return;
+    }
     move_to( best_pos, no_bash_atk, nomove );
 }
 
@@ -7127,6 +8617,21 @@ static std::optional<npc_reach> pickup_reach( const npc &guy )
     return guy.obligation_reach();
 }
 
+// Empty hands can recover a weapon underfoot even when no pocket can hold it.
+// Keep this inside normal pickup admission and recheck the same item on execution.
+static bool direct_melee_pickup( npc &who, const item &it, const tripoint_bub_ms &p )
+{
+    const map &here = get_map();
+    return p == who.pos_bub() && !who.get_wielded_item() && it.is_melee() && !it.is_gun() &&
+           it.empty() && !it.made_of_from_type( phase_id::LIQUID ) &&
+           !it.is_broken() && !it.active && it.get_owner().is_null() &&
+           !craft_reservation::contains_reserved( it ) && !craft_reservation::contains_live_craft( it ) &&
+           ( !who.has_item_whitelist() || who.item_whitelisted( it ) ) &&
+           it.weight() <= who.weight_capacity() - who.weight_carried() &&
+           here.sees_some_items( p, who ) && who.sees( here, p ) &&
+           who.can_wield( it ).success() && who.would_take_that( it, p );
+}
+
 void npc::find_item()
 {
     raid_perf_scope diagnostic_scope( raid_perf_stage::npc_find_item );
@@ -7157,27 +8662,64 @@ void npc::find_item()
     // Not perfect, but has to mirror pickup code
     units::volume volume_allowed = free_space();
     units::mass   weight_allowed = weight_capacity() - weight_carried();
-    // For some reason range limiting by vision doesn't work properly
-    const int range = 6;
-    //int range = sight_range( g->light_level( posz() ) );
-    // range = std::max( 1, std::min( 12, range ) );
-
+    constexpr int range = 6;
     if( volume_allowed <= 0_ml || weight_allowed <= 0_gram ) {
-        add_msg_debug( debugmode::DF_NPC_ITEMAI,
-                       "%s considered picking something up, but no storage left.",
-                       name );
+        if( weight_allowed > 0_gram && !get_wielded_item() && current_target() != nullptr &&
+            get_map().has_items( pos_bub() ) ) {
+            // Do not evaluate carried equipment when the square offers no usable item.
+            std::optional<double> best;
+            for( item &it : get_map().i_at( pos_bub() ) ) {
+                if( !direct_melee_pickup( *this, it, pos_bub() ) ) {
+                    continue;
+                }
+                if( !best ) {
+                    const auto reach = pickup_reach( *this );
+                    if( ( reach && !reach->contains( pos_abs() ) ) ||
+                        ( is_player_ally() && g->check_zone( zone_type_NO_NPC_PICKUP, pos_bub() ) ) ) {
+                        return;
+                    }
+                    best = weapon_search_score();
+                    if( !best ) {
+                        return;
+                    }
+                }
+                if( !wants_take_that( it ) ) {
+                    continue;
+                }
+                const double score = evaluate_weapon( it );
+                if( score > *best && score > evaluate_weapon( null_item_reference() ) ) {
+                    best = score;
+                    wanted_item_pos = pos_bub();
+                    wanted_item = item_location{ map_cursor{ pos_bub() }, &it };
+                    fetching_item = true;
+                }
+            }
+        }
+        if( !fetching_item ) {
+            add_msg_debug( debugmode::DF_NPC_ITEMAI,
+                           "%s considered picking something up, but no storage left.",
+                           name );
+        }
         return;
     }
 
     bool declined_dynamically = false;
+    const item_location held = get_wielded_item();
     const auto consider_item =
-        [&best_value, this, &declined_dynamically]
+        [&best_value, this, &declined_dynamically, &held]
     ( const item & it, const tripoint_bub_ms & p ) {
         // Targets whole stack entries, so an exact-uid test would send the NPC after a
         // container holding a reserved provider.
         if( craft_reservation::contains_reserved( it ) ||
             craft_reservation::contains_live_craft( it ) ) {
             declined_dynamically = true;
+            return false;
+        }
+        // An ordinary loot trip can pass through the same store. Do not
+        // divert for a resale copy of the melee weapon already in hand.
+        if( held && held->typeId() == it.typeId() && !is_player_ally() &&
+            !has_item_whitelist() && it.is_melee() && !it.is_gun() &&
+            it.damage() >= held->damage() && evaluate_weapon( it ) <= evaluate_weapon( *held ) ) {
             return false;
         }
         if( ::good_for_pickup( it, *this, p ) ) {
@@ -7296,6 +8838,38 @@ void npc::find_item()
             }
         }
         cache_tile();
+    }
+
+    // The following travel action will settle us as a guard at the OMT
+    // boundary. Give an unfulfilled weapon trip one look inside that tile
+    // before then. Preserve ordinary loot choices and native pickup costs.
+    if( is_travelling() && goal == pos_abs_omt() && !wanted_item && wanted_name.empty() ) {
+        const auto *trip = maybe_get_value( weapon_trip_goal );
+        if( trip && trip->str() == goal.to_string() && !is_player_ally() && !assigned_camp &&
+            !has_companion_mission() && !current_target() && !has_active_operation_duty() ) {
+            // Keep the purpose until travel ends. Reload discards the local pickup path.
+            const auto score = weapon_search_score();
+            if( !score ) {
+                return;
+            }
+            for( const tripoint_bub_ms &p : closest_points_first( pos_bub(), SEEX ) ) {
+                if( square_dist( p, pos_bub() ) <= range || !here.inbounds( p ) ||
+                    project_to<coords::omt>( here.get_abs( p ) ) != goal || !here.has_items( p ) ||
+                    !here.sees_some_items( p, *this ) || !sees( here, p ) ) {
+                    continue;
+                }
+                for( item &it : here.i_at( p ) ) {
+                    if( ( it.is_melee() || it.is_gun() ) && can_wield( it ).success() &&
+                        evaluate_weapon( it ) > *score && consider_item( it, p ) ) {
+                        wanted_item = item_location{ map_cursor{ p }, &it };
+                        break;
+                    }
+                }
+                if( wanted_item ) {
+                    break;
+                }
+            }
+        }
     }
 
     if( wanted_item.get_item() != nullptr ) {
@@ -7423,6 +8997,22 @@ void npc::pick_up_item()
     // 'I' now standing in front of the shopkeeper/player that I am about to steal
     // from?
     if( wanted_item ) {
+        if( !llm_targeted && wanted_item.where() == item_location::type::map &&
+            wanted_item_pos == pos_bub() && wanted_item.pos_bub( here ) == pos_bub() &&
+            current_target() != nullptr && free_space() <= 0_ml &&
+            direct_melee_pickup( *this, *wanted_item, wanted_item_pos ) ) {
+            const auto score = weapon_search_score();
+            if( score && wants_take_that( *wanted_item ) &&
+                evaluate_weapon( *wanted_item ) > std::max( *score, evaluate_weapon( null_item_reference() ) ) ) {
+                item_location selected = wanted_item;
+                fetching_item = false;
+                wanted_item = {};
+                if( !wield( selected ) ) {
+                    move_pause();
+                }
+                return;
+            }
+        }
         const bool allowed_cargo = wanted_item.where_recursive() != item_location::type::vehicle ||
                                    ( has_cargo && would_take_that( vp->vehicle(), wanted_item_pos ) );
         const bool still_pickup_ok = allowed_cargo && (
@@ -7584,14 +9174,16 @@ void npc::pick_up_item()
             log_look_around_pickup( "harvested (no items picked)" );
             return;
         }
+        // A remaining stack can outlive the selected item.  Nothing was acquired
+        // from the ground or cargo, so finish the attempt like a missing tile.
+        fetching_item = false;
+        wanted_item = {};
+        move_pause();
         if( llm_targeted ) {
-            fetching_item = false;
-            wanted_item = {};
-            move_pause();
             finish_llm_action( llm_action_phase::failed, "pickup.obtain_failed" );
             log_look_around_pickup( "picked up 0 item(s), canceling" );
-            return;
         }
+        return;
     }
     viewer &player_view = get_player_view();
     // Describe the pickup to the player
@@ -7940,11 +9532,18 @@ bool npc::find_corpse_to_pulp()
         }
     }
 
+    // The whole search would be for the same voluntary job. Decide once,
+    // before inspecting corpses or changing the route.
+    if( defer_companion_cleanup( *this, ai_cache ) ) {
+        return false;
+    }
+
     // Pathing with overdraw can get expensive, limit it
     int path_counter = 4;
     const auto check_tile = [this, &path_counter,
           &here]( const tripoint_bub_ms & p ) -> const item * {
-        if( !here.sees_some_items( p, *this ) || !sees( here, p ) )
+        if( !here.sees_some_items( p, *this ) || !sees( here, p ) ||
+            npc_tactics::claimed_corpse( *this, here.get_abs( p ) ) )
         {
             return nullptr;
         }
@@ -7953,12 +9552,7 @@ bool npc::find_corpse_to_pulp()
         const item *found = nullptr;
         for( const item &it : items )
         {
-            if( it.can_revive() ) {
-                const mtype &corpse = *it.get_corpse_mon();
-                if( !g->can_pulp_corpse( *this, corpse ) ) {
-                    continue;
-                }
-
+            if( can_auto_pulp( *this, it ) ) {
                 found = &it;
                 break;
             }
@@ -7966,6 +9560,14 @@ bool npc::find_corpse_to_pulp()
 
         if( found != nullptr )
         {
+            // An adjacent square suffices. Don't begin a detour that would
+            // immediately have to yield to the existing Follow obligation.
+            if( const auto reach = pickup_reach( *this ) ) {
+                if( sees_dangerous_field( p ) ||
+                    rl_dist( here.get_abs( p ), reach->center ) > reach->radius + 1 ) {
+                    return nullptr;
+                }
+            }
             path_counter--;
             // Only return corpses we can path to
             return update_path( p, false, false ) ? found : nullptr;
@@ -8021,11 +9623,26 @@ bool npc::can_do_pulp()
     if( rl_dist( *pulp_location, pos_abs() ) > 1 || pulp_location->z() != posz() ) {
         return false;
     }
-    return true;
+    if( activity.id() == ACT_PULP ) {
+        return true;
+    }
+    if( npc_tactics::claimed_corpse( *this, *pulp_location ) ) {
+        pulp_location.reset();
+        return false;
+    }
+    map &here = get_map();
+    const map_stack pile = here.i_at( here.get_bub( *pulp_location ) );
+    return std::any_of( pile.begin(), pile.end(), [this]( const item & it ) {
+        return can_auto_pulp( *this, it );
+    } );
 }
 
 bool npc::do_player_activity()
 {
+    if( activity.id() == ACT_PULP && npc_tactics::defer_routine_work( *this ) ) {
+        move_pause();
+        return true;
+    }
     const bool mute_activity = activity.is_null() ? false :
                                activity.id()->mute_npc_completion_message();
     int old_moves = moves;
@@ -8039,12 +9656,28 @@ bool npc::do_player_activity()
     // counter.
     const bool multi_type = activity ? activity.is_multi_type() : false;
     const int moves_before = moves;
+    // A real substep can charge moves or finish the job. Permit one free
+    // change of phase, then yield with the remaining work still assigned.
+    bool changed_phase = false;
     // a picked-up activity, such as closing a door, runs before the walk goes on
     while( moves > 0 && activity &&
            ( activity.id() != ACT_PULP || !has_destination() || !peek_destination_activity().is_null() ) ) {
+        const int before = moves;
+        const activity_id phase = activity.id();
+        const int remaining = activity.moves_left;
         activity.do_turn( *this );
         if( !is_active() ) {
             return true;
+        }
+        if( !activity || moves < before ) {
+            changed_phase = false;
+        } else if( !changed_phase && ( activity.id() != phase || activity.moves_left < remaining ) ) {
+            changed_phase = true;
+        } else {
+            if( moves == moves_before && moves > 0 ) {
+                move_pause();
+            }
+            return moves != old_moves;
         }
     }
     if( multi_type && moves == moves_before ) {
@@ -8062,9 +9695,7 @@ bool npc::do_player_activity()
             backlog.pop_front();
         }
         if( !backlog.empty() ) {
-            activity = backlog.front();
-            backlog.pop_front();
-            current_activity_id = activity.id();
+            resume_interrupted_activity();
         } else {
             if( is_player_ally() && attitude == NPCATT_ACTIVITY && !mute_activity && !suspended_task ) {
                 const std::string completion_message = string_format( _( "%s completed the assigned task." ),
@@ -9226,6 +10857,7 @@ void npc::set_omt_destination()
     // We need that, otherwise find_closest won't work properly
     surface_omt_loc.z() = 0;
 
+    remove_value( weapon_trip_goal );
     decide_needs();
     if( needs.empty() ) { // We don't need anything in particular.
         needs.push_back( need_none );
@@ -9278,6 +10910,10 @@ void npc::set_omt_destination()
                        .points;
         }
         if( !omt_path.empty() ) {
+            if( fulfill == need_weapon && mission == NPC_MISSION_NULL && !is_player_ally() &&
+                !assigned_camp && !has_active_operation_duty() ) {
+                set_value( weapon_trip_goal, goal.to_string() );
+            }
             dest_type = overmap_buffer.ter( goal )->get_type_id().str();
             break;
         }
@@ -9341,6 +10977,10 @@ void npc::go_to_omt_destination( const std::function<bool(
         if( radio_meeting::detour_outbound_camp_step( *this ) ) {
             move_pause();
         } else {
+            if( !path_validator && !path.empty() &&
+                has_hostile_travel_order( *this, hostile_travel_leg::approach ) ) {
+                npc_tactics::skirt_window( *this, path.back() );
+            }
             move_to_next();
         }
         return;
@@ -9391,12 +11031,14 @@ bool npc::prepare_omt_destination_path( const std::function<bool(
     // map::route clips out-of-bounds targets. Apply its same boundary when
     // checking whether a validated cached route belongs to this waypoint.
     here.clip_to_bounds( centre );
-    const bool hostile_boundary = outside && ( has_hostile_travel_order( *this,
-                                  hostile_travel_leg::approach ) ||
-                                  has_hostile_home_return_order( *this ) ||
-                                  bandit_live_world::active_hostile_withdrawal_site_for(
-                                      overmap_buffer.global_state.bandit_live_world, getID() ) );
-    const auto destination = pathfinding_target::radius( centre, hostile_boundary ? 0 : 2 );
+    const bool exact_boundary = outside && ( has_follower_travel_order( *this ) ||
+                                radio_meeting::owns_travel_goal( *this ) ||
+                                has_hostile_travel_order( *this,
+                                        hostile_travel_leg::approach ) ||
+                                has_hostile_home_return_order( *this ) ||
+                                bandit_live_world::active_hostile_withdrawal_site_for(
+                                    overmap_buffer.global_state.bandit_live_world, getID() ) );
+    const pathfinding_target destination = pathfinding_target::radius( centre, exact_boundary ? 0 : 2 );
     if( path_validator && !path.empty() && !destination.contains( path.back() ) ) {
         path.clear();
     }
@@ -9449,6 +11091,8 @@ std::string npc_action_name( npc_action action )
             return "Use painkillers";
         case npc_drop_items:
             return "Drop items";
+        case npc_disengage:
+            return "Disengage";
         case npc_flee:
             return "Flee";
         case npc_melee:
@@ -9481,6 +11125,10 @@ std::string npc_action_name( npc_action action )
             return "Performing activity";
         case npc_noop:
             return "Do nothing";
+        case npc_check_sighting:
+            return "Check last sighting";
+        case npc_approach_enemy:
+            return "Approach enemy";
         case npc_do_attack:
             return "Attack";
         case npc_goto_to_this_pos:
@@ -9817,6 +11465,7 @@ void npc::do_reload( const item_location &it )
         return;
     }
 
+    cached_info.erase( "weapon_value" );
     mod_moves( -reload_time );
     recoil = MAX_RECOIL;
 
@@ -11734,8 +13383,11 @@ bool outfit::adjust_worn( npc &guy )
 
 void npc::set_movement_mode( const move_mode_id &new_mode )
 {
-    // Enchantments based on move modes can stack inappropriately without a recalc
-    // here
-    recalculate_enchantment_cache();
+    // A fall or another activity takes ownership of its own movement mode.
+    if( is_crouching() || is_prone() ) {
+        remove_value( "npc_cover_mode" );
+    }
     move_mode = new_mode;
+    // Recalculate bonuses against the new mode, as for the avatar.
+    recalculate_enchantment_cache();
 }

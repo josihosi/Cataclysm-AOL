@@ -85,7 +85,7 @@ static std::vector<mod_id> extract_mod_selection( const std::string_view mod_str
             ret.emplace_back( mod_name );
         }
     }
-    // Always load test data mod
+    // Unit tests use test data. Standalone playable-world exports use core only.
     ret.emplace_back( "test_data" );
 
     return ret;
@@ -241,7 +241,11 @@ struct CataListener : Catch::TestEventListenerBase {
                                                     "world2_dispatch_replay" ) != testInfo.tags.end() ||
                                                     std::find( testInfo.tags.begin(), testInfo.tags.end(),
                                                             "saved_world_replay" ) != testInfo.tags.end();
-                    init_global_game_state( mods, option_overrides_for_test_suite, user_dir, saved_world_replay );
+                    const bool playable = std::find( testInfo.tags.begin(), testInfo.tags.end(),
+                                                     "playable_world" ) != testInfo.tags.end();
+                    const std::vector<mod_id> core_only{ MOD_INFORMATION_dda };
+                    init_global_game_state( playable ? core_only : mods, option_overrides_for_test_suite,
+                                            user_dir, saved_world_replay );
                 } catch( ... ) {
                     DebugLog( D_INFO, DC_ALL ) << "Fail to initialize global game state"
                                                << std::endl;

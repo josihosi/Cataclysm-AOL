@@ -2498,6 +2498,47 @@ bool radio_meeting::has_camp_order( const npc &who )
     } );
 }
 
+bool radio_meeting::owns_travel_goal( const npc &who )
+{
+    if( !who.is_travelling() || !who.has_omt_destination() || who.omt_path.empty() ||
+        who.omt_path.front() != who.goal || who.is_player_ally() ) {
+        return false;
+    }
+    if( owned_traveler_mission( who ) ) {
+        return who.goal == order_position( who, who.maybe_get_value( order_returning ) ?
+                                           order_origin : order_waiting_tile );
+    }
+    const auto *order = who.maybe_get_value( camp_order );
+    if( !order || !order->is_dbl() ) {
+        return false;
+    }
+    for( const bandit_live_world::site_record &site :
+         overmap_buffer.global_state.bandit_live_world.sites ) {
+        const auto &outing = site.radio_outing;
+        if( !outing || outing->mission_uid != order->dbl() ||
+            std::find( outing->members.begin(), outing->members.end(), who.getID() ) ==
+            outing->members.end() ) {
+            continue;
+        }
+        const auto *member = site.find_member( who.getID() );
+        if( !member ) {
+            return false;
+        }
+        if( outing->returning ) {
+            return who.goal == project_to<coords::omt>( member->home_spawn_tile );
+        }
+        const mission *quest = mission::find( outing->mission_uid, true );
+        if( !quest || !quest->in_progress() || !quest->get_radio_meeting() ||
+            camp_combat_active( outing->mission_uid ) ) {
+            return false;
+        }
+        return who.goal == ( !outing->split ? outing->split_tile :
+                             quest->get_npc_id() == who.getID() ?
+                             quest->get_radio_meeting()->waiting_tile : outing->hiding_tile );
+    }
+    return false;
+}
+
 bool radio_meeting::detour_outbound_camp_step( npc &who )
 {
     const auto *order = who.maybe_get_value( camp_order );

@@ -172,6 +172,7 @@
 #include "mtype.h"
 #include "npc.h"
 #include "npc_chat_actions.h"
+#include "npc_tactics.h"
 #include "npctrade.h"
 #include "omdata.h"
 #include "options.h"
@@ -699,6 +700,7 @@ void game::reenter_fullscreen()
 void game::setup()
 {
     new_game = true;
+    npc_turn = npc_turn_phase::complete;
     debug_menu::reset_harness_item_setup();
     reset_live_light_sample_cache();
     writhing_stalker::reset_transient_pressure_history();
@@ -1569,6 +1571,7 @@ void game::remove_npc( character_id const &id )
         return n->getID() == id;
     } );
     if( it != active_npc.end() ) {
+        npc_tactics::departed( **it );
         active_npc.erase( it );
     }
 }
@@ -1578,6 +1581,24 @@ void game::reload_npcs()
     // TODO: Make it not invoke the "on_unload" command for the NPCs that will be loaded anyway
     // and not invoke "on_load" for those NPCs that avoided unloading this way.
     unload_npcs();
+    load_npcs();
+}
+
+void game::reconcile_npcs_after_travel()
+{
+    // A strategic tick can both admit and release bodies. Unloading the
+    // entire roster here also cancels unrelated pursuits and item handovers.
+    auto &active = critter_tracker->active_npc;
+    for( auto it = active.begin(); it != active.end(); ) {
+        npc &actor = **it;
+        if( get_map().inbounds( actor.pos_abs() ) && !actor.has_companion_mission() &&
+            !actor.marked_for_death && !actor.pending_home_death && !abstract_scout_owns_npc( actor ) ) {
+            ++it;
+            continue;
+        }
+        actor.on_unload();
+        it = active.erase( it );
+    }
     load_npcs();
 }
 

@@ -33,6 +33,7 @@
 #include "monster.h"
 #include "music.h"
 #include "npc.h"
+#include "npc_combat.h"
 #include "output.h"
 #include "overmapbuffer.h"
 #include "perf.h"
@@ -198,6 +199,8 @@ struct monster_sound_event {
     bool provocative;
 };
 
+enum class barrier_impact { none, blocked, damaged };
+
 struct sound_event {
     int volume;
     sounds::sound_t category;
@@ -210,6 +213,7 @@ struct sound_event {
     std::optional<npc_alarm> alarm;
     std::optional<sounds::robbery_demand> robbery;
     std::optional<sounds::property_theft_report> theft;
+    barrier_impact impact = barrier_impact::none;
 };
 
 struct significant_sound_event {
@@ -479,6 +483,16 @@ void sounds::sound( const tripoint_bub_ms &p, int vol, sound_t category,
     sound( p, vol, category, description );
     if( vol >= 0 && !sounds_since_last_turn.empty() ) {
         sounds_since_last_turn.back().second.alarm = alarm;
+    }
+}
+
+void sounds::bash_impact( const tripoint_bub_ms &p, int vol, const translation &description,
+                          const std::string &variant, bool damaged )
+{
+    sound( p, vol, sound_t::combat, description, false, "smash_fail", variant );
+    if( vol > 0 ) {
+        sounds_since_last_turn.back().second.impact = damaged ? barrier_impact::damaged :
+            barrier_impact::blocked;
     }
 }
 
@@ -938,6 +952,9 @@ void sounds::process_sound_markers( Character *you, bool robbery_only )
         if( you->is_npc() ) {
             if( !sound.ambient ) {
                 npc *guy = dynamic_cast<npc *>( you );
+                if( sound.impact != barrier_impact::none ) {
+                    npc_local_combat::hear_impact( *guy, pos, sound.impact == barrier_impact::damaged );
+                }
                 guy->handle_sound( sound.category, description, heard_volume, pos );
             }
             continue;

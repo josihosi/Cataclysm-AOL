@@ -111,11 +111,11 @@ class bullet_animation : public basic_animation
         }
 
         void progress() const {
-            draw();
-
-            // Skip artificial animation delay to greatly reduce the realtime
-            // delay between shots during player target practice activity
-            if( !skip_bullet_animation_delay() ) {
+            // Practice still shows the shot.  The normal path already draws
+            // before waiting and pumping events.
+            if( skip_bullet_animation_delay() ) {
+                draw();
+            } else {
                 basic_animation::progress();
             }
         }
@@ -635,9 +635,18 @@ void game::draw_hit_player( const Character &p, const int dam ) const
         draw_hit_player_curses( *this, p, dam );
         return;
     }
-    // Use creature reference to resolve sprite position at draw time
+    if( p.is_npc() && get_avatar().activity_limits_rendering() ) {
+        // A sidebar-only activity has no map frame to receive these hits.
+        return;
+    }
     tilecontext->init_draw_hit( p );
-    // this creates a blocking delay in user inputs, to give the player time to mentally register the hit
+    if( p.is_npc() && !skip_bullet_animation_delay() ) {
+        // The next projectile or ordinary map frame can show all the impacts
+        // together.  Don't sleep or consume queued input for each bystander.
+        invalidate_main_ui_adaptor();
+        return;
+    }
+    // Keep the deliberate pause for damage to the avatar.
     bullet_animation().progress();
 }
 #else

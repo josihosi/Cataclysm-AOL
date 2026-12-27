@@ -1168,6 +1168,9 @@ TEST_CASE( "follower_outside_moving_vehicle_holds_back", "[npc][needs][water][ve
     REQUIRE( veh != nullptr );
     here.board_vehicle( pc.pos_bub(), &pc );
     REQUIRE( pc.in_vehicle );
+    on_out_of_scope leave_vehicle( [&]() {
+        here.unboard_vehicle( pc.pos_bub() );
+    } );
     clear_creatures();
     veh->velocity = 1000;
     npc &guy = spawn_follower( tripoint_bub_ms( 58, 50, 0 ) );

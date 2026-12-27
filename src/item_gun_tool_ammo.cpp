@@ -1410,7 +1410,9 @@ int item::gun_range( const Character *p ) const
     if( p == nullptr ) {
         return ret;
     }
-    if( !p->meets_requirements( *this ) ) {
+    // The implicit null context also resolves to this gun, but constructing
+    // that temporary consumes RNG even for a read-only range query.
+    if( !p->meets_requirements( *this, *this ) ) {
         return 0;
     }
 

@@ -1,4 +1,5 @@
 #include "pathfinding.h"
+#include "npc_combat_probe.h"
 
 #include <algorithm>
 #include <array>
@@ -642,6 +643,10 @@ std::vector<tripoint_bub_ms> map::route( const tripoint_bub_ms &f,
         const std::function<bool( const tripoint_bub_ms & )> &avoid,
         pathfinding_region *region ) const
 {
+    npc_combat_probe::counts *const work = npc_combat_probe::active;
+    if( work ) {
+        ++work->routes;
+    }
     /* TODO: If the origin or destination is out of bound, figure out the closest
      * in-bounds point and go to that, then to the real origin/destination.
      */
@@ -728,6 +733,9 @@ std::vector<tripoint_bub_ms> map::route( const tripoint_bub_ms &f,
         }
 
         layer.closed[parent_index] = true;
+        if( work ) {
+            ++work->expanded;
+        }
 
         const pathfinding_cache &pf_cache = get_pathfinding_cache_ref( cur.z() );
 
@@ -751,7 +759,11 @@ std::vector<tripoint_bub_ms> map::route( const tripoint_bub_ms &f,
                 continue;
             }
 
-            if( !target.contains( p ) && avoid( p ) ) {
+            // In a planar search every open, non-terminal neighbour has already
+            // passed this search's cell exclusion. A cheaper edge still needs
+            // pricing below. Vertical links can enter a layer without that test.
+            const bool admitted = min.z() == max.z() && layer.open[index];
+            if( !admitted && !target.contains( p ) && avoid( p ) ) {
                 layer.closed[index] = true;
                 continue;
             }

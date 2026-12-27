@@ -4,6 +4,7 @@
 
 #include "calendar.h"
 #include "cata_catch.h"
+#include "cata_scope_helpers.h"
 #include "character.h"
 #include "character_id.h"
 #include "coordinates.h"
@@ -14,6 +15,7 @@
 #include "item_location.h"
 #include "map.h"
 #include "map_helpers.h"
+#include "map_helpers_tests.h"
 #include "monster.h"
 #include "npc.h"
 #include "npc_attack.h"
@@ -90,6 +92,12 @@ TEST_CASE( "NPC_faces_zombies", "[npc_attack]" )
     clear_map_and_put_player_underground();
     clear_vehicles();
     scoped_weather_override sunny_weather( weather_sunny );
+    restore_on_out_of_scope restore_time( calendar::turn );
+    set_time_to_day();
+    // The avatar is underground. Build sight on the combatants' level.
+    here.invalidate_map_cache( 0 );
+    here.build_map_cache( 0, true );
+    here.update_visibility_cache( 0 );
     npc &main_npc = npc_attack_setup::respawn_main_npc();
     // Allied NPC for behavior testing purposes
     main_npc.set_fac( faction_your_followers );
@@ -226,6 +234,8 @@ TEST_CASE( "NPC_faces_zombies", "[npc_attack]" )
     }
     GIVEN( "There is a zombie 5 tiles away" ) {
         monster *zombie = npc_attack_setup::spawn_zombie_at_range( 5 );
+        REQUIRE( zombie );
+        REQUIRE( main_npc.sees( here, *zombie ) );
 
         WHEN( "NPC only has a large knife" ) {
             item weapon( itype_knife_large );
@@ -260,6 +270,8 @@ TEST_CASE( "NPC_faces_zombies", "[npc_attack]" )
     GIVEN( "There is a zombie 1 tile away and another 8 tiles away" ) {
         monster *zombie = npc_attack_setup::spawn_zombie_at_range( 1 );
         monster *zombie_far = npc_attack_setup::spawn_zombie_at_range( 8 );
+        REQUIRE( zombie_far );
+        REQUIRE( main_npc.sees( here, *zombie_far ) );
 
         WHEN( "NPC only has a large knife" ) {
             item weapon( itype_knife_large );

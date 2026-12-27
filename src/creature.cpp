@@ -25,6 +25,7 @@
 #include "character_attire.h"
 #include "character_id.h"
 #include "color.h"
+#include "creature_cover.h"
 #include "creature_tracker.h"
 #include "cursesdef.h"
 #include "damage.h"
@@ -56,6 +57,7 @@
 #include "mdarray.h"
 #include "messages.h"
 #include "monster.h"
+#include "move_mode.h"
 #include "mtype.h"
 #include "npc.h"
 #include "npc_home_body.h"
@@ -886,37 +888,10 @@ bool Creature::sees_impl( const map &here, const Creature &critter,
             pos.z() != critter.posz() ) {
             const int coverage = std::max( here.obstacle_coverage( pos, critter_pos, footprint ),
                                            here.ledge_coverage( *this, critter_pos, footprint, pos ) );
-            if( coverage < 30 ) {
+            if( coverage < minimum_sight_coverage ) {
                 return visible( ch );
             }
-            float size_modifier = 1.0f;
-            switch( ch->get_size() ) {
-                case creature_size::tiny:
-                    size_modifier = 2.0f;
-                    break;
-                case creature_size::small:
-                    size_modifier = 1.4f;
-                    break;
-                case creature_size::medium:
-                    break;
-                case creature_size::large:
-                    size_modifier = 0.6f;
-                    break;
-                case creature_size::huge:
-                    size_modifier = 0.15f;
-                    break;
-                case creature_size::num_sizes:
-                    debugmsg( "ERROR: Creature has invalid size class." );
-                    break;
-            }
-
-            int profile = 120 / size_modifier;
-            if( ch->is_crouching() || ch->has_effect( effect_all_fours ) ) {
-                profile *= 0.5;
-            } else if( ch->is_prone() ) {
-                profile *= 0.275;
-            }
-
+            const int profile = ch->cover_profile();
             if( coverage < profile ) {
                 const int vision_modifier = std::max( 30 * ( 1 - coverage / profile ), 1 );
                 return target_range <= vision_modifier * ( optics > 0.0f ? optics : 1.0f ) && visible( ch );
@@ -925,6 +900,47 @@ bool Creature::sees_impl( const map &here, const Creature &critter,
         }
     }
     return visible( ch );
+}
+
+int Creature::cover_profile() const
+{
+    const Character *ch = as_character();
+    const move_mode_type posture = !ch ? move_mode_type::WALKING :
+                                   ch->has_effect( effect_all_fours ) ? move_mode_type::CROUCHING :
+                                   ch->current_movement_mode()->type();
+    return cover_profile_for( *this, posture );
+}
+
+int cover_profile_for( const Creature &body, move_mode_type posture )
+{
+    float size_modifier = 1.0f;
+    switch( body.get_size() ) {
+        case creature_size::tiny:
+            size_modifier = 2.0f;
+            break;
+        case creature_size::small:
+            size_modifier = 1.4f;
+            break;
+        case creature_size::medium:
+            break;
+        case creature_size::large:
+            size_modifier = 0.6f;
+            break;
+        case creature_size::huge:
+            size_modifier = 0.15f;
+            break;
+        case creature_size::num_sizes:
+            debugmsg( "ERROR: Creature has invalid size class." );
+            break;
+    }
+
+    int profile = 120 / size_modifier;
+    if( posture == move_mode_type::CROUCHING ) {
+        profile *= 0.5;
+    } else if( posture == move_mode_type::PRONE ) {
+        profile *= 0.275;
+    }
+    return profile;
 }
 
 bool Creature::sees( const map &here, const tripoint_bub_ms &t, bool is_avatar,
@@ -1420,6 +1436,11 @@ void Creature::deal_melee_hit( Creature *source, int hit_spread, bool critical_h
     if( pre_block_dmg > std::numeric_limits<float>::epsilon() &&
         d.total_damage() <= std::numeric_limits<float>::epsilon() ) {
         dealt_dam.bp_hit = bp_hit;
+        // A parry prevents damage and reactive hit effects. The attacker
+        // still committed the attack, which the defender needs to know.
+        if( npc *defender = as_npc() ) {
+            defender->on_attacked( *source );
+        }
         dealt_dam.fully_blocked = true;
         return;
     }

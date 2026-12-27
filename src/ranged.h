@@ -8,8 +8,10 @@
 #include "coordinates.h"
 
 class Character;
+class Creature;
 class aim_activity_actor;
 class avatar;
+class dispersion_sources;
 class gun_mode;
 class item;
 class item_location;
@@ -94,6 +96,19 @@ struct Target_attributes {
     explicit Target_attributes() = default;
     explicit Target_attributes( tripoint_bub_ms src, tripoint_bub_ms target );
     explicit Target_attributes( int rng, double size, float l, bool can_see );
+};
+
+// Preview only. Aim speed and recoil use the original angular size in target.
+struct ranged_aim_preview {
+    Target_attributes target;
+    double exposed = 1.0;
+
+    // The cursor supplies an already identified body and its nominal ray.
+    // Pass the selected firing mode's weapon, or nullptr and the thrown item.
+    ranged_aim_preview( const Character &shooter, const tripoint_bub_ms &dst,
+                        const Creature *known, const target_handler::trajectory &path,
+                        const item *gun, const item *thrown = nullptr );
+    double chance( const dispersion_sources &dispersion, double aim_level ) const;
 };
 
 #endif // CATA_SRC_RANGED_H

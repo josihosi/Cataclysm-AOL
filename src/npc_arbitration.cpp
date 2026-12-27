@@ -34,8 +34,50 @@ static const activity_id ACT_CRAFT( "ACT_CRAFT" );
 static const activity_id ACT_CRAFT_WAIT( "ACT_CRAFT_WAIT" );
 
 static const efftype_id effect_lying_down( "lying_down" );
+static const efftype_id effect_npc_fire_bad( "npc_fire_bad" );
+static const efftype_id effect_npc_run_away( "npc_run_away" );
 static const efftype_id effect_npc_suspend( "npc_suspend" );
 static const efftype_id effect_sleep( "sleep" );
+
+static const json_character_flag json_flag_CANNOT_MOVE( "CANNOT_MOVE" );
+
+npc_motor_plan::npc_motor_plan( npc &actor, npc_motor request ) :
+    requested( request ), who( actor )
+{
+    if( !direct() ) {
+        return;
+    }
+    // This mutates panic, warnings and target memory. Repeating it in move()
+    // would evaluate a second turn's worth of danger for the same action.
+    who.regen_ai_cache();
+    alarm = who.faction_alarm_requires_response();
+    if( who.get_attitude() == NPCATT_FLEE || who.get_attitude() == NPCATT_FLEE_TEMP ) {
+        interruption = npc_interrupt::flight;
+    } else if( alarm ) {
+        interruption = npc_interrupt::alarm;
+    } else if( who.current_target() && who.get_ai_danger() > 0 ) {
+        interruption = npc_interrupt::contact;
+    } else if( !who.has_flag( json_flag_CANNOT_MOVE ) ) {
+        // The homeward motor already owns a constrained escape from the
+        // current tile. Keep its non-reentry and forced-step checks intact.
+        if( !who.in_vehicle && who.sees_dangerous_field( who.pos_bub() ) ) {
+            if( request != npc_motor::homeward ) {
+                interruption = npc_interrupt::field;
+            }
+        } else if( !who.in_vehicle && who.has_effect( effect_npc_fire_bad ) ) {
+            interruption = npc_interrupt::fire;
+        } else if( !who.ai_cache.dangerous_explosives.empty() ) {
+            interruption = npc_interrupt::explosive;
+        } else if( who.has_effect( effect_npc_run_away ) ) {
+            interruption = npc_interrupt::panic;
+        }
+    }
+}
+
+void npc_motor_plan::run_native( const std::optional<tripoint_abs_ms> &departure ) const
+{
+    who.move_impl( departure, direct() );
+}
 
 static const string_id<behavior::node_t> behavior_node_t_npc_needs( "npc_needs" );
 

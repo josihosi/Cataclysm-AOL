@@ -44,6 +44,7 @@
 #include "mtype.h"
 #include "point.h"
 #include "projectile.h"
+#include "projectile_obstacle.h"
 #include "requirements.h"
 #include "rng.h"
 #include "sounds.h"
@@ -584,6 +585,7 @@ void map::bash_ter_furn( const tripoint_bub_ms &p, bash_params &params, bool rep
 
     bool blocked = false;
     bool supported = false;
+    bool damaged = false;
     int sound_vol = bash->sound_vol;
     int sound_fail_vol = bash->sound_fail_vol;
     if( !params.destroy ) {
@@ -607,6 +609,7 @@ void map::bash_ter_furn( const tripoint_bub_ms &p, bash_params &params, bool rep
             damage = 0;
             success = true;
         } else if( damage_dealt > 0 ) {
+            damaged = true;
             damage += damage_dealt;
             params.can_bash = true;
         }
@@ -628,8 +631,7 @@ void map::bash_ter_furn( const tripoint_bub_ms &p, bash_params &params, bool rep
 
         params.did_bash = true;
         if( !params.silent ) {
-            sounds::sound( p, sound_volume, sounds::sound_t::combat, bash->sound_fail, false,
-                           "smash_fail", soundfxvariant );
+            sounds::bash_impact( p, sound_volume, bash->sound_fail, soundfxvariant, damaged );
         }
 
         // add here because early return, otherwise they're added at the end
@@ -1129,25 +1131,93 @@ void map::crush( const tripoint_bub_ms &p )
     }
 }
 
-double map::shoot( const tripoint_bub_ms &p, projectile &proj, const bool hit_items )
+const map_data_common_t *projectile_obstacle( const map &here, const tripoint_bub_ms &p )
 {
-    if( !inbounds( p ) ) {
-        debugmsg( "Called map::shoot on out-of-bounds tile %s", p.to_string() );
-        return 0;
+    const furn_id &furniture = here.furn( p );
+    if( furniture->shoot ) {
+        return &furniture.obj();
     }
+    const ter_id &terrain = here.ter( p );
+    return terrain->shoot ? &terrain.obj() : nullptr;
+}
+
+static float projectile_damage( const damage_instance &impact,
+                                std::map<damage_type_id, float> &dmg_by_type )
+{
     // TODO: make bashing better at destroying, worse at penetrating
-    std::map<damage_type_id, float> dmg_by_type {};
-    damage_instance &impact = proj.multishot ? proj.shot_impact : proj.impact;
     for( const damage_unit &dam : impact ) {
         dmg_by_type[dam.type] +=
             dam.amount * dam.damage_multiplier * dam.unconditional_damage_mult +
             dam.res_pen * dam.res_mult * dam.unconditional_res_mult;
     }
-    const float initial_damage = std::accumulate( dmg_by_type.begin(), dmg_by_type.end(), 0.0f,
+    return std::accumulate( dmg_by_type.begin(), dmg_by_type.end(), 0.0f,
     []( float acc, const std::pair<const damage_type_id, float> &dmg ) {
         return acc + dmg.second;
     } );
-    if( initial_damage < 0 ) {
+}
+
+double projectile_exposure::estimated_hit_fraction( const damage_instance &impact,
+        bool laser ) const
+{
+    if( kind != obstacle::shoot || !material || !material->shoot ) {
+        return exposed_fraction();
+    }
+    // map::shoot draws an inclusive integer reduction on contact. Count
+    // outcomes with momentum left, without attenuating the hit a second time.
+    const map_shoot_info &shot = *material->shoot;
+    const int low = laser ? shot.reduce_dmg_min_laser : shot.reduce_dmg_min;
+    const int high = laser ? shot.reduce_dmg_max_laser : shot.reduce_dmg_max;
+    std::map<damage_type_id, float> by_type;
+    const double power = projectile_damage( impact, by_type );
+    const double contact = shot.chance_to_hit / 100.0;
+    const double through = high < low ? 1.0 :
+                           std::clamp( ( std::ceil( power ) - low ) / ( high - low + 1.0 ), 0.0, 1.0 );
+    if( !requires_break ) {
+        return exposed_fraction() * ( 1 - contact * ( 1 - through ) );
+    }
+    // A miss leaves an impassable tile intact. On contact, destruction is
+    // rolled independently using the original (integer) impact.
+    if( laser && shot.no_laser_destroy ) {
+        return 0;
+    }
+    const int excess = static_cast<int>( power ) - shot.destroy_dmg_min;
+    const int span = shot.destroy_dmg_max - shot.destroy_dmg_min;
+    const double breaks = span > 0 ? std::clamp( static_cast<double>( excess ) / span, 0.0, 1.0 ) :
+                          ( excess > 0 ? 1.0 : 0.0 );
+    return exposed_fraction() * contact * through * breaks;
+}
+
+void map::hit_projectile_barrier( const tripoint_bub_ms &p, projectile &proj )
+{
+    // Same fallback as a solid with no shoot entry. Native bashing owns
+    // cumulative damage, drops and destruction, not a second map::shoot.
+    damage_instance &impact = proj.multishot ? proj.shot_impact : proj.impact;
+    std::map<damage_type_id, float> by_type;
+    const int power = projectile_damage( impact, by_type );
+    const std::map<damage_type_id, int> strength{ { damage_bash, power } };
+    bash_params bsh{ strength, false, false, false, static_cast<float>( rng_float( 0, 1.0f ) ) };
+    bash_ter_furn( p, bsh );
+    impact.clear();
+}
+
+double map::shoot( const tripoint_bub_ms &p, projectile &proj, const bool hit_items )
+{
+    bool resolved;
+    return shoot( p, proj, hit_items, resolved );
+}
+
+double map::shoot( const tripoint_bub_ms &p, projectile &proj, const bool hit_items,
+                   bool &material_resolved )
+{
+    material_resolved = true;
+    if( !inbounds( p ) ) {
+        debugmsg( "Called map::shoot on out-of-bounds tile %s", p.to_string() );
+        return 0;
+    }
+    std::map<damage_type_id, float> dmg_by_type;
+    damage_instance &impact = proj.multishot ? proj.shot_impact : proj.impact;
+    const float initial_damage = projectile_damage( impact, dmg_by_type );
+    if( dmg_by_type.empty() || initial_damage < 0 ) {
         return 0;
     }
     // TODO: use this for more than just vehicle parts
@@ -1217,18 +1287,13 @@ double map::shoot( const tripoint_bub_ms &p, projectile &proj, const bool hit_it
             return false;
         };
 
-        const furn_id &furniture = furn( p );
-        const ter_id &terrain = ter( p );
-
-        // shoot through furniture or terrain and see if we hit something
-        if( furniture->shoot ) { // Shoot data is optional, most furniture will never trigger this
-            hit_something |= shoot_furn_ter( furniture.obj() );
-        } else if( terrain->shoot ) { // Shoot data is optional, most terrain will never trigger this
-            hit_something |= shoot_furn_ter( terrain.obj() );
-            // fall back to just bashing when shoot data is not defined
+        if( const map_data_common_t *obstacle = projectile_obstacle( *this, p ) ) {
+            hit_something |= shoot_furn_ter( *obstacle );
         } else if( impassable( p ) && !is_transparent( p ) ) {
             bash( p, dam, false );
             dam = 0;
+        } else {
+            material_resolved = false;
         }
     }
     dam = std::max( 0.0f, dam );

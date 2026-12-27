@@ -470,6 +470,24 @@ def journey_invariant_result(recipe, observation):
             'observation_boundary': 'fixture CAMPAIGN_JOURNEY final summary after finish_return'}
 
 
+def crossing_stream(path, run_id):
+    """Match the native probe's 64-event window. Fail closed on loss or a mixed launch."""
+    events = []
+    with path.open('rb') as stream:
+        while True:
+            row = stream.readline(65537)
+            if not row:
+                return events
+            if len(events) == 64 or len(row) > 65536:
+                raise ValueError('crossing event budget exceeded')
+            event = json.loads(row)
+            if (not isinstance(event, dict) or event.get('run_id') != run_id
+                    or type(event.get('sequence')) is not int
+                    or event['sequence'] != len(events) + 1):
+                raise ValueError('foreign or discontinuous crossing stream')
+            events.append(event)
+
+
 def crossing_observation(output, events):
     """Require actual successful Catch assertions and run-bound production events."""
     records = output if isinstance(output, NativeRecords) else NativeRecords(output)
@@ -498,17 +516,48 @@ def crossing_observation(output, events):
     position = records.search(movement, rb'for: (\(-?\d+,\s*-?\d+,\s*-?\d+\)) != (\(-?\d+,\s*-?\d+,\s*-?\d+\))')
     if not (staged and lease_info and work and position and int(staged.group(1)) == ids[0] == int(staged.group(2)) == int(lease_info.group(5))):
         raise ValueError('cannot bind the staged member and its boundary')
-    selected = [e for e in events if e.get('transition') in ('active_sortie_dispatch', 'scout_travel_prepare', 'scout_motor_service')]
-    dispatch = next((e for e in selected if e.get('transition') == 'active_sortie_dispatch' and e.get('actor_ids') == ids), None)
-    initial_prepares = [next((e for e in selected if e.get('transition') == 'scout_travel_prepare' and
-                              e.get('actor_ids') == [member] and e.get('game_minutes', -1) < int(lease_info.group(1))), None)
+    departure = records.search(reversal, rb'for: (\(-?\d+,\s*-?\d+,\s*-?\d+\)) == ')
+    if (ids[0] == ids[1] or not departure or departure[1] != position[2] or position[1] == position[2]
+            or int(work[1]) <= 0 or int(work[1]) != int(work[2])
+            or not staged_line[0] < reversal[0] < work_line[0] < movement[0]):
+        raise ValueError('inconsistent crossing custody, credit or displacement')
+    minute = int(lease_info[1])
+    dispatches = [e for e in events if e.get('transition') == 'active_sortie_dispatch'
+                  and e.get('outcome') == 'committed' and e.get('actor_ids') == ids]
+    if len(dispatches) != 1:
+        raise ValueError('missing or ambiguous committed crossing dispatch')
+    dispatch = dispatches[0]
+    keys = ('run_id', 'site_id', 'operation_id', 'generation', 'handoff_epoch')
+    if (not all(dispatch.get(k) for k in keys[:-1]) or dispatch.get('handoff_epoch') != int(lease_info[4])
+            or dispatch.get('simulation_owner') != lease_info[3].decode()
+            or dispatch.get('game_minutes', minute) >= minute):
+        raise ValueError('unbound crossing dispatch')
+    selected = [e for e in events if all(e.get(k) == dispatch[k] for k in keys)
+                and e.get('sequence', 0) > dispatch['sequence']]
+    initial_prepares = [next((e for e in selected if e.get('transition') == 'scout_travel_prepare'
+                              and e.get('outcome') == 'prepared' and e.get('actor_ids') == [member]
+                              and dispatch['game_minutes'] <= e.get('game_minutes', -1) < minute), None)
                         for member in ids]
-    peer = next((e for e in selected if e.get('transition') == 'scout_motor_service' and e.get('actor_ids') == [ids[1]] and
-                 e.get('outcome') == 'shared_travel_committed' and e.get('game_minutes', -1) >= int(lease_info.group(1))), None)
-    resumed = next((e for e in selected if e.get('transition') == 'scout_motor_service' and e.get('actor_ids') == [ids[0]] and
-                    e.get('outcome') == 'shared_travel_committed' and e.get('game_minutes', -1) >= int(lease_info.group(1))), None)
-    if not (dispatch and all(initial_prepares) and peer and resumed):
+    peer, resumed = (next((e for e in selected if e.get('transition') == 'scout_motor_service'
+                           and e.get('actor_ids') == [member] and e.get('game_minutes', -1) >= minute
+                           and e.get('outcome') == 'shared_travel_committed'), None)
+                     for member in reversed(ids))
+    if not (all(initial_prepares) and peer and resumed):
         raise ValueError('run-bound dispatch or actual member movement missing')
+
+    def travel(event):
+        step = re.search(r'\bbefore=(\(-?\d+,-?\d+,-?\d+\)) after=(\(-?\d+,-?\d+,-?\d+\)) moved=1\b',
+                         event.get('reason', ''))
+        if not step or step[1] == step[2]:
+            raise ValueError('missing physical crossing displacement')
+        return step.groups()
+
+    travel(peer)
+    if (travel(resumed) != (position[2].decode(), position[1].decode())
+            or lease_info[6] != departure[1]
+            or not max(e['sequence'] for e in initial_prepares) < peer['sequence'] < resumed['sequence']
+            or peer['game_minutes'] > resumed['game_minutes']):
+        raise ValueError('crossing event order or movement disagrees with native assertions')
     return {'member_ids': ids, 'staged_id': ids[0], 'stage_minute': int(lease_info.group(1)),
             'phase': lease_info.group(2).decode(), 'owner': lease_info.group(3).decode(), 'epoch': int(lease_info.group(4)),
             'admission_position': lease_info.group(6).decode(), 'admission_lease': 'matched admission',
@@ -1207,12 +1256,12 @@ def run(directory, limit=None, batch_lock=None):
                     atomic_json(path, state)
                     raise RuntimeError('native process terminated by signal; attempt remains incomplete')
                 verify_inputs(state, after=True)
-                crossing_events = []
-                if scenario == CROSSING and (userdir / 'transitions.jsonl').exists():
-                    with (userdir / 'transitions.jsonl').open() as stream:
-                        crossing_events = [json.loads(line) for line in stream]
                 result = None
                 try:
+                    crossing_events = []
+                    if scenario == CROSSING and (userdir / 'transitions.jsonl').exists():
+                        crossing_events = crossing_stream(userdir / 'transitions.jsonl',
+                                                          env['OPENCLAW_HARNESS_RUN_ID'])
                     if proc.returncode:
                         with mapped_observations(output, pending) as records:
                             result = observe(a['recipe'], records, proc.returncode, crossing_events,

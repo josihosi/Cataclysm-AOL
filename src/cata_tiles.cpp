@@ -1585,7 +1585,7 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
         if( do_draw_hit ) {
             void_hit();
             if( do_draw_hit ) {
-                draw_hit_frame();
+                draw_hit_frame( center, overlay_strings );
             }
         }
         if( do_draw_line ) {
@@ -4964,12 +4964,24 @@ void cata_tiles::init_draw_bullet( const tripoint_bub_ms &p, std::string name )
     bul_pos = p;
     bul_id = std::move( name );
 }
+
+static constexpr std::chrono::milliseconds hit_lifetime( 50 );
+
 void cata_tiles::init_draw_hit( const Creature &critter )
 {
+    do_draw_hit = true;
+    if( critter.is_npc() ) {
+        npc_hit_animation &impact = npc_hits[critter.pos_abs()];
+        if( impact.first_frame && std::chrono::steady_clock::now() - *impact.first_frame > hit_lifetime ) {
+            impact.count = 0;
+        }
+        impact.first_frame.reset();
+        ++impact.count;
+        return;
+    }
     hit_animation hit;
     hit.timestamp = std::chrono::steady_clock::now();
     hit.creature_ptr = g->shared_from( critter );
-    do_draw_hit = true;
     hit_animations.push_front( hit );
 }
 
@@ -5076,24 +5088,25 @@ void cata_tiles::void_bullet()
 }
 void cata_tiles::void_hit()
 {
-    const std::chrono::milliseconds max_age = std::chrono::milliseconds( 50 );
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-    while( !hit_animations.empty() && now - hit_animations.back().timestamp > max_age ) {
+    while( !hit_animations.empty() && now - hit_animations.back().timestamp > hit_lifetime ) {
         hit_animations.pop_back();
     }
 
-    if( hit_animations.empty() ) {
-        do_draw_hit = false;
-    }
+    erase_if( npc_hits, [&]( const auto & entry ) {
+        const auto &shown = entry.second.first_frame;
+        return shown && now - *shown > hit_lifetime;
+    } );
+    do_draw_hit = !hit_animations.empty() || !npc_hits.empty();
 }
 bool cata_tiles::expire_hit_animations()
 {
     if( !do_draw_hit ) {
         return false;
     }
-    const size_t before = hit_animations.size();
+    const size_t before = hit_animations.size() + npc_hits.size();
     void_hit();
-    return hit_animations.size() != before;
+    return hit_animations.size() + npc_hits.size() != before;
 }
 void cata_tiles::void_line()
 {
@@ -5309,9 +5322,47 @@ void cata_tiles::draw_bullet_frame()
     draw_from_id_string( bul_id, TILE_CATEGORY::BULLET, empty_string, bul_pos, 0, 0,
                          lit_level::LIT, false );
 }
-void cata_tiles::draw_hit_frame()
+
+// Use the same floor boundary as the map and creature layers. The victim
+// may already be gone, so this must not require a live creature.
+static bool impact_on_visible_level( const map &here, const tripoint_bub_ms &impact, int view_z )
+{
+    const int bottom = std::min( impact.z(), view_z );
+    tripoint_bub_ms layer( impact.xy(), std::max( impact.z(), view_z ) );
+    if( layer.z() - bottom > fov_3d_z_range ) {
+        return false;
+    }
+    for( ; layer.z() > bottom; --layer.z() ) {
+        if( here.dont_draw_lower_floor( layer ) ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void cata_tiles::draw_hit_frame( const tripoint_bub_ms &center,
+                                 std::multimap<point, formatted_text> &overlay_strings )
 {
     const std::string hit_overlay = "animation_hit";
+
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    for( auto &[impact, hit] : npc_hits ) {
+        if( !hit.first_frame ) {
+            hit.first_frame = now;
+        }
+        const map &here = get_map();
+        const tripoint_bub_ms p = here.get_bub( impact );
+        if( p.z() != center.z() && !impact_on_visible_level( here, p, center.z() ) ) {
+            continue;
+        }
+        draw_from_id_string( hit_overlay, p, 0, 0, lit_level::LIT, false );
+        // Identical sprites stacked at the same square look like just one hit.
+        if( hit.count > 1 ) {
+            overlay_strings.emplace( player_to_screen( p.xy() ) - op + point( tile_width / 2, 0 ),
+                                     formatted_text( "×" + std::to_string( hit.count ), catacurses::white,
+                                             text_alignment::center ) );
+        }
+    }
 
     for( const hit_animation &hit : hit_animations ) {
         const shared_ptr_fast<Creature> creature = hit.creature_ptr.lock();

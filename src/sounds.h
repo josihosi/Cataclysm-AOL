@@ -110,6 +110,10 @@ void sound( const tripoint_bub_ms &p, int vol, sound_t category, const translati
 void sound( const tripoint_bub_ms &p, int vol, sound_t category, const translation &description,
             bool ambient, const std::string &id, const std::string &variant,
             significant_sound_t significant_kind );
+// A blow that leaves the barrier standing can still have damaged it.
+// This emits the normal impact sound once and records that distinction.
+void bash_impact( const tripoint_bub_ms &p, int vol, const translation &description,
+                  const std::string &variant, bool damaged );
 /** Functions identical to sound(..., true). */
 void ambient_sound( const tripoint_bub_ms &p, int vol, sound_t category,
                     const std::string &description );

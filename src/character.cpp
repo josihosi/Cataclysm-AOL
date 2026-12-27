@@ -506,6 +506,7 @@ Character::Character() :
     int_max = 8;
     per_max = 8;
     set_dodges_left(1);
+    set_free_dodges_left( 0 );
     blocks_left = 1;
     str_bonus = 0;
     dex_bonus = 0;

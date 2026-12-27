@@ -27,6 +27,9 @@ class openclaw_harness_turn_trace;
 // Attempt one physical step out of the loaded map for an authenticated
 // hostile travel order. Call only after the NPC chooses its travel action.
 bool live_bandit_hostile_boundary_step( npc &member, map &main_map );
+// Only an ordinary follower's current order may use this local exit.
+bool has_follower_travel_order( const npc &who );
+bool follower_boundary_step( npc &who, map &here );
 
 // Publish only already-selected, pending diagnostic receipts at a safe
 // lifecycle boundary. It is inert without an active monitored run.
@@ -204,7 +207,7 @@ class live_bandit_body_interval
         std::int64_t suspended_body_turns( character_id id, int anchor ) const;
         void settle_body( character_id id, int anchor );
         // Actual loaded-owner release only, never an eligibility/read query.
-        void finish_loaded_interval();
+        void finish_loaded_interval( const npc &body );
     private:
         bandit_live_world::activation_clock *clock_ = nullptr;
         raid_sweep::home_rally_member *member_ = nullptr;

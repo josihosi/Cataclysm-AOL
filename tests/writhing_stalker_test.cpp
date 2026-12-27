@@ -7046,3 +7046,5 @@ TEST_CASE( "stalker_uses_night_sight_to_follow_and_yields_space_before_contact",
     clear_map_without_vision();
     clear_avatar();
 }
+
+#include "npc_lab_stalker.inc"

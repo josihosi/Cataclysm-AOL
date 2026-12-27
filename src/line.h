@@ -22,6 +22,25 @@ template <typename T> struct enum_traits;
 
 extern bool trigdist;
 
+// The first physical sight trial starts one unit from zero, on the
+// opposite side of the ideal error. Bresenham takes the minor step on
+// strictly positive error. Reflect around the ideal and complement that
+// strict tie to trace the same horizontal cells in reverse.
+struct clear_path_offsets {
+    explicit clear_path_offsets( const point &delta ) {
+        const int x = std::abs( delta.x );
+        const int y = std::abs( delta.y );
+        ideal = 2 * std::min( x, y ) - std::max( x, y );
+    }
+    int trial( int offset ) const {
+        return ideal < 0 ? -offset : offset;
+    }
+    int reverse_first() const {
+        return 2 * ideal + 1 - trial( -1 );
+    }
+    int ideal;
+};
+
 /**
  * Calculate base of an isosceles triangle
  * @param distance one of the equal lengths

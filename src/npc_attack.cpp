@@ -24,7 +24,11 @@
 #include "map.h"
 #include "mapdata.h"
 #include "messages.h"
+#include "monster.h"
 #include "npc.h"
+#include "npc_combat.h"
+#include "npc_fire_control.h"
+#include "npc_tactics.h"
 #include "pimpl.h"
 #include "point.h"
 #include "projectile.h"
@@ -37,6 +41,7 @@
 static const bionic_id bio_hydraulics( "bio_hydraulics" );
 
 static const json_character_flag json_flag_CANNOT_MOVE( "CANNOT_MOVE" );
+static const json_character_flag json_flag_GRAB( "GRAB" );
 static const json_character_flag json_flag_SUBTLE_SPELL( "SUBTLE_SPELL" );
 
 namespace npc_attack_constants
@@ -45,8 +50,7 @@ namespace npc_attack_constants
 static const float target_modifier = 1.5f;
 // if you kill the creature, multiply the potential by this number
 static const float kill_modifier = 1.5f;
-// the amount of penalty if the npc has to change what it's wielding
-// update this number and comment when that is no longer a flat -15 moves
+// Fixed action overhead. Inventory handling also affects time to the first blow.
 static const int base_time_penalty = 3;
 // we want this out of our hands, pronto.
 // give a large buff to the attack value so it prioritizes this
@@ -117,7 +121,7 @@ npc_attack_rating npc_attack_rating::operator-=( const int rhs )
     return *this;
 }
 
-void npc_attack_spell::use( npc &source, const tripoint_bub_ms &location ) const
+bool npc_attack_spell::use( npc &source, const tripoint_bub_ms &location ) const
 {
     spell &sp = source.magic->get_spell( attack_spell_id );
     if( source.has_weapon() && !source.get_wielded_item()->has_flag( flag_MAGIC_FOCUS ) &&
@@ -125,7 +129,7 @@ void npc_attack_spell::use( npc &source, const tripoint_bub_ms &location ) const
         source.unwield();
     }
     add_msg_debug( debugmode::debug_filter::DF_NPC, "%s is casting %s", source.disp_name(), sp.name() );
-    source.cast_spell( sp, false, location );
+    return source.cast_spell( sp, false, location );
 }
 
 npc_attack_rating npc_attack_spell::evaluate( const npc &source,
@@ -249,60 +253,100 @@ npc_attack_rating npc_attack_spell::evaluate_tripoint(
     return npc_attack_rating( static_cast<int>( std::round( total_potential ) ), location );
 }
 
-void npc_attack_melee::use( npc &source, const tripoint_bub_ms &location ) const
+// A failed path to an enemy conveys no knowledge of the avatar. Only
+// a mobile follower with a currently known leader may regroup here.
+static void regroup_or_hold( npc &source )
 {
-    if( !source.is_wielding( weapon ) ) {
-        if( !source.wield( weapon ) ) {
-            debugmsg( "ERROR: npc tried to equip a weapon it couldn't wield" );
-        }
-        return;
+    const Character &leader = get_player_character();
+    if( source.is_player_ally() && source.can_follow_player_now() &&
+        can_move_melee( source ) && !source.is_guarding() &&
+        source.sees( get_map(), leader ) &&
+        rl_dist( source.pos_bub(), leader.pos_bub() ) > source.desired_follow_radius() ) {
+        source.look_for_player( leader );
+    } else {
+        source.move_pause();
     }
+}
+
+// null_item_reference is not the character's weapon object. Empty
+// hands need neither a wield action nor a weapon-switch penalty.
+static bool melee_ready( const npc &source, const item &weapon )
+{
+    return weapon.is_null() ? !source.get_wielded_item() : source.is_wielding( weapon );
+}
+
+// Account for visible allies when rating a reach attack. At execution
+// keep the unconditional protection for anyone actually in the way.
+static bool blocked_thrust( const npc &source, const tripoint_bub_ms &to, bool visible_only )
+{
+    const creature_tracker &creatures = get_creature_tracker();
+    for( const auto &p : line_to( source.pos_bub(), to ) ) {
+        if( p == to ) {
+            break;
+        }
+        const Creature *body = creatures.creature_at( p );
+        if( body && source.attitude_to( *body ) == Creature::Attitude::FRIENDLY &&
+            ( !visible_only || source.sees( get_map(), *body ) ) ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool npc_attack_melee::use( npc &source, const tripoint_bub_ms &location ) const
+{
     Creature *critter = get_creature_tracker().creature_at( location );
-    if( !critter ) {
-        debugmsg( "ERROR: npc tried to attack null critter" );
-        return;
+    if( !critter || critter->is_dead_state() || !source.sees( get_map(), *critter ) ||
+        source.attitude_to( *critter ) != Creature::Attitude::HOSTILE ) {
+        source.move_pause();
+        return false;
+    }
+    if( !melee_ready( source, weapon ) ) {
+        const int before = source.get_moves();
+        if( !source.wield( weapon ) && source.get_moves() == before ) {
+            source.move_pause();
+        }
+        return false;
     }
     int target_distance = rl_dist( source.pos_bub(), location );
     if( !source.is_adjacent( critter, true ) ) {
         if( target_distance <= weapon.reach_range( source ).first ) {
             add_msg_debug( debugmode::debug_filter::DF_NPC, "%s is attempting a reach attack",
                            source.disp_name() );
-            // check for friendlies in the line of fire
-            std::vector<tripoint_bub_ms> path = line_to( source.pos_bub(), location );
-            path.pop_back(); // Last point is the target
-            bool can_attack = true;
-            for( const tripoint_bub_ms &path_point : path ) {
-                Creature *inter = get_creature_tracker().creature_at( path_point );
-                if( inter != nullptr && source.attitude_to( *inter ) == Creature::Attitude::FRIENDLY ) {
-                    add_msg_debug( debugmode::debug_filter::DF_NPC, "%s aborted a reach attack; ally in the way",
-                                   source.disp_name() );
-                    can_attack = false;
-                    break;
+            if( !blocked_thrust( source, location, false ) ) {
+                const int before = source.get_moves();
+                source.reach_attack( location );
+                return source.get_moves() < before;
+            } else {
+                add_msg_debug( debugmode::debug_filter::DF_NPC, "%s aborted a reach attack; ally in the way",
+                               source.disp_name() );
+                if( can_move_melee( source ) ) {
+                    source.avoid_friendly_fire();
+                } else {
+                    regroup_or_hold( source );
                 }
             }
-            if( can_attack ) {
-                source.reach_attack( location );
-            } else if( can_move_melee( source ) ) {
-                source.avoid_friendly_fire();
-            } else {
-                source.look_for_player( get_player_character() );
-            }
+        } else if( !can_move_melee( source ) ) {
+            // Out of reach and unable to pursue. Keep the existing route
+            // under its own motor instead of installing an unusable chase.
+            source.move_pause();
+        } else if( source.mem_combat.formation_distance == -1 &&
+                   source.current_target() == critter && npc_local_combat::eligible( source, *critter ) ) {
+            npc_local_combat::approach( source, *critter->as_character() );
         } else {
             source.update_path( location );
-            if( source.path.size() > 1 && !source.has_flag( json_flag_CANNOT_MOVE ) ) {
-                bool clear_path = can_move_melee( source );
-                if( clear_path && source.mem_combat.formation_distance == -1 ) {
-                    source.move_to_next();
+            if( source.path.size() > 1 ) {
+                if( source.mem_combat.formation_distance == -1 ) {
+                    npc_local_combat::melee_step( source, *critter );
                     add_msg_debug( debugmode::DF_NPC_MOVEAI,
                                    "<color_light_gray>%s has no nearby ranged allies.  Going for attack.</color>", source.name );
-                } else if( clear_path && source.mem_combat.formation_distance > target_distance ) {
-                    source.move_to_next();
+                } else if( source.mem_combat.formation_distance > target_distance ) {
+                    npc_local_combat::melee_step( source, *critter );
                     add_msg_debug( debugmode::DF_NPC_MOVEAI,
                                    "<color_light_gray>%s is at least %i away from ranged allies, enemy within %i.  Going for attack.</color>",
                                    source.name, source.mem_combat.formation_distance, target_distance );
-                } else if( clear_path &&
-                           source.mem_combat.formation_distance > source.closest_enemy_to_friendly_distance() ) {
-                    source.move_to_next();
+                } else if( source.mem_combat.formation_distance > source.closest_enemy_to_friendly_distance() ) {
+                    npc_local_combat::melee_step( source, *critter );
                     //add_msg_debug( debugmode::DF_NPC_MOVEAI,
                     //               "<color_light_gray>%s is at least %i away from allies, enemy within %i of ally.  Going for attack.</color>",
                     //               source.name, source.mem_combat.formation_distance, source.closest_enemy_to_friendly_distance() );
@@ -313,9 +357,9 @@ void npc_attack_melee::use( npc &source, const tripoint_bub_ms &location ) const
                     source.move_pause();
                 } else {
                     add_msg_debug( debugmode::DF_NPC_MOVEAI,
-                                   "<color_light_gray>%s can't path to melee target, and is not staying close to ranged allies.  Get close to player.</color>",
+                                   "<color_light_gray>%s cannot reach the target.  Checking formation.</color>",
                                    source.name );
-                    source.look_for_player( get_player_character() );
+                    regroup_or_hold( source );
                 }
             } else if( source.path.size() == 1 ) {
                 if( critter != nullptr ) {
@@ -324,12 +368,10 @@ void npc_attack_melee::use( npc &source, const tripoint_bub_ms &location ) const
                     }
                     add_msg_debug( debugmode::debug_filter::DF_NPC, "%s is attempting a melee attack",
                                    source.disp_name() );
-                    source.melee_attack( *critter, true );
+                    return source.melee_attack( *critter, true );
                 }
-            } else if( !source.has_flag( json_flag_CANNOT_MOVE ) ) {
-                source.look_for_player( get_player_character() );
             } else {
-                source.move_pause();
+                regroup_or_hold( source );
             }
         }
     } else if( source.mem_combat.formation_distance != -1 &&
@@ -337,13 +379,14 @@ void npc_attack_melee::use( npc &source, const tripoint_bub_ms &location ) const
                rng( NPC_PERSONALITY_MIN, NPC_PERSONALITY_MAX ) > source.personality.aggression ) {
         add_msg_debug( debugmode::DF_NPC_MOVEAI,
                        "<color_light_gray>%s decided to fall back to formation with allies.</color>", source.name );
-        source.look_for_player( get_player_character() );
+        regroup_or_hold( source );
     } else {
         // may wish to add a break here to see if target is out of formation with allies, and consider running back.
         add_msg_debug( debugmode::debug_filter::DF_NPC, "%s is attempting a melee attack",
                        source.disp_name() );
-        source.melee_attack( *critter, true );
+        return source.melee_attack( *critter, true );
     }
+    return false;
 }
 
 tripoint_range<tripoint_bub_ms> npc_attack_melee::targetable_points( const npc &source ) const
@@ -359,9 +402,39 @@ npc_attack_rating npc_attack_melee::evaluate( const npc &source,
         return effectiveness;
     }
     const int time_penalty = base_time_penalty( source );
+    // Free Fire permits a swing but not a pursuit. A close escort
+    // should not switch from a retreat to a fight on a passing step.
+    const bool escort = target && source.rules.engagement == combat_engagement::FREE_FIRE &&
+                        source.rules.has_flag( ally_rule::follow_close ) &&
+                        !source.rules.has_flag( ally_rule::forbid_engage ) && source.local_combat &&
+                        source.local_combat->leader_seen == calendar::turn &&
+                        source.local_combat->leader_at == get_player_character().pos_abs() &&
+                        melee_ready( source, weapon ) && npc_tactics::following_leader( source, false );
+    const bool beside = escort && source.is_adjacent( &get_player_character(), false );
+    const bool stopped = escort && source.local_combat->leader_step == point::zero;
+    const bool defend = escort && ( source.is_adjacent( target, true ) ||
+                                    ( beside && ( stopped || get_player_character().has_flag( json_flag_GRAB ) ) ) );
+    const int reach = escort ? weapon.reach_range( source ).first : 0;
+    const bool settled = stopped && !defend && source.path.empty();
+    // Moving away need not end the danger from a ranged opponent.
+    // If the intended swing cannot be made, a passing escort can
+    // defend on this square without pursuing or changing weapons.
+    const bool passing = beside && !defend && !stopped && reach == 1 && !weapon.active &&
+                         !weapon.is_gun() && source.path.empty() && source.mem_combat.panic == 0 &&
+                         !source.mem_combat.repositioning && !source.has_flag( json_flag_GRAB );
+    bool pressed = settled && !source.mem_combat.repositioning && source.has_flag( json_flag_GRAB );
+    npc_attack_rating adjacent;
     creature_tracker &creatures = get_creature_tracker();
     for( const tripoint_bub_ms &targetable_point : targetable_points( source ) ) {
         if( Creature *critter = creatures.creature_at( targetable_point ) ) {
+            if( defend || settled ) {
+                const int distance = rl_dist( source.pos_bub(), targetable_point );
+                if( ( defend && distance > reach ) ||
+                    ( distance > 1 && distance <= reach &&
+                      blocked_thrust( source, targetable_point, true ) ) ) {
+                    continue;
+                }
+            }
             if( source.attitude_to( *critter ) != Creature::Attitude::HOSTILE ) {
                 // no point in swinging a sword at a friendly!
                 continue;
@@ -371,6 +444,23 @@ npc_attack_rating npc_attack_melee::evaluate( const npc &source,
             if( effectiveness_at_point > effectiveness ) {
                 effectiveness = effectiveness_at_point;
             }
+            if( ( settled || passing ) && effectiveness_at_point > 0 ) {
+                pressed = pressed || ( settled && get_player_character().is_adjacent( critter, false ) );
+                if( effectiveness_at_point > adjacent && rl_dist( source.pos_bub(), targetable_point ) == 1 &&
+                    source.is_adjacent( critter, true ) && ( !passing || critter->is_ranged_attacker() ) ) {
+                    adjacent = effectiveness_at_point;
+                }
+            }
+        }
+    }
+    if( escort && effectiveness > 0 && rl_dist( source.pos_bub(), effectiveness.target() ) > reach ) {
+        // A visible fight at the leader can leave the second escort
+        // a real defense even when the primary threat is beyond reach.
+        if( ( pressed || passing ) && adjacent > 0 ) {
+            return adjacent;
+        }
+        if( beside ) {
+            return npc_attack_rating{};
         }
     }
     return effectiveness;
@@ -402,18 +492,18 @@ std::vector<npc_attack_rating> npc_attack_melee::all_evaluations( const npc &sou
 bool npc_attack_melee::can_use( const npc &source ) const
 {
     // can't attack with something you can't wield
-    return source.is_wielding( weapon ) || source.can_wield( weapon ).success();
+    return melee_ready( source, weapon ) || source.can_wield( weapon ).success();
 }
 
 int npc_attack_melee::base_time_penalty( const npc &source ) const
 {
-    return source.is_wielding( weapon ) ? 0 : npc_attack_constants::base_time_penalty;
+    return melee_ready( source, weapon ) ? 0 : npc_attack_constants::base_time_penalty;
 }
 
 npc_attack_rating npc_attack_melee::evaluate_critter( const npc &source,
         const Creature *target, Creature *critter ) const
 {
-    if( !critter ) {
+    if( !critter || critter->is_dead_state() || !source.sees( get_map(), *critter ) ) {
         return npc_attack_rating{};
     }
 
@@ -428,31 +518,71 @@ npc_attack_rating npc_attack_melee::evaluate_critter( const npc &source,
     // TODO: Give bashing weapons a better
     // rating against armored targets
     double damage{ weapon.base_damage_melee().total_damage() };
-    damage *= 100.0 / weapon.attack_time( source );
+    // Empty items have no base damage. Only consider an unarmed finish
+    // against the selected adjacent monster, never a chase or a switch.
+    if( weapon.is_null() && target == critter && critter->as_monster() &&
+        melee_ready( source, weapon ) && source.is_adjacent( critter, true ) &&
+        npc_local_combat::unassigned_combatant( source ) ) {
+        damage_instance blow;
+        source.roll_all_damage( false, blow, true, weapon, attack_vector_id::NULL_ID(),
+                                sub_bodypart_str_id::NULL_ID(), critter, bodypart_id( "torso" ) );
+        const resistances armor( *critter->as_monster() );
+        for( damage_unit &unit : blow.damage_units ) {
+            unit.amount -= std::min( unit.amount, armor.get_effective_resist( unit ) );
+        }
+        if( blow.total_damage() >= critter->get_hp() ) {
+            damage = blow.total_damage();
+        }
+    }
+    const int swing = weapon.attack_time( source );
+    damage *= 100.0 / swing;
     const int reach_range{ weapon.reach_range( source ).first };
     const int distance_to_me = clamp( rl_dist( source.pos_bub(), critter->pos_bub() ) - reach_range, 0,
                                       10 );
     // Multiplier of 0.5f to 1.5f based on distance
-    const float distance_multiplier = 1.5f - distance_to_me * 0.1f;
+    float distance_multiplier = 1.5f - distance_to_me * 0.1f;
+    // An out-of-reach switch cannot deliver the advertised sustained melee
+    // rate. Cap it by the first swing including the draw, without stacking
+    // distance and draw discounts. Keep immediate defense at full value.
+    if( distance_to_me > 0 && !weapon.is_null() && !melee_ready( source, weapon ) ) {
+        const int handling = source.item_handling_cost( weapon, true,
+                             INVENTORY_HANDLING_PENALTY / ( source.is_worn( weapon ) ? 2 : 1 ) );
+        distance_multiplier = std::min( distance_multiplier, 1.5f * swing / ( swing + handling ) );
+    }
     double potential = damage * distance_multiplier;
 
     if( damage >= critter->get_hp() ) {
         potential *= npc_attack_constants::kill_modifier;
     }
-    if( target && target->pos_bub() == critter->pos_bub() ) {
+    // A held blade can answer immediate contact while the main threat
+    // is still out of reach. Give that swing the same focus bonus as a
+    // chase. Keep the existing damage comparison and directed orders.
+    const bool immediate = target && target != critter && source.is_adjacent( critter, true ) &&
+                           rl_dist( source.pos_bub(), target->pos_bub() ) > reach_range &&
+                           source.is_wielding( weapon ) && npc_local_combat::can_position( source );
+    if( target == critter || immediate ) {
         potential *= npc_attack_constants::target_modifier;
     }
 
     return npc_attack_rating( static_cast<int>( std::round( potential ) ), critter->pos_bub() );
 }
 
-void npc_attack_gun::use( npc &source, const tripoint_bub_ms &location ) const
+bool npc_attack_gun::use( npc &source, const tripoint_bub_ms &location ) const
 {
+    const Creature *subject = get_creature_tracker().creature_at( location );
+    if( !subject || subject->is_dead_state() || !source.sees( get_map(), *subject ) ||
+        source.attitude_to( *subject ) != Creature::Attitude::HOSTILE ||
+        !gunmode || !source.rules.has_flag( ally_rule::use_guns ) ||
+        ( source.is_player_ally() && source.rules.has_flag( ally_rule::use_silent ) &&
+          !gunmode->is_silent() ) ) {
+        source.move_pause();
+        return false;
+    }
     if( !source.is_wielding( gun ) ) {
         if( !source.wield( gun ) ) {
             debugmsg( "ERROR: npc tried to equip a weapon it couldn't wield" );
         }
-        return;
+        return false;
     }
 
     if( !gun.ammo_sufficient( &source ) ) {
@@ -461,18 +591,43 @@ void npc_attack_gun::use( npc &source, const tripoint_bub_ms &location ) const
         source.do_reload( source.get_wielded_item() );
         add_msg_debug( debugmode::debug_filter::DF_NPC, "%s is reloading %s", source.disp_name(),
                        gun.display_name() );
-        return;
+        return false;
     }
 
-    if( has_obstruction( source.pos_bub(), location, false ) ||
+    const npc_fire::assessment lane = npc_fire::inspect( source, gun, source.pos_bub(), location );
+    if( lane.result == npc_fire::lane::clear && source.local_combat ) {
+        source.local_combat->blocked_shot.reset();
+    }
+    // Never upgrade a special mode or an unsupported trajectory using a
+    // single-ray preview. Retain the native check on those firing paths.
+    const bool native_only = lane.result == npc_fire::lane::special || gunmode.qty != 1 ||
+                             gunmode.target != &gun || source.posz() != location.z();
+    if( lane.result == npc_fire::lane::bystander ||
+        ( native_only ? has_obstruction( source.pos_bub(), location, false ) :
+          lane.result != npc_fire::lane::clear ) ||
         ( source.rules.has_flag( ally_rule::avoid_friendly_fire ) &&
           !source.wont_hit_friend( location, gun, false ) ) ) {
-        if( can_move( source ) ) {
-            source.avoid_friendly_fire();
-        } else {
-            source.move_pause();
+        if( !native_only && lane.result != npc_fire::lane::unsupported &&
+            lane.result != npc_fire::lane::clear && npc_fire::reposition( source, gun, location, lane ) ) {
+            return false;
         }
-        return;
+        // Dispersion alone can veto even the first opportunity to aim
+        // after moving. Spend the opportunity steadying the gun. Firing
+        // still needs a fresh target, lane and friend check on the next use.
+        if( !native_only && lane.result == npc_fire::lane::clear && source.is_player_ally() &&
+            source.recoil > 0 && rl_dist( source.pos_bub(), location ) > 1 ) {
+            const int before = source.get_moves();
+            source.aim( Target_attributes( source.pos_bub(), location ) );
+            if( source.get_moves() < before ) {
+                return false;
+            }
+        }
+        source.move_pause();
+        return false;
+    }
+
+    if( !native_only && npc_tactics::before_clear_shot( source, location ) ) {
+        return false;
     }
 
     const Target_attributes target( source.pos_bub(), location );
@@ -480,7 +635,8 @@ void npc_attack_gun::use( npc &source, const tripoint_bub_ms &location ) const
 
     // Only aim if we aren't in risk of being hit
     // TODO: Get distance to closest enemy
-    if( target.range > 1 && source.aim_per_move( gun, source.recoil, target, aim_cache ) > 0 &&
+    if( target.range > 1 &&
+        source.aim_per_move( gun, source.recoil, target, aim_cache ) > MIN_RECOIL_IMPROVEMENT &&
         source.confident_gun_mode_range( gunmode, source.recoil ) < target.range ) {
         add_msg_debug( debugmode::debug_filter::DF_NPC, "%s is aiming", source.disp_name() );
         source.aim( Target_attributes( source.pos_bub(), location ) );
@@ -489,11 +645,12 @@ void npc_attack_gun::use( npc &source, const tripoint_bub_ms &location ) const
             gun_mode mode = source.get_wielded_item()->gun_current_mode();
             source.pretend_fire( &source, mode.qty, *mode );
         } else {
-            source.fire_gun( location );
+            add_msg_debug( debugmode::debug_filter::DF_NPC, "%s fires %s", source.disp_name(),
+                           gun.display_name() );
+            return source.fire_gun( location ) > 0;
         }
-        add_msg_debug( debugmode::debug_filter::DF_NPC, "%s fires %s", source.disp_name(),
-                       gun.display_name() );
     }
+    return false;
 }
 
 bool npc_attack_gun::can_use( const npc &source ) const
@@ -507,7 +664,7 @@ int npc_attack_gun::base_time_penalty( const npc &source ) const
 {
     const item &weapon = *gunmode;
     int time_penalty = 0;
-    if( source.is_wielding( weapon ) ) {
+    if( !source.is_wielding( weapon ) ) {
         time_penalty += npc_attack_constants::base_time_penalty;
     }
     // we want the need to reload a gun cumulative with needing to wield the gun
@@ -573,7 +730,7 @@ npc_attack_rating npc_attack_gun::evaluate_tripoint(
     double potential = damage;
 
     const Creature *critter = get_creature_tracker().creature_at( location );
-    if( !critter ) {
+    if( !critter || critter->is_dead_state() || !source.sees( get_map(), *critter ) ) {
         // TODO: AOE ammo effects
         return npc_attack_rating( std::nullopt, location );
     }
@@ -588,7 +745,7 @@ npc_attack_rating npc_attack_gun::evaluate_tripoint(
     const int distance_to_me = rl_dist( location, source.pos_bub() );
 
     // Make attacks that involve moving to find clear LOS slightly less likely
-    if( has_obstruction( source.pos_bub(), location, avoids_friendly_fire ) ) {
+    if( has_obstruction( source.pos_bub(), location, false ) ) {
         potential *= 0.9f;
     } else if( avoids_friendly_fire &&
                !source.wont_hit_friend( location, gun, false ) ) {
@@ -607,15 +764,16 @@ npc_attack_rating npc_attack_gun::evaluate_tripoint(
     return npc_attack_rating( static_cast<int>( std::round( potential ) ), location );
 }
 
-void npc_attack_activate_item::use( npc &source, const tripoint_bub_ms &/*location*/ ) const
+bool npc_attack_activate_item::use( npc &source, const tripoint_bub_ms &/*location*/ ) const
 {
     if( !source.wield( activatable_item ) ) {
         debugmsg( "%s can't wield %s it tried to activate", source.disp_name(),
                   activatable_item.display_name() );
-        return;
+        return false;
     }
     // npc::wield may invalidate activatable_item's reference
     source.activate_item( *source.get_wielded_item() );
+    return false;
 }
 
 bool npc_attack_activate_item::can_use( const npc &source ) const
@@ -653,13 +811,33 @@ std::vector<npc_attack_rating> npc_attack_activate_item::all_evaluations( const 
     return effectiveness;
 }
 
-void npc_attack_throw::use( npc &source, const tripoint_bub_ms &location ) const
+bool npc_attack_throw::would_drop_best_weapon( npc &source, const item *best_weapon )
+{
+    // npc::wield stows the old weapon before removing the projectile from its pocket.
+    // Match npc::stow_item's alternatives to dropping it on the ground.
+    const item_location held = source.get_wielded_item();
+    return held && held.get_item() == best_weapon && !held->is_broken() &&
+           !source.is_using_bionic_weapon() && !source.can_stash( *held ) &&
+           !( held->is_armor() && source.can_wear( *held ).success() );
+}
+
+bool npc_attack_throw::targets_creature() const
+{
+    return !thrown_item.has_flag( flag_NPC_THROW_NOW );
+}
+
+bool npc_attack_throw::use( npc &source, const tripoint_bub_ms &location ) const
 {
     if( !source.is_wielding( thrown_item ) ) {
+        if( targets_creature() && source.has_wield_conflicts( thrown_item ) &&
+            would_drop_best_weapon( source, best_weapon ) ) {
+            source.move_pause();
+            return false;
+        }
         if( !source.wield( thrown_item ) ) {
             debugmsg( "ERROR: npc tried to equip a weapon it couldn't wield" );
         }
-        return;
+        return false;
     }
 
     if( has_obstruction( source.pos_bub(), location, false ) ||
@@ -670,7 +848,7 @@ void npc_attack_throw::use( npc &source, const tripoint_bub_ms &location ) const
         } else {
             source.move_pause();
         }
-        return;
+        return false;
     }
 
     item_location weapon = source.get_wielded_item();
@@ -684,6 +862,7 @@ void npc_attack_throw::use( npc &source, const tripoint_bub_ms &location ) const
         source.remove_weapon();
     }
     source.throw_item( location, thrown );
+    return true;
 }
 
 bool npc_attack_throw::can_use( const npc &source ) const
@@ -756,6 +935,32 @@ npc_attack_rating npc_attack_throw::evaluate(
         // please don't throw your pants...
         return effectiveness;
     }
+    creature_tracker &creatures = get_creature_tracker();
+    if( !targets_creature() ) {
+        // There is no intended victim. A blocked corner of the range
+        // rectangle must not displace a legal release or trigger movement.
+        const map &here = get_map();
+        const int range = source.throw_range( thrown_item );
+        int best = 0;
+        for( const tripoint_bub_ms &p : targetable_points( source ) ) {
+            const int dist = rl_dist( source.pos_bub(), p );
+            if( dist <= best || dist > range || !here.inbounds( p ) || !source.sees( here, p ) ||
+                here.impassable( p ) || has_obstruction( source.pos_bub(), p, false ) ||
+                !source.wont_hit_friend( p, thrown_item, true ) ) {
+                continue;
+            }
+            const Creature *occupant = creatures.creature_at( p );
+            if( occupant && source.sees( here, *occupant ) ) {
+                continue;
+            }
+            effectiveness = npc_attack_rating( npc_attack_constants::base_throw_now + dist, p );
+            best = dist;
+            if( best == range ) {
+                break;
+            }
+        }
+        return effectiveness;
+    }
     const temp_crafting_inventory &available_weapons = source.crafting_inventory( tripoint_bub_ms::zero,
             -1 );
     if( &thrown_item == best_weapon &&
@@ -765,25 +970,7 @@ npc_attack_rating npc_attack_throw::evaluate(
         return effectiveness;
     }
     const int penalty = base_penalty( source );
-    const bool throw_now = thrown_item.has_flag( flag_NPC_THROW_NOW );
-    // TODO: Should this be a field to cache the result?
-    const bool avoids_friendly_fire = source.rules.has_flag( ally_rule::avoid_friendly_fire );
-    creature_tracker &creatures = get_creature_tracker();
     for( const tripoint_bub_ms &potential : targetable_points( source ) ) {
-
-        // hot potato! HOT POTATO!
-        // Calculated for all targetable points, not just those with targets
-        if( throw_now ) {
-            // TODO: Take into account distance to allies too
-            const int distance_to_me = rl_dist( potential, source.pos_bub() );
-            int result = npc_attack_constants::base_throw_now + distance_to_me;
-            if( !has_obstruction( source.pos_bub(), potential, avoids_friendly_fire ) ) {
-                // More likely to pick a target tile that isn't obstructed
-                result += 100;
-            }
-            return npc_attack_rating( result, potential );
-        }
-
         if( Creature *critter = creatures.creature_at( potential ) ) {
             if( source.attitude_to( *critter ) != Creature::Attitude::HOSTILE ) {
                 // no point in friendly fire!

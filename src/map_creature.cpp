@@ -289,20 +289,15 @@ bool map::valid_move( const tripoint_bub_ms &from, const tripoint_bub_ms &to,
 // This method tries a bunch of initial offsets for the line to try and find a clear one.
 // Basically it does, "Find a line from any point in the source that ends up in the target square".
 std::vector<tripoint_bub_ms> map::find_clear_path( const tripoint_bub_ms &source,
-        const tripoint_bub_ms &destination, bool empty_on_fail ) const
+        const tripoint_bub_ms &destination, bool empty_on_fail, int max_slope_trials ) const
 {
-    // TODO: Push this junk down into the Bresenham method, it's already doing it.
-    const point d( destination.xy().raw() - source.xy().raw() );
-    const point a( std::abs( d.x ) * 2, std::abs( d.y ) * 2 );
-    const int dominant = std::max( a.x, a.y );
-    const int minor = std::min( a.x, a.y );
-    // This seems to be the method for finding the ideal start value for the error value.
-    const int ideal_start_offset = minor - dominant / 2;
-    const int start_sign = ( ideal_start_offset > 0 ) - ( ideal_start_offset < 0 );
-    // Not totally sure of the derivation.
-    const int max_start_offset = std::abs( ideal_start_offset ) * 2 + 1;
+    const clear_path_offsets offsets( destination.xy().raw() - source.xy().raw() );
+    const int max_start_offset = std::abs( offsets.ideal ) * 2 + 1;
     for( int horizontal_offset = -1; horizontal_offset <= max_start_offset; ++horizontal_offset ) {
-        int candidate_offset = horizontal_offset * ( start_sign == 0 ? 1 : start_sign );
+        if( max_slope_trials >= 0 && horizontal_offset + 1 >= max_slope_trials ) {
+            return {};
+        }
+        int candidate_offset = offsets.trial( horizontal_offset );
         if( sees( source, destination, rl_dist( source, destination ),
                   candidate_offset, /*with_fields=*/true, /*allow_cached=*/false, los_trace::physical ) ) {
             return line_to( source, destination, candidate_offset, 0 );
@@ -313,7 +308,7 @@ std::vector<tripoint_bub_ms> map::find_clear_path( const tripoint_bub_ms &source
     if( empty_on_fail ) {
         return std::vector<tripoint_bub_ms>();
     } else {
-        return line_to( source, destination, ideal_start_offset, 0 );
+        return line_to( source, destination, offsets.ideal, 0 );
     }
 }
 

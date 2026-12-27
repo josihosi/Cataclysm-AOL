@@ -99,6 +99,7 @@
 #include "mtype.h"
 #include "mutation.h"
 #include "npc.h"
+#include "npc_combat.h"
 #include "npc_sleep.h"
 #include "options.h"
 #include "overmapbuffer.h"
@@ -151,6 +152,7 @@ static const addiction_id addiction_sleeping_pill( "sleeping pill" );
 
 static const dimension_id dimension_world_default( "default" );
 
+static const efftype_id effect_npc_run_away( "npc_run_away" );
 static const efftype_id effect_riding( "riding" );
 
 static const itype_id fuel_type_battery( "battery" );
@@ -792,7 +794,13 @@ void Character::load( const JsonObject &data )
 
     //energy
     data.read( "stim", stim );
-    data.read( "stamina", stamina );
+    if( is_npc() ) {
+        // Older actors without a stored value start rested. Zero is real.
+        const int cap = get_stamina_max();
+        stamina = std::clamp( data.get_int( "stamina", cap ), 0, cap );
+    } else {
+        data.read( "stamina", stamina );
+    }
 
     //legacy value, maintained until kill_xp dependency removed from in-repo mods
     data.read( "kill_xp", kill_xp );
@@ -2135,6 +2143,16 @@ void npc::load( const JsonObject &data )
     // cancels any in-memory approach; an already committed gift is ordinary cargo.
     Character::load( data );
     cancel_llm_give( "give.interrupted_reload" );
+    // A timer alone (including an old save) doesn't establish why the NPC ran.
+    if( has_effect( effect_npc_run_away ) && data.has_object( "flight_assessment" ) ) {
+        const JsonObject episode = data.get_object( "flight_assessment" );
+        episode.read( "repositioning", mem_combat.repositioning );
+        episode.read( "initial_threat", mem_combat.assessment_before_repos );
+        episode.read( "failures", mem_combat.failing_to_reposition );
+        episode.read( "panic", mem_combat.panic );
+    }
+    last_local_turn = calendar::before_time_starts;
+    data.read( "last_local_turn", last_local_turn );
 
     data.read( "last_player_seen_pos", last_player_seen_pos );
     data.read( "guard_pos", guard_pos );
@@ -2383,6 +2401,29 @@ void npc::load( const JsonObject &data )
             }
         }
     }
+
+    // Old saves have no observation. Rebuild neither a live target nor a
+    // path. The motor checks current authority, local map and clock again.
+    local_combat.reset();
+    if( data.has_object( "combat_sighting" ) ) {
+        const JsonObject record = data.get_object( "combat_sighting" );
+        record.allow_omitted_members();
+        character_id observer;
+        npc_local_combat::observation last{};
+        if( attitude == NPCATT_KILL && mission == NPC_MISSION_NULL &&
+            record.read( "observer", observer ) && observer == getID() && observer.is_valid() &&
+            record.read( "subject", last.id ) && last.id.is_valid() && last.id != observer &&
+            record.read( "where", last.where ) && !last.where.is_invalid() &&
+            record.read( "when", last.when ) && last.when <= calendar::turn &&
+            last.when >= calendar::turn - 4_turns &&
+            record.read( "range", last.range ) && last.range > 0 && last.range <= 12 &&
+            record.read( "checks", last.checks ) && last.checks >= 0 && last.checks < 2 &&
+            record.read( "checked", last.checked ) &&
+            ( last.checks == 0 || ( last.checked >= last.when && last.checked <= calendar::turn ) ) ) {
+            local_combat = std::make_unique<npc_local_combat>();
+            local_combat->seen = last;
+        }
+    }
 }
 
 /*
@@ -2457,6 +2498,26 @@ void npc::store( JsonOut &json ) const
 {
     Character::store( json );
 
+    // The failed-reposition check compares against the start of this episode.
+    // Keep that evidence with the active effect, never cached targets or paths.
+    if( mem_combat.assessment_before_repos > 0 && has_effect( effect_npc_run_away ) ) {
+        json.member( "flight_assessment" );
+        json.start_object();
+        json.member( "repositioning", mem_combat.repositioning );
+        json.member( "initial_threat", mem_combat.assessment_before_repos );
+        json.member( "failures", mem_combat.failing_to_reposition );
+        json.member( "panic", mem_combat.panic );
+        json.end_object();
+    }
+
+    // Reserve this second for the active roster. Saving again at the restored
+    // prompt must not enroll bodies that already caught up on admission.
+    const bool pending_local = g && g->npc_turn != npc_turn_phase::complete &&
+                               ( g->npc_turn == npc_turn_phase::pending || was_local_at( calendar::turn ) ) &&
+                               is_active();
+    if( pending_local || last_local_turn > last_updated ) {
+        json.member( "last_local_turn", pending_local ? calendar::turn : last_local_turn );
+    }
     if( pending_home_death ) {
         json.member( "pending_home_death", *pending_home_death );
     }
@@ -2472,6 +2533,21 @@ void npc::store( JsonOut &json ) const
     json.member( "personality", personality );
 
     json.member( "last_player_seen_pos", last_player_seen_pos );
+    if( local_combat && local_combat->seen && local_combat->seen->checks < 2 &&
+        local_combat->seen->watch <= calendar::turn &&
+        local_combat->seen->when >= calendar::turn - 4_turns ) {
+        const npc_local_combat::observation &last = *local_combat->seen;
+        json.member( "combat_sighting" );
+        json.start_object();
+        json.member( "observer", getID() );
+        json.member( "subject", last.id );
+        json.member( "where", last.where );
+        json.member( "when", last.when );
+        json.member( "range", last.range );
+        json.member( "checks", last.checks );
+        json.member( "checked", last.checked );
+        json.end_object();
+    }
 
     json.member( "goalx", goal.x() );
     json.member( "goaly", goal.y() );

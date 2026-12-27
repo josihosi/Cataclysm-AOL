@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """A crossing needs both native assertions and run-bound member events."""
+import json
+from pathlib import Path
+import tempfile
 import unittest
 import overmap_ai_seed_campaign as campaign
 
@@ -24,6 +27,14 @@ EVENTS = [
 ]
 
 
+for index, event in enumerate(EVENTS):
+    event.update(run_id='seed-crossing-0', sequence=index + 1, generation=1, handoff_epoch=0,
+                 simulation_owner='abstract', site_id='camp', operation_id='outing')
+    event.setdefault('outcome', 'committed' if not index else 'prepared')
+EVENTS[-2]['reason'] = 'before=(2960,3451,0) after=(2993,3432,0) moved=1'
+EVENTS[-1]['reason'] = 'before=(3000,3440,0) after=(2998,3444,0) moved=1'
+
+
 class CrossingObservation(unittest.TestCase):
     def test_requires_both_original_members_and_real_resume(self):
         result = campaign.crossing_observation(OUTPUT, EVENTS)
@@ -34,6 +45,30 @@ class CrossingObservation(unittest.TestCase):
             campaign.crossing_observation(OUTPUT, EVENTS[:-1])
         with self.assertRaisesRegex(ValueError, 'staged member'):
             campaign.crossing_observation(OUTPUT.replace('for: 2 == 2', 'for: 3 == 3'), EVENTS)
+
+    def test_receipts_cannot_be_borrowed_or_invent_credit(self):
+        for changed in (dict(generation=2), dict(handoff_epoch=1), dict(site_id='another'),
+                        dict(operation_id='other'), dict(run_id='old'), dict(outcome='held'),
+                        dict(reason=EVENTS[-2]['reason']), dict(reason='moved=0')):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                campaign.crossing_observation(OUTPUT, EVENTS[:-1] + [dict(EVENTS[-1], **changed)])
+        for bad in (OUTPUT.replace('600 (0x258)', '0'), OUTPUT.replace('2998,3444', '3000,3440')):
+            with self.assertRaises(ValueError):
+                campaign.crossing_observation(bad, EVENTS)
+
+    def test_stream_is_bounded_and_bound_to_one_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'transitions.jsonl'
+
+            def read(rows):
+                path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                return campaign.crossing_stream(path, 'seed-crossing-0')
+            self.assertEqual(read(EVENTS), EVENTS)
+            for bad in (EVENTS[1:], [dict(EVENTS[0], run_id='other')],
+                        [dict(EVENTS[0], extra='x' * 65536)],
+                        [dict(EVENTS[0], sequence=i + 1) for i in range(65)]):
+                with self.assertRaises(ValueError):
+                    read(bad)
 
 
 if __name__ == '__main__':

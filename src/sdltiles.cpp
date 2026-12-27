@@ -2643,7 +2643,7 @@ bool renderer_recovery_test_support::setup_software_renderer()
 
 void renderer_recovery_test_support::setup_software_ui()
 {
-    cata_assert( renderer && window && !imclient && !font && !gui_font );
+    cata_assert( renderer && window && !imclient && !font && !gui_font && !map_font );
     test_fixture_ui = true;
     test_fixture_termx = TERMX;
     test_fixture_termy = TERMY;
@@ -2669,6 +2669,8 @@ void renderer_recovery_test_support::setup_software_ui()
     font = std::make_unique<FontFallbackList>( renderer, pixel_format, fontwidth, fontheight,
             windowsPalette, typeface, 16, true );
     gui_font = std::make_unique<FontFallbackList>( renderer, pixel_format, fontwidth, fontheight,
+               windowsPalette, typeface, 16, true );
+    map_font = std::make_unique<FontFallbackList>( renderer, pixel_format, fontwidth, fontheight,
                windowsPalette, typeface, 16, true );
     catacurses::stdscr = catacurses::newwin( TERMINAL_HEIGHT, TERMINAL_WIDTH, point::zero );
     imclient = std::make_unique<cataimgui::client>( renderer, window, geometry );
@@ -2704,6 +2706,7 @@ void renderer_recovery_test_support::teardown_software_renderer()
         imclient.reset();
         font.reset();
         gui_font.reset();
+        map_font.reset();
         catacurses::stdscr = test_fixture_stdscr;
         test_fixture_stdscr = catacurses::window();
         windowsPalette = test_fixture_palette;

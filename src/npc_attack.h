@@ -46,7 +46,9 @@ class npc_attack
          *  target - the desired target of the npc. valued at 100%
          */
         virtual npc_attack_rating evaluate( const npc &source, const Creature *target ) const = 0;
-        virtual void use( npc &source, const tripoint_bub_ms &location ) const = 0;
+        // True only when the chosen attack was attempted. Equipping, moving,
+        // reloading, aiming and refusing are all distinct from spending a shot.
+        virtual bool use( npc &source, const tripoint_bub_ms &location ) const = 0;
         /**
          *  For debug information. returns all evaluated effectivenesses.
          *  This is abstracted out in evaluate() as it's faster to not use a container
@@ -54,6 +56,9 @@ class npc_attack
         virtual std::vector<npc_attack_rating> all_evaluations( const npc &source,
                 const Creature *target ) const = 0;
 
+        virtual bool targets_creature() const {
+            return false;
+        }
         virtual ~npc_attack() = default;
 };
 
@@ -69,7 +74,7 @@ class npc_attack_spell : public npc_attack
         npc_attack_rating evaluate( const npc &source, const Creature *target ) const override;
         std::vector<npc_attack_rating> all_evaluations( const npc &source,
                 const Creature *target ) const override;
-        void use( npc &source, const tripoint_bub_ms &location ) const override;
+        bool use( npc &source, const tripoint_bub_ms &location ) const override;
     private:
         bool can_use( const npc &source ) const;
         int base_time_penalty( const npc &source ) const;
@@ -85,7 +90,10 @@ class npc_attack_melee : public npc_attack
         npc_attack_rating evaluate( const npc &source, const Creature *target ) const override;
         std::vector<npc_attack_rating> all_evaluations( const npc &source,
                 const Creature *target ) const override;
-        void use( npc &source, const tripoint_bub_ms &location ) const override;
+        bool targets_creature() const override {
+            return true;
+        }
+        bool use( npc &source, const tripoint_bub_ms &location ) const override;
     private:
         tripoint_range<tripoint_bub_ms> targetable_points( const npc &source ) const;
         bool can_use( const npc &source ) const;
@@ -103,7 +111,10 @@ class npc_attack_gun : public npc_attack
         npc_attack_rating evaluate( const npc &source, const Creature *target ) const override;
         std::vector<npc_attack_rating> all_evaluations( const npc &source,
                 const Creature *target ) const override;
-        void use( npc &source, const tripoint_bub_ms &location ) const override;
+        bool targets_creature() const override {
+            return true;
+        }
+        bool use( npc &source, const tripoint_bub_ms &location ) const override;
     private:
         tripoint_range<tripoint_bub_ms> targetable_points( const npc &source ) const;
         bool can_use( const npc &source ) const;
@@ -122,10 +133,12 @@ class npc_attack_throw : public npc_attack
         npc_attack_throw( item &thrown_item, const item *best_weapon, float source_speed_rating ) :
             thrown_item( thrown_item ), best_weapon( best_weapon ),
             source_speed_rating( source_speed_rating ) {}
+        static bool would_drop_best_weapon( npc &source, const item *best_weapon );
+        bool targets_creature() const override;
         npc_attack_rating evaluate( const npc &source, const Creature *target ) const override;
         std::vector<npc_attack_rating> all_evaluations( const npc &source,
                 const Creature *target ) const override;
-        void use( npc &source, const tripoint_bub_ms &location ) const override;
+        bool use( npc &source, const tripoint_bub_ms &location ) const override;
     private:
         tripoint_range<tripoint_bub_ms> targetable_points( const npc &source ) const;
         bool can_use( const npc &source ) const;
@@ -143,7 +156,7 @@ class npc_attack_activate_item : public npc_attack
         npc_attack_rating evaluate( const npc &source, const Creature *target ) const override;
         std::vector<npc_attack_rating> all_evaluations( const npc &source,
                 const Creature *target ) const override;
-        void use( npc &source, const tripoint_bub_ms &location ) const override;
+        bool use( npc &source, const tripoint_bub_ms &location ) const override;
     private:
         bool can_use( const npc &source ) const;
 };

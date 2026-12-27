@@ -76,8 +76,15 @@ class BubbleCampaign(unittest.TestCase):
                     mock.patch.object(Path, 'resolve', autospec=True, side_effect=lambda p, **_: p.absolute()), \
                     mock.patch.object(campaign, 'atomic_json') as write:
                 scenario, tag = f'bubble-{name}-v1', f'bubble_{name}'
-                self.assertRegex((campaign.ROOT / 'tests' / f'{tag}.inc').read_text(),
-                                 rf'"\[\.\](?:\[\w+\])*\[{tag}\]"')
+                definition = (campaign.ROOT / 'tests' / f'{tag}.inc').read_text()
+                if name == 'edge':
+                    # The .inc supplies the shared journey. Its caller registers
+                    # the hidden case and also uses the journey for calibration.
+                    self.assertIn('void run_bubble_edge(', definition)
+                    definition = (campaign.ROOT / 'tests' / source).read_text()
+                    self.assertIn('#include "bubble_edge.inc"', definition)
+                    self.assertIn('run_bubble_edge( setting ? std::stoi( setting ) : 0, {} )', definition)
+                self.assertRegex(definition, rf'"\[\.\](?:\[\w+\])*\[{tag}\]"')
                 self.assertEqual(campaign.fixture_source(scenario), f'tests/{source}')
                 include = f'tests/{tag}.inc'
                 inputs = {include: f'{tag}.inc'}

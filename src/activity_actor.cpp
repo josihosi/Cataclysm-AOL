@@ -102,6 +102,7 @@
 #include "monster.h"
 #include "mtype.h"
 #include "npc.h"
+#include "npc_tactics.h"
 #include "npc_opinion.h"
 #include "npctalk.h"
 #include "omdata.h"
@@ -121,6 +122,7 @@
 #include "recipe.h"
 #include "requirements.h"
 #include "ret_val.h"
+#include "pulp.h"
 #include "rng.h"
 #include "safe_reference.h"
 #include "shearing.h"
@@ -6177,6 +6179,9 @@ void close_tile_activity_actor::start( player_activity &act, Character &who )
 
     const bool inside = !here.is_outside( who.pos_bub() );
     const tripoint_bub_ms closep = tile_location;
+    // The avatar can shift the reality bubble while an NPC pays for this close.
+    // Keep the accepted square in the activity's serialized world coordinates.
+    act.coords = { here.get_abs( closep ) };
 
     if( doors::check_mon_blocking_door( who, here.get_abs( closep ) ) ) {
         act.set_to_null();
@@ -6256,8 +6261,20 @@ void close_tile_activity_actor::start( player_activity &act, Character &who )
 
 void close_tile_activity_actor::finish( player_activity &act, Character &who )
 {
+    // A follower's automatic close can outlive the order that allowed it.
+    if( const npc *ally = who.as_npc(); ally && ally->is_player_ally() &&
+        !ally->rules.has_flag( ally_rule::close_doors ) ) {
+        act.set_to_null();
+        return;
+    }
     map &here = get_map();
-    const tripoint_bub_ms closep = tile_location;
+    // Older activities only have the original bubble coordinate.
+    const tripoint_bub_ms closep = act.coords.empty() ? tile_location : here.get_bub( act.coords.front() );
+    if( !here.inbounds( closep ) || who.posz() != closep.z() ||
+        rl_dist( who.pos_bub(), closep ) > 1 ) {
+        act.set_to_null();
+        return;
+    }
     const bool inside = !here.is_outside( who.pos_bub() );
     map_stack items_in_way = here.i_at( closep );
 
@@ -6277,7 +6294,8 @@ void close_tile_activity_actor::finish( player_activity &act, Character &who )
         vehicle *const veh = &vp->vehicle();
         closed_vehicle_part = veh->next_part_to_close( vp->part_index(),
                               veh_pointer_or_null( here.veh_at( who.pos_bub() ) ) != veh );
-        if( closed_vehicle_part < 0 ) {
+        // A passenger or another creature may have entered while we paid for the close.
+        if( closed_vehicle_part < 0 || !veh->can_close( closed_vehicle_part, who ) ) {
             act.set_to_null();
             return;
         }
@@ -6286,7 +6304,16 @@ void close_tile_activity_actor::finish( player_activity &act, Character &who )
         // close vehicle part
         veh->close( here, closed_vehicle_part );
     } else if( close_success == close_tile_result::CLOSE_DOOR ) {
-
+        if( const npc *ally = who.as_npc(); ally && npc_tactics::leave_open( *ally, closep ) ) {
+            act.set_to_null();
+            return;
+        }
+        // Another actor may have entered after start(), while the closer
+        // was paying for the interaction. Never seal an occupied tile.
+        if( doors::check_mon_blocking_door( who, here.get_abs( closep ) ) ) {
+            act.set_to_null();
+            return;
+        }
         const std::string door_name = here.obstacle_name( closep );
         who.add_msg_if_player( _( "You close the %s." ), door_name );
         here.close_door( closep, inside, false );
@@ -13716,6 +13743,18 @@ std::unique_ptr<activity_actor> wash_activity_actor::deserialize( JsonValue &jsi
     return actor.clone();
 }
 
+static constexpr int pulp_confirmation_seconds = 600;
+
+bool can_auto_pulp( const Character &who, const item &corpse )
+{
+    const mtype *type = corpse.can_revive() ? corpse.get_mtype() : nullptr;
+    if( !type || !g->can_pulp_acid_corpse( who, *type ) ) {
+        return false;
+    }
+    const pulp_data pd = g->calculate_pulpability( who, *type );
+    return g->can_pulp_corpse( pd ) && pd.time_to_pulp <= pulp_confirmation_seconds;
+}
+
 void pulp_activity_actor::start( player_activity &act, Character &you )
 {
     // indefinitely long so activity won't end until we pulp all the corpses
@@ -13804,7 +13843,7 @@ bool pulp_activity_actor::can_pulp( item &corpse, Character &you )
                    to_string_writable( time_duration::from_seconds( pd.time_to_pulp ) ) );
 
     // 10 minutes
-    if( pd.time_to_pulp > 600 && !too_long_to_pulp ) {
+    if( pd.time_to_pulp > pulp_confirmation_seconds && !too_long_to_pulp ) {
         if( you.query_yn(
                 _( "Pulping one or more corpses in this pile would take too much time.  Continue?" ) ) ) {
             too_long_to_pulp = true;

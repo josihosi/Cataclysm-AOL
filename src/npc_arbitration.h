@@ -3,6 +3,7 @@
 #define CATA_SRC_NPC_ARBITRATION_H
 
 #include <limits>
+#include <optional>
 #include <string>
 
 #include "calendar.h"
@@ -10,6 +11,29 @@
 #include "point.h"
 
 class Character;
+class npc;
+
+// A route requests one funded action. It never grants moves or replaces the
+// actor's mission. Only direct routes need an appraisal before dispatch.
+enum class npc_motor { local, isolated, assembly, ingress, homeward };
+enum class npc_interrupt { none, flight, alarm, contact, field, fire, explosive, panic, lost_binding };
+
+struct npc_motor_plan {
+    explicit npc_motor_plan( npc &actor, npc_motor request );
+    npc_motor_plan( const npc_motor_plan & ) = delete;
+    npc_motor_plan &operator=( const npc_motor_plan & ) = delete;
+
+    const npc_motor requested;
+    npc_interrupt interruption = npc_interrupt::none;
+    bool alarm = false;
+    bool direct() const {
+        return requested != npc_motor::local && requested != npc_motor::isolated;
+    }
+    // Use this opportunity's assessment exactly once, including on fallback.
+    void run_native( const std::optional<tripoint_abs_ms> &departure = std::nullopt ) const;
+    private:
+        npc &who;
+};
 
 // what keeps the NPC from answering an obligation once at the option's spot
 enum class npc_option_hold : int {

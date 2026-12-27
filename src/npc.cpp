@@ -1,4 +1,6 @@
 #include "npc.h"
+#include "npc_combat.h"
+#include "npc_tactics.h"
 
 #include <algorithm>
 #include <climits>
@@ -115,6 +117,9 @@
 #include "sdltiles.h"
 #endif
 
+static const activity_id ACT_FIRSTAID( "ACT_FIRSTAID" );
+static const activity_id ACT_MIGRATION_CANCEL( "ACT_MIGRATION_CANCEL" );
+static const activity_id ACT_OPERATION( "ACT_OPERATION" );
 static const activity_id ACT_TRY_SLEEP( "ACT_TRY_SLEEP" );
 
 static const efftype_id effect_bouldering( "bouldering" );
@@ -124,6 +129,7 @@ static const efftype_id effect_high( "high" );
 static const efftype_id effect_infection( "infection" );
 static const efftype_id effect_lying_down( "lying_down" );
 static const efftype_id effect_mending( "mending" );
+static const efftype_id effect_narcosis( "narcosis" );
 static const efftype_id effect_npc_flee_player( "npc_flee_player" );
 static const efftype_id effect_npc_suspend( "npc_suspend" );
 static const efftype_id effect_pkill1_acetaminophen( "pkill1_acetaminophen" );
@@ -1640,6 +1646,7 @@ void npc::set_known_to_u( bool known )
 void npc::on_move( const tripoint_abs_ms &old_pos )
 {
     Character::on_move( old_pos );
+    npc_tactics::moved( *this, old_pos );
     const point_abs_om pos_om_old = project_to<coords::om>( old_pos.xy() );
     const point_abs_om pos_om_new = project_to<coords::om>( pos_abs().xy() );
     if( !is_fake() && pos_om_old != pos_om_new ) {
@@ -3069,6 +3076,28 @@ int npc::assigned_missions_value() const
 // Legacy need ranking. Scores each need 0-20, sorts by urgency.
 // The behavior tree (npc_behavior.json + character_oracle.cpp)
 // is the intended replacement for survival needs. See #28681.
+// Use the same wieldable, unreserved choice as wield_better_weapon. The
+// legacy need scale is not a weapon quality scale: even a sound knife
+// can score well below ten DPS. Retain the score for ranking shortages.
+std::optional<double> npc::weapon_search_score()
+{
+    item &best = *evaluate_best_weapon();
+    if( !best.is_broken() && best.is_gun() && can_use( best ) &&
+        ( best.shots_remaining( get_map(), this ) > 0 ||
+          find_usable_ammo( item_location( *this, &best ) ) ) ) {
+        return std::nullopt;
+    }
+    const double score = evaluate_weapon( best );
+    // Same poor-weapon cutoff as starting inventory, with current damage.
+    // The final wear band can still clear that cutoff just before breaking.
+    if( !best.is_broken() && best.damage_level() < 4 && best.is_melee() &&
+        best.base_damage_melee().total_damage() >= MELEE_STAT * 2 &&
+        score > evaluate_weapon( null_item_reference() ) ) {
+        return std::nullopt;
+    }
+    return score;
+}
+
 void npc::decide_needs()
 {
     const item_location weapon = get_wielded_item();
@@ -3093,8 +3122,7 @@ void npc::decide_needs()
         needrank[need_safety] = 1;
     }
 
-    const item &weap = weapon ? *weapon : null_item_reference();
-    needrank[need_weapon] = evaluate_weapon( weap );
+    needrank[need_weapon] = weapon_search_score().value_or( 20 );
     needrank[need_food] = 15 - get_hunger();
     needrank[need_drink] = 15 - get_thirst();
     cache_visit_items_with( "is_food", &item::is_food, [&]( const item_location & it ) {
@@ -4257,9 +4285,30 @@ bool npc::is_stationary( bool include_guards ) const
            has_effect( effect_infection );
 }
 
-bool npc::is_guarding( ) const
+bool npc::has_player_guard_order() const
 {
-    return mission == NPC_MISSION_GUARD || mission == NPC_MISSION_GUARD_ALLY || is_patrolling();
+    return mission == NPC_MISSION_GUARD_ALLY ||
+           ( previous_mission == NPC_MISSION_GUARD_ALLY && guard_pos &&
+             has_player_activity() && activity.id() == ACT_FIRSTAID );
+}
+
+void npc::follow_from_guard()
+{
+    if( has_player_activity() && has_player_guard_order() ) {
+        // Change the order to resume, as for a recalled camp patrol.
+        // Overwriting the activity mission here strands the paid treatment.
+        previous_mission = NPC_MISSION_NULL;
+        previous_attitude = NPCATT_FOLLOW;
+        npc_local_combat::reset( *this );
+    } else {
+        set_attitude( NPCATT_FOLLOW );
+        set_mission( NPC_MISSION_NULL );
+    }
+}
+
+bool npc::is_guarding() const
+{
+    return mission == NPC_MISSION_GUARD || has_player_guard_order() || is_patrolling();
 }
 
 bool npc::is_patrolling() const
@@ -4327,7 +4376,7 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
         const llm_intent_state &state = llm_intent_state_for( *this );
         if( state.target_attacks_remaining > 0 && state.target_turns_remaining > 0 &&
             !state.target_hint.empty() ) {
-            const Creature *forced = current_target();
+            const Creature *forced = ai_cache.ordered_subject.lock().get();
             if( forced != nullptr && forced == &other ) {
                 return Creature::Attitude::HOSTILE;
             }
@@ -4403,6 +4452,13 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
 
         return Attitude::NEUTRAL;
     } else if( other.is_avatar() ) {
+        // A personal enemy can retreat without forgetting who drove them
+        // back. Respect current truces, cover and allied relationships above.
+        // Fear alone gives a civilian no permission to attack.
+        if( attitude == NPCATT_FLEE_TEMP && previous_attitude == NPCATT_KILL &&
+            has_effect( effect_npc_flee_player ) ) {
+            return Attitude::HOSTILE;
+        }
         // For now, make it symmetric.
         return other.attitude_to( *this );
     }
@@ -4733,6 +4789,7 @@ bool npc::is_dead() const
 
 void npc::reboot()
 {
+    npc_local_combat::reset( *this );
     //The NPC got into an infinite loop, in game.cpp  -monmove() - a debugmsg just popped up
     // informing player of this.
     // put them to sleep and reboot their brain.
@@ -4871,6 +4928,7 @@ void npc::die_impl( map *here, Creature *nkiller, const npc_home_pending_death *
         }
     }
     dead = true;
+    npc_tactics::departed( *this );
     npc_promises::release( *this );
     Character::die( here, nkiller );
 
@@ -5217,13 +5275,15 @@ static time_duration pending_npc_body_interval( const npc &body,
 
 void npc::on_unload()
 {
+    npc_tactics::departed( *this );
+    npc_local_combat::reset( *this );
     cancel_llm_give( "give.interrupted_unload" );
     refresh_live_bandit_activation();
     auto activation = live_bandit_body_interval_for( *this );
     if( is_active() ) {
         // game::unload_npcs/map-shift call us before releasing the tracker
         // owner. Inactive physiology service must not consume movement time.
-        activation.finish_loaded_interval();
+        activation.finish_loaded_interval( *this );
     }
     const auto active_interval = pending_npc_body_interval( *this, activation );
     // Active effects have already run each turn. Finish only the throttled body
@@ -5267,6 +5327,10 @@ void npc::update_bodytemp_and_wetness()
 // A throtled version of player::update_body since npc's don't need to-the-turn updates.
 void npc::npc_update_body()
 {
+    // Both local schedulers reach this boundary after the action loop, even
+    // when the actor was sleeping or in debt. No part of this interval can
+    // subsequently pay for offscreen activity or another pass of effects.
+    last_local_turn = calendar::turn;
     if( calendar::once_every( 10_seconds ) ) {
         auto activation = live_bandit_body_interval_for( *this );
         if( activation && !activation.active() ) {
@@ -5582,9 +5646,16 @@ time_duration npc::catch_up_body()
         return 0_turns;
     }
 
-    const time_duration dt = std::min( pending_npc_body_interval( *this, activation ), 2_days );
-    add_msg_debug( debugmode::DF_NPC, "on_load() by %s, %d turns", get_name(), to_turns<int>( dt ) );
-    advance_native_body_interval( calendar::turn - dt, calendar::turn );
+    const time_duration pending = std::min( pending_npc_body_interval( *this, activation ), 2_days );
+    time_point start = calendar::turn - pending;
+    if( last_local_turn > start && last_local_turn <= calendar::turn ) {
+        // Delayed admission after a save can span both kinds of time. Finish
+        // the loaded body's pending work just as on_unload() would have.
+        update_body( start, last_local_turn );
+        start = last_local_turn;
+    }
+    add_msg_debug( debugmode::DF_NPC, "on_load() by %s, %d turns", get_name(), to_turns<int>( pending ) );
+    advance_native_body_interval( start, calendar::turn );
 
     // Stamp completion after catch-up. Stamping first makes update_body skip
     // and rewind the first interval, so repeated loads replay needs and injury.
@@ -5595,7 +5666,7 @@ time_duration npc::catch_up_body()
     }
     check_dead_state( &get_map() );
     release_expired_flee_attitude();
-    return dt;
+    return pending;
 }
 
 void npc::release_expired_flee_attitude()
@@ -5613,7 +5684,20 @@ void npc::release_expired_flee_attitude()
 
 void npc::on_load( map *here )
 {
-    const time_duration dt = catch_up_body();
+    npc_tactics::admitted( *this );
+    // Restoring a saved local roster is not an unload. Leave the unfinished
+    // body interval for its original ten-second tick, including stamina.
+    time_duration dt = 0_turns;
+    if( last_local_turn == calendar::turn ) {
+        refresh_live_bandit_activation();
+    } else {
+        dt = catch_up_body();
+        // catch_up_body reports all physiology serviced. Only the inactive
+        // suffix is eligible for item processing and the activity grant.
+        if( last_local_turn > calendar::turn - dt && last_local_turn < calendar::turn ) {
+            dt = calendar::turn - last_local_turn;
+        }
+    }
     const auto activation = live_bandit_body_interval_for( *this );
     if( activation && !activation.active() ) {
         return;
@@ -5732,10 +5816,22 @@ bool npc::dispose_item( item_location &&obj, const std::string & )
     return true;
 }
 
+bool npc::can_act_while_asleep() const
+{
+    return activity.id() == ACT_OPERATION || activity.id() == ACT_MIGRATION_CANCEL;
+}
+
 void npc::process_turn()
 {
     reconcile_active_operation_sleep();
+    const int prior_moves = get_moves();
     Character::process_turn();
+    // Sleep normally resets moves during effect processing. Narcosis can
+    // outlast it. Let elapsed time pay down debt without banking a burst of
+    // actions until sedation ends. Preserve a previously funded balance.
+    if( has_effect( effect_narcosis ) && !in_sleep_state() && !can_act_while_asleep() ) {
+        set_moves( std::min( get_moves(), std::max( 0, prior_moves ) ) );
+    }
     // Effects may select sleep. Preserve actual physiological collapse as well
     // as explicit incapacity; never remove effects while iterating them.
     reconcile_active_operation_sleep();
@@ -5750,12 +5846,6 @@ void npc::process_turn()
             state.active = state.queue.front();
             state.active_turn = calendar::turn;
         }
-    }
-
-    // NPCs shouldn't be using stamina, but if they have, set it back to max
-    // If the stamina is higher than the max (Languorous), set it back to max
-    if( calendar::once_every( 1_minutes ) && get_stamina() != get_stamina_max() ) {
-        set_stamina( get_stamina_max() );
     }
 
     if( is_player_ally() && calendar::once_every( 1_hours ) &&
@@ -6174,6 +6264,10 @@ std::string npc::get_unique_id() const
 void npc::set_mission( npc_mission new_mission )
 {
     if( new_mission != mission ) {
+        npc_local_combat::reset( *this );
+        if( mission == NPC_MISSION_TRAVELLING ) {
+            remove_value( weapon_trip_goal );
+        }
         if( new_mission == NPC_MISSION_TRAVELLING ) {
             job.last_attempt.clear();
         }
@@ -6288,6 +6382,7 @@ void npc::set_attitude( npc_attitude new_attitude )
     if( new_attitude == attitude ) {
         return;
     }
+    npc_local_combat::reset( *this );
     previous_attitude = attitude;
     if( new_attitude == NPCATT_FLEE ) {
         new_attitude = NPCATT_FLEE_TEMP;

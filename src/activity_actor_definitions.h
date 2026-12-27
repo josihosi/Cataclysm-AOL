@@ -3848,6 +3848,10 @@ class firstaid_activity_actor : public activity_actor
         firstaid_activity_actor( int moves, std::string name, character_id patientID ) : moves( moves ),
             name( std::move( name ) ), patientID( patientID ) {}
 
+        character_id patient_id() const {
+            return patientID;
+        }
+
         const activity_id &get_type() const override {
             static const activity_id ACT_FIRSTAID( "ACT_FIRSTAID" );
             return ACT_FIRSTAID;

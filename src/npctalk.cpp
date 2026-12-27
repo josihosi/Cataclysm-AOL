@@ -1334,7 +1334,7 @@ void game::chat( const std::optional<tripoint_bub_ms> &p )
     } );
     const int follower_count = followers.size();
     const std::vector<npc *> guards = get_npcs_if( [&]( const npc & guy ) {
-        return guy.mission == NPC_MISSION_GUARD_ALLY &&
+        return guy.has_player_guard_order() &&
                guy.companion_mission_role_id != "FACTION_CAMP" &&
                guy.can_hear( player_character.pos_bub(), volume );
     } );

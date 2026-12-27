@@ -442,6 +442,12 @@ void talk_function::assign_guard( npc &p )
         return;
     }
 
+    // A new post supersedes a follower's self-assigned cleanup, not
+    // treatment, a player's job, or an item already being collected.
+    if( p.is_following() && p.pulp_location && p.activity.id() == activity_id( "ACT_PULP" ) &&
+        p.backlog.empty() && !p.has_destination() && p.peek_destination_activity().is_null() ) {
+        p.retire_pulp_detour();
+    }
     if( p.has_player_activity() ) {
         p.revert_after_activity();
     }
@@ -538,9 +544,8 @@ void talk_function::stop_guard( npc &p )
         p.set_mission( NPC_MISSION_NULL );
         return;
     }
-    p.set_attitude( NPCATT_FOLLOW );
+    p.follow_from_guard();
     add_msg( _( "%s begins to follow you." ), p.get_name() );
-    p.set_mission( NPC_MISSION_NULL );
     if( p.has_companion_mission() ) {
         p.reset_companion_mission();
     }

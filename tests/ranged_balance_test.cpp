@@ -520,7 +520,8 @@ static void shoot_monster( const itype_id &gun_type, const std::vector<itype_id>
                            const std::function<bool ( const standard_npc &, const monster & )> &other_checks = nullptr )
 {
     map &here = get_map();
-    clear_map_without_vision();
+    // A previous scenario can leave the avatar on this lane or its overshoot.
+    clear_map_and_put_player_underground();
     statistics<int> damage;
     constexpr tripoint_bub_ms shooter_pos{ 60, 60, 0 };
     const tripoint_bub_ms monster_pos = shooter_pos + ( point::east * range );
