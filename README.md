@@ -4,7 +4,7 @@ C-AOL is a vibe-coded fork of Cataclysm: Dark Days Ahead (with a legacy Cataclys
 
 Call another group on the radio and arrange to meet. Be careful where you light a fire. You’re not the only one who can see the smoke.
 
-**[Download a build](https://github.com/josihosi/Cataclysm-AOL/releases)** · **[Watch the gameplay video](https://www.youtube.com/watch?v=3-3gJbJabyI)** · [Setup and build guide](doc/SETUP.md)
+**[Download a build](https://github.com/josihosi/Cataclysm-AOL/releases)** · **[Watch the gameplay video](https://www.youtube.com/watch?v=3-3gJbJabyI)** · [Setup and build guide](doc/SETUP.md) · **[Join CDDA Vibecoders on Discord](https://discord.gg/Un3tx5EF2)**
 
 ## Set up AI dialogue
 
